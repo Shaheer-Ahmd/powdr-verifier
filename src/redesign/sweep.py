@@ -5,7 +5,8 @@ reference side's constraints and byte ranges. The rungs, cheapest first:
 
   trivial    - c[w] is identically zero (canonical key is empty)
   identical  - c[w] has the same canonical key as a reference constraint
-  normalize / nowrap-split / one-hot - PolySolver proves it (rules N, S, O)
+  normalize / nowrap-split / one-hot / case-split - PolySolver proves it
+             (rules N, S, O, C)
   undecided  - nothing applied; left for the SMT rungs (not built yet)
 
 A stateless bus interaction (a lookup) is the fact "mult != 0 => args in
@@ -60,6 +61,7 @@ DISCHARGED = (
     "normalize",
     "nowrap-split",
     "one-hot",
+    "case-split",
     "evaluated",
     "congruence",
 )
@@ -126,6 +128,8 @@ class Report:
     hints_accepted: int = 0  # solved equations PolySolver checked and kept
     hints_rejected: int = 0  # hints whose check failed (not used)
     constants_solved: int = 0  # premises that pinned a variable (solve_constants)
+    case_splits: int = 0  # PolySolver rule C searches
+    case_split_nodes: int = 0  # values rule C tried in them
 
     @property
     def verified(self) -> bool:
@@ -296,6 +300,8 @@ def sweep(
     report.premises_expanded = solver.premises_expanded
     report.premises_split = solver.premises_split
     report.constants_solved = solver.constants_solved
+    report.case_splits = solver.case_splits
+    report.case_split_nodes = solver.case_split_nodes
     report.hints_accepted = solver.solved_count - solver.constants_solved
     report.hints_rejected = solver.solved_rejected
     return report

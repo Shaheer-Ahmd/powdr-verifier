@@ -77,11 +77,28 @@ def test_opcode_flag_hints_by_rule_o(one_hot, hints, undecided):
     # solver pass: an opcode flag hint follows only from booleanity, the sum
     # of the flags and the opcode selector together (rule O). The flags then
     # ungate the timestamp checks. With rule O, what stays undecided is in the
-    # shift chip.
+    # shift chip. Rule C is left out: it decides the load/store flags too.
     (cmp,) = check("keccak", "2100224", "002", "003", ("completeness",),
-                   use_one_hot=one_hot)
+                   use_one_hot=one_hot, use_case_split=False)
     assert (cmp.hints_accepted, cmp.hints_rejected) == hints
     assert cmp.counts("constraint")["undecided"] == undecided
+
+
+@pytest.mark.parametrize(
+    "case_split, hints, undecided",
+    [(True, (1661, 9), (8, 0)), (False, (797, 873), (8, 192))],
+    ids=["rule C", "no rule C"],
+)
+def test_load_store_flag_hints_by_rule_c(case_split, hints, undecided):
+    # solver pass: a load/store flag is 0, 1 or 2, and only all the flag
+    # premises together say which (rule C). Once the flags are known the
+    # data hints follow by rule N, and with them the lookups.
+    (cmp,) = check("keccak", "2099828", "002", "003", ("completeness",),
+                   use_case_split=case_split)
+    assert (cmp.hints_accepted, cmp.hints_rejected) == hints
+    assert (cmp.counts("constraint")["undecided"],
+            cmp.counts("bus").get("undecided", 0)) == undecided
+    assert (cmp.case_splits == 384) == case_split  # 96 instances, 4 flags each
 
 
 def test_soundness_opposite_polarity_is_normalized():

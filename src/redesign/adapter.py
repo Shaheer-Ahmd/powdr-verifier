@@ -14,6 +14,7 @@ def reference_solver(
     hints: list[tuple[str, Expr]] = (),
     constants: bool = False,
     one_hot: bool = True,
+    case_split: bool = True,
 ) -> PolySolver:
     """Premises and ranges from the reference side only (the polarity rule).
 
@@ -22,9 +23,12 @@ def reference_solver(
     follow from what it already knows; a rejected hint costs completeness only.
     With ``constants``, the solver then also solves every premise that pins a
     variable to a constant (after the hints, so the two do not compete for a
-    column). ``one_hot`` turns PolySolver's rule O on or off.
+    column). ``one_hot`` and ``case_split`` turn PolySolver's rules O and C
+    on or off.
     """
-    s = PolySolver(table, declared=ref.columns, one_hot=one_hot)
+    s = PolySolver(
+        table, declared=ref.columns, one_hot=one_hot, case_split=case_split
+    )
     for i, c in enumerate(ref.constraints):
         s.add_premise(c, tag=f"{ref.label}:c{i}")
     if use_ranges:

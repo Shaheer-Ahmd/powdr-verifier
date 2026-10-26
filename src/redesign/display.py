@@ -60,6 +60,12 @@ DISCHARGED_ROWS = [
         "a flag is 0 or 1: boolean flags summing to 1, and selectors",
     ),
     ("one-hot", "via mapping", "same, after substituting mapped columns"),
+    (
+        "case-split",
+        "direct",
+        "every case of a few-valued group that fits the premises agrees",
+    ),
+    ("case-split", "via mapping", "same, after substituting mapped columns"),
 ]
 RUNG_NOTE = {
     "trivial": "rung 1",
@@ -67,6 +73,7 @@ RUNG_NOTE = {
     "normalize": "PolySolver rule N",
     "nowrap-split": "PolySolver rule S",
     "one-hot": "PolySolver rule O",
+    "case-split": "PolySolver rule C",
 }
 # The same for stateless bus interactions.
 BUS_ROWS = [

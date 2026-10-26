@@ -27,6 +27,10 @@ Rules, cheapest first:
 - O (one-hot): q says a flag f is 0 or 1, where premises make f one of a
   group of booleans that sum to 0 or 1, and linear premises over the group
   (selectors) leave only some flags able to be the one that is on.
+- C (case split): q says x = v, x and the variables tied to it each take one
+  of a few values (a premise that is a product of factors linear in it), and
+  every combination of values that satisfies the premises among them has
+  x = v.
 
 The solver knows nothing about circuits: only variables, polynomials,
 ranges and definitions.
@@ -44,6 +48,10 @@ from .expr import Expr, product_factors, variables
 from .table import Var, VarTable
 
 BABYBEAR = 2013265921
+# Rule C gives up on a group with more cases than this, or a search that tries
+# more values. keccak's largest group has 256 cases.
+CASE_SPLIT_GROUP_CAP = 4096
+CASE_SPLIT_NODE_CAP = 100_000
 
 
 class UndefinedVariable(LookupError):
@@ -52,7 +60,7 @@ class UndefinedVariable(LookupError):
 
 @dataclass(frozen=True)
 class Implied:
-    rule: str  # "trivial" | "normalize" | "nowrap-split" | "one-hot"
+    rule: str  # "trivial" | "normalize" | "nowrap-split" | "one-hot" | "case-split"
     premises: tuple[str, ...] = ()  # tags of the premises used
     ranges: tuple[str, ...] = ()  # variables whose ranges were used
     defs: tuple[str, ...] = ()  # defined variables that occur in q
@@ -65,11 +73,16 @@ class Implied:
 class Unknown:
     note: str  # why each rule declined, for triage
     # Machine-readable reason: "opaque", "expansion-limit", "nonzero-constant",
-    # "no-match", or a near miss of rule S: "nowrap-missing-range", "nowrap-bound".
+    # "no-match", a near miss of rule S: "nowrap-missing-range", "nowrap-bound",
+    # or a case split over the caps: "case-split-cap".
     kind: str = "no-match"
 
 
 Verdict = Implied | Unknown
+
+
+class _TooManyCases(Exception):
+    """Rule C's search tried more than CASE_SPLIT_NODE_CAP values."""
 
 
 @dataclass
@@ -83,9 +96,13 @@ class _Premise:
     version: int = 0
     key: P.Key | None = None  # zero key; None until computed, or if too big
     expanded: bool = False  # True once we tried to compute the key
-    # Rule S's view, computed on first use: the top-level factors as written,
-    # their expansions (filled in only as needed), and which ones are sums.
+    kvars: set | None = None  # the variables of key
+    # Rules S and C's view, computed on first use: the top-level factors as
+    # written, their expansions (filled in only as needed), and which ones are
+    # sums. The factors and their variables are syntax, so they never go stale.
     factors: list | None = None  # the expressions of the top-level * chain
+    factor_vars: list | None = None  # the variables of each factor, as written
+    written_vars: set | None = None  # all of them
     polys: dict = field(default_factory=dict)  # factor position -> Poly (or None)
     sums: list | None = None  # [(factor position, Poly)] for the linear sums
 
@@ -100,14 +117,17 @@ class PolySolver:
         p: int = BABYBEAR,
         max_terms: int = P.MAX_TERMS,
         one_hot: bool = True,
+        case_split: bool = True,
     ):
         self.table = table
         self.p = p
         self.max_terms = max_terms
-        # The rules _decide tries, cheapest first; rule O can be left out.
+        # The rules _decide tries, cheapest first; rules O and C can be left out.
         self._rules = [self._rule_n, self._rule_s]
         if one_hot:
             self._rules.append(self._rule_o)
+        if case_split:
+            self._rules.append(self._rule_c)
         self.declared: frozenset[Var] = frozenset(table.var(n) for n in declared)
         self._premises: list[_Premise] = []
         # Premise index for rule N: variable -> ids of the premises that mention it.
@@ -127,10 +147,18 @@ class PolySolver:
         # May list a few extra after cancellations; that costs only time.
         self._occurs_in: dict[Var, set[Var]] = defaultdict(set)
         self._version = 0  # bumped on every add_solved; stales premise caches
+        # Rule C's domains: x -> (values, premise id). A domain stays true as
+        # premises and solved equations grow, so it is kept for good. "No
+        # domain" may not stay (y*x*(x-1) after y := 1), so it is cleared like
+        # the Unknown cache.
+        self._domains: dict[Var, tuple[tuple[int, ...], int]] = {}
+        self._no_domain: set[Var] = set()
         self.premises_expanded = 0  # premise keys computed (rule N)
         self.premises_split = 0  # premises split into factors (rule S)
         self.solved_rejected = 0  # add_solved calls whose check failed
         self.constants_solved = 0  # equations added by solve_constants
+        self.case_splits = 0  # rule C searches (queries that got to enumerating)
+        self.case_split_nodes = 0  # values rule C tried, over all its searches
 
     # ------------------------------------------------------------ inputs
 
@@ -145,6 +173,7 @@ class PolySolver:
         for v in vs:
             self._by_var[v].append(idx)
         self._unknown.clear()  # an earlier Unknown might now be provable
+        self._no_domain.clear()
 
     def add_range(self, x: str, lo: int, hi: int, tag: str) -> None:
         """Assert ``lo <= x <= hi``; a second range on x intersects with the first."""
@@ -208,6 +237,7 @@ class PolySolver:
             self._occurs_in[v].add(xv)
         self._version += 1  # premise keys and splits are now stale
         self._unknown.clear()  # an earlier Unknown might now be provable
+        self._no_domain.clear()
         return verdict
 
     def solve_constants(self) -> int:
@@ -429,8 +459,8 @@ class PolySolver:
         """Drop the premise's derived data if solved equations changed since."""
         if prem.version != self._version:
             prem.version = self._version
-            prem.key, prem.expanded = None, False
-            prem.factors, prem.polys, prem.sums = None, {}, None
+            prem.key, prem.expanded, prem.kvars = None, False, None
+            prem.polys, prem.sums = {}, None
         return prem
 
     def _premise_key(self, i: int) -> P.Key | None:
@@ -447,6 +477,25 @@ class PolySolver:
                 prem.key = None  # too big: this premise never matches
         return prem.key
 
+    def _premise_vars(self, i: int) -> set[Var]:
+        """The variables of the premise's key; empty if it has none or is too big."""
+        prem = self._fresh(self._premises[i])
+        if prem.kvars is None:
+            k = self._premise_key(i)
+            prem.kvars = P.key_vars(k) if k else set()
+        return prem.kvars
+
+    def _premise_factors(self, i: int) -> list:
+        """The premise's top-level factors as written, computed once."""
+        prem = self._premises[i]
+        if prem.factors is None:
+            prem.factors = product_factors(prem.expr)
+            prem.factor_vars = [
+                {self._var(n) for n in variables(f)} for f in prem.factors
+            ]
+            prem.written_vars = set().union(*prem.factor_vars)
+        return prem.factors
+
     # ------------------------------------------------------------ rule S
 
     def _premise_sums(self, i: int) -> list:
@@ -459,11 +508,11 @@ class PolySolver:
         prem = self._fresh(self._premises[i])
         if prem.sums is None:
             self.premises_split += 1
-            prem.factors = product_factors(prem.expr)
+            self._premise_factors(i)
             prem.sums = []
-            for fi, f in enumerate(prem.factors):
+            for fi in range(len(prem.factors)):
                 # Expansion never adds variables, so fewer than 2 means never a sum.
-                if len(variables(f)) < 2:
+                if len(prem.factor_vars[fi]) < 2:
                     continue
                 poly = self._factor_poly(prem, fi)
                 # Linear with no constant: every term is one variable to the power 1.
@@ -603,7 +652,7 @@ class PolySolver:
                 continue
             if c == 0:  # no flag is on
                 if value == 0:
-                    return self._one_hot([i, *bools])
+                    return self._implied_by("one-hot", [i, *bools])
                 continue
             live, selectors = set(members), []
             # A flag with weight 0 does not occur in a selector, so look
@@ -620,7 +669,7 @@ class PolySolver:
             if not live:
                 notes.append(f"{tag}: the selectors contradict each other")
             elif (value == 0 and f not in live) or (value == 1 and live == {f}):
-                return self._one_hot([i, *selectors, *bools])
+                return self._implied_by("one-hot", [i, *selectors, *bools])
             else:
                 names = ", ".join(sorted(self.table.name(x) for x in live))
                 notes.append(f"{tag}: could be on: {names}")
@@ -648,13 +697,213 @@ class PolySolver:
             (i for i in self._mentioning(x) if self._premise_key(i) == want), None
         )
 
-    def _one_hot(self, used: list[int]) -> Implied:
-        """Rule O's verdict: the group, the selectors and the x^2 - x premises used."""
+    def _implied_by(self, rule: str, used: list[int]) -> Implied:
+        """A verdict of rule O or C, from the premises it used (by id)."""
+        for i in used:
+            self._premise_factors(i)  # for its written variables
         prems = [self._premises[i] for i in used]
-        solved = {t for prem in prems for t in self._solved_tags_of(prem.expr)}
+        solved = {t for prem in prems for t in self._solved_tags(prem.written_vars)}
         return Implied(
-            "one-hot", tuple(prem.tag for prem in prems), solved=tuple(sorted(solved))
+            rule, tuple(prem.tag for prem in prems), solved=tuple(sorted(solved))
         )
+
+    # ------------------------------------------------------------ rule C
+
+    def _rule_c(self, k: P.Key) -> Verdict:
+        """Rule C: q is x - v, and every case of x's group that fits has x = v.
+
+        A domain of y is a premise whose top-level factors, under the solved
+        equations, are each a nonzero constant or a*y + b with a != 0. The
+        product is 0 and F_p has no zero divisors, so some a*y + b is 0: y is
+        one of the -b/a. x's group is x and the variables with domains reached
+        from it through premises that mention only such variables (coupling
+        premises). In every model the group's values are one combination of
+        domain values that fits the coupling premises; so if no such
+        combination has x != v, then x = v. Leaving a premise out is always
+        sound, so one with a variable without a domain is skipped.
+
+        The search looks for a combination with x != v first and stops at the
+        first one. If there is none, it looks for one with x = v: without it
+        the premises contradict each other, which is reported, not used.
+        """
+        lin = self._linear(k)
+        if lin is None or len(lin[0]) != 1:
+            return Unknown("C: not x = v")
+        (x,) = lin[0]
+        v = -lin[1] % self.p
+        name = self.table.name(x)
+        dx = self._domain(x)
+        if dx is None:
+            return Unknown(f"C: no finite domain for {name}")
+        if v not in dx[0]:
+            return Unknown(f"C: {name} cannot be {v}")
+        if dx[0] == (v,):
+            return self._implied_by("case-split", [dx[1]])
+        group = self._case_split_group(x)
+        if isinstance(group, Unknown):
+            return group
+        dom, coupling = group
+        why = self._case_split_search(x, v, dom, coupling)
+        if why is not None:
+            return why
+        return self._implied_by("case-split", [d[1] for d in dom.values()] + coupling)
+
+    def _domain(self, x: Var) -> tuple[tuple[int, ...], int] | None:
+        """(values, premise id) if a premise says x is one of these values."""
+        if x in self._domains:
+            return self._domains[x]
+        if x in self._no_domain:
+            return None
+        for i in self._mentioning(x):
+            values = self._factor_roots(i, x)
+            if values is not None:
+                self._domains[x] = (values, i)
+                return self._domains[x]
+        self._no_domain.add(x)
+        return None
+
+    def _factor_roots(self, i: int, x: Var) -> tuple[int, ...] | None:
+        """The roots -b/a if each factor of premise i is a nonzero constant or a*x + b."""
+        self._premise_factors(i)
+        prem = self._fresh(self._premises[i])
+        # From the syntax first: a factor that mentions another unsolved
+        # variable still does after solving (short of a cancellation, skipped).
+        for vs in prem.factor_vars:
+            if any(y != x and y not in self._solved for y in vs):
+                return None
+        lin = ((x, 1),)
+        roots = set()
+        for fi in range(len(prem.factors)):
+            f = self._factor_poly(prem, fi)
+            if not f:
+                return None  # 0, so the premise says nothing (or too big)
+            if f.keys() <= {()}:
+                continue  # a nonzero constant
+            if not f.keys() <= {(), lin}:
+                return None
+            roots.add(-f.get((), 0) * pow(f[lin], self.p - 2, self.p) % self.p)
+        return tuple(sorted(roots)) or None  # no linear factor: never 0
+
+    def _case_split_group(self, x: Var) -> tuple[dict, list[int]] | Unknown:
+        """(domains, coupling premise ids) of x's group, or why it is declined."""
+        dom = {x: self._domain(x)}
+        cases = len(dom[x][0])
+        coupling: list[int] = []
+        seen: set[int] = set()  # taken or not, each premise is looked at once
+        todo = [x]
+        while todo:
+            for i in self._mentioning(todo.pop()):
+                if i in seen:
+                    continue
+                seen.add(i)
+                new = self._coupling_domains(i, dom)
+                if new is None:
+                    continue
+                coupling.append(i)
+                for w, d in new.items():
+                    dom[w] = d
+                    cases *= len(d[0])
+                    todo.append(w)
+                if cases > CASE_SPLIT_GROUP_CAP:
+                    return Unknown(
+                        f"C: over {CASE_SPLIT_GROUP_CAP} cases", "case-split-cap"
+                    )
+        if not coupling:
+            return Unknown(f"C: nothing restricts {self.table.name(x)} further")
+        return dom, coupling
+
+    def _coupling_domains(self, i: int, dom: dict) -> dict | None:
+        """The new domains premise i brings into the group; None if it is no coupling premise.
+
+        It is one if every variable of its key has a domain and it is not
+        the domain premise of one of them (that one only restates the domain).
+        """
+        vs = self._premise_vars(i)
+        if not vs:
+            return None
+        # Variables known to have no domain first, then those known to have
+        # one: a premise over data columns is dropped after one lookup.
+        def known(w: Var) -> tuple[bool, bool]:
+            return w not in self._no_domain, w not in dom and w not in self._domains
+
+        new = {}
+        for w in sorted(vs, key=known):
+            d = dom.get(w) or self._domain(w)
+            if d is None or d[1] == i:
+                return None
+            if w not in dom:
+                new[w] = d
+        return new
+
+    def _case_split_search(
+        self, x: Var, v: int, dom: dict, coupling: list[int]
+    ) -> Unknown | None:
+        """None if every combination that fits the coupling premises has x = v."""
+        self.case_splits += 1
+        keys = {i: self._premise_key(i) for i in coupling}
+        cvars = {i: self._premise_vars(i) for i in coupling}
+        # Variables in the most premises first, so premises are complete, and
+        # checked, early (on load/store: the flags, then is_load). Ties by
+        # name: Var ids depend on the order columns were interned.
+        order = sorted(
+            dom,
+            key=lambda w: (-sum(w in cvars[i] for i in coupling), self.table.name(w)),
+        )
+        pos = {w: n for n, w in enumerate(order)}
+        # Each premise is checked once its last variable has a value, the
+        # shortest first, as (coeff, ((position, exp), ...)) terms.
+        checks: list[list] = [[] for _ in order]
+        for i in sorted(coupling, key=lambda i: len(keys[i])):
+            terms = [(c, tuple((pos[y], e) for y, e in m)) for m, c in keys[i]]
+            checks[max(pos[y] for y in cvars[i])].append(terms)
+
+        p, n = self.p, len(order)
+        vals = [0] * n
+        nodes = 0
+
+        def fits(terms) -> bool:
+            total = 0
+            for c, mono in terms:
+                for at, e in mono:
+                    c = c * pow(vals[at], e, p) % p
+                total += c
+            return total % p == 0
+
+        def some_case(choices: list) -> bool:
+            """Depth first, without recursion: does any combination fit?"""
+            nonlocal nodes
+            nxt = [0] * n  # per level, the next choice to try
+            level = 0
+            while level >= 0:
+                if level == n:
+                    return True
+                if nxt[level] == len(choices[level]):
+                    nxt[level] = 0
+                    level -= 1
+                    continue
+                vals[level] = choices[level][nxt[level]]
+                nxt[level] += 1
+                nodes += 1
+                if nodes > CASE_SPLIT_NODE_CAP:
+                    raise _TooManyCases
+                if all(fits(t) for t in checks[level]):
+                    level += 1
+            return False
+
+        values = [dom[w][0] for w in order]
+        at = pos[x]
+        name = self.table.name(x)
+        try:
+            others = [u for u in values[at] if u != v]
+            if some_case(values[:at] + [others] + values[at + 1 :]):
+                return Unknown(f"C: {name} can be {vals[at]}")
+            if not some_case(values[:at] + [(v,)] + values[at + 1 :]):
+                return Unknown("C: no case fits: the premises contradict each other")
+        except _TooManyCases:
+            return Unknown(f"C: over {CASE_SPLIT_NODE_CAP} values tried", "case-split-cap")
+        finally:
+            self.case_split_nodes += nodes
+        return None
 
     # ------------------------------------------------------------ helpers
 

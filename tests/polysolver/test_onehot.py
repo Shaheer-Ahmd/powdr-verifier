@@ -13,6 +13,11 @@ FLAGS = ["add", "sub", "xor", "or", "and"]
 WEIGHTS = {"sub": 1, "xor": 2, "or": 3, "and": 4}
 
 
+def solver(declared, **kw):
+    """Rule O alone: rule C also proves some of the cases rule O declines."""
+    return PolySolver(VarTable(), declared=declared, case_split=False, **kw)
+
+
 def add(*es):
     return reduce(lambda a, b: [a, "+", b], es)
 
@@ -35,7 +40,7 @@ def selector(weights, k):
 
 def alu(code, flags=FLAGS, weights=WEIGHTS, total=1, extra=(), names=()):
     """Booleanity, sum = total and the opcode selector = code, plus ``extra``."""
-    s = PolySolver(VarTable(), declared=[*flags, *names])
+    s = solver([*flags, *names])
     for x in flags:
         s.add_premise(boolean(x), tag=f"b_{x}")
     s.add_premise(sub(add(*flags), total), tag="sum")
@@ -59,7 +64,7 @@ def test_xor_instance():
 
 
 def test_rule_o_can_be_left_out():
-    s = PolySolver(VarTable(), declared=FLAGS, one_hot=False)
+    s = solver(FLAGS, one_hot=False)
     for x in FLAGS:
         s.add_premise(boolean(x), tag=f"b_{x}")
     s.add_premise(sub(add(*FLAGS), 1), tag="sum")
@@ -79,7 +84,7 @@ def test_weight_zero_flag():
 def test_selector_written_negated_and_scaled():
     # 3 * (2 - sub - 2*xor - 3*or - 4*and): same zeros, same verdicts.
     neg = [3, "*", [2, "-", add(*[mul(w, x) for x, w in WEIGHTS.items()])]]
-    s = PolySolver(VarTable(), declared=FLAGS)
+    s = solver(FLAGS)
     for x in FLAGS:
         s.add_premise(boolean(x), tag=f"b_{x}")
     s.add_premise(sub(1, add(*FLAGS)), tag="sum")
@@ -130,7 +135,7 @@ def test_declines(kw):
 
 def test_group_needs_unit_coefficients():
     # add + 2*sub - 1 with booleans does say add = 1, but it is not a group.
-    s = PolySolver(VarTable(), declared=["add", "sub"])
+    s = solver(["add", "sub"])
     for x in ["add", "sub"]:
         s.add_premise(boolean(x), tag=f"b_{x}")
     s.add_premise(sub(add("add", mul(2, "sub")), 1), tag="sum")
@@ -139,7 +144,7 @@ def test_group_needs_unit_coefficients():
 
 
 def test_member_not_boolean():
-    s = PolySolver(VarTable(), declared=FLAGS)
+    s = solver(FLAGS)
     for x in FLAGS[:-1]:
         s.add_premise(boolean(x), tag=f"b_{x}")
     s.add_premise(sub(add(*FLAGS), 1), tag="sum")
@@ -151,7 +156,7 @@ def test_member_not_boolean():
 @pytest.mark.parametrize("ternary", [False, True])
 def test_ternary_flag_is_not_boolean(ternary):
     # f(f-1)(f-2): f may be 2, so the sum no longer says one flag is on.
-    s = PolySolver(VarTable(), declared=["f", "g"])
+    s = solver(["f", "g"])
     f_is = mul("f", sub("f", 1), sub("f", 2)) if ternary else boolean("f")
     s.add_premise(f_is, tag="f_is")
     s.add_premise(boolean("g"), tag="b_g")
@@ -180,7 +185,7 @@ def test_flag_hints_in_powdr_order(order):
     # add_solved; the last follows by rule N, once xor = 1 leaves "or" alone
     # in the sum. The reversed interning order makes the shrunk selector
     # 2*xor + 3*or - 2 monic in a different flag.
-    s = PolySolver(VarTable(), declared=order)
+    s = solver(order)
     for x in FLAGS:
         s.add_premise(boolean(x), tag=f"b_{x}")
     s.add_premise(sub(add(*FLAGS), 1), tag="sum")
