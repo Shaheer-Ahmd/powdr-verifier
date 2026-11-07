@@ -782,6 +782,8 @@ class PolySolver:
             rules.append(self._rule_u)
         if self._use_finite_queries and self._conditional_ranges and not self._eqs:
             rules.append(self._rule_cr)
+        if self._use_affine_uniqueness:
+            rules.append(self._rule_roots)
         for rule in rules:
             v = rule(k)
             if isinstance(v, Implied):
@@ -989,6 +991,21 @@ class PolySolver:
         tags = set(self._premise_tags(proof.premise))
         tags.update(self._domain_tags(proof.domains))
         return Implied("nonzero-factor", tuple(sorted(tags)))
+
+    def _rule_roots(self, key: P.Key) -> Verdict:
+        """Check all exact linear roots over bounded finite parameter cases."""
+        from .root_cases import bounded_root_cases
+
+        try:
+            proof = bounded_root_cases(self, key)
+        except P.ExpansionLimit:
+            proof = None
+        if proof is None:
+            return Unknown("root-cases: no bounded finite-root proof")
+        tags = set(self._domain_tags(proof.domains))
+        for i in proof.premises:
+            tags.update(self._premise_tags(i))
+        return Implied("bounded-root-cases", tuple(sorted(tags)))
 
     def _rule_l(self, k: P.Key) -> Verdict:
         """Rule L: a checked constant-coefficient combination of premise keys.
