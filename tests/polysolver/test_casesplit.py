@@ -48,7 +48,8 @@ def halves(x):
 
 
 def solver(names, premises, **kw):
-    """Premises tagged by their keys, then propagate()."""
+    """Premises tagged by their keys, then propagate(); isolate rule C from L."""
+    kw.setdefault("linear_combinations", False)
     s = PolySolver(VarTable(), declared=names, **kw)
     for tag, e in premises.items():
         s.add_premise(e, tag=tag)

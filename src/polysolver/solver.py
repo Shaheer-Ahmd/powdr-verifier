@@ -41,7 +41,7 @@ Rules that add to the store, each a local implication:
   (enumeration.fixed_values). Leaving premises out of Q loses completeness
   only.
 - Collapse: a domain with one value v gives x = v, which goes into Sol.
-- Checked equation: x = t (add_solved) goes into Sol only once rule N or S
+- Checked equation: x = t (add_solved) goes into Sol only once rule N, L or S
   proves x - t.
 A contradiction (an empty domain, no group member left that can be 1, C
 with no solution) means P and R have no model, so anything follows. The
@@ -50,6 +50,9 @@ policy is to use nothing (C's are counted).
 Rules that answer a query, q rewritten under Sol and Defs, cheapest first:
 - N (normalize): q has the same zero key as a premise, so they differ by a
   nonzero factor.
+- L (linear combination): q is a constant-coefficient combination of
+  premise polynomials. Monomials are coordinates, including nonlinear ones;
+  an exact coefficient certificate is rechecked before concluding q = 0.
 - S (no-wrap split): a premise G * (c1*a1 + ... + cn*an) with ranged a_i
   whose weighted sum cannot reach p implies G * a_j = 0 for every j.
 
@@ -69,7 +72,7 @@ Triggers, which are scheduling only:
   - premises: D and O on every premise whose reading changed: added,
     rewritten by a substitution, or with a variable newly in [0, 1] or in
     a new group.
-  - equations: checked by N and S, lowest index first. If x - t is Unknown
+  - equations: checked by N, L and S, lowest index first. If x - t is Unknown
     and x is unsolved with a set of case_split_trigger values (a policy:
     the caller's, 3 by default), C searches x's group;
     if that pins anything, the equation is checked again after the pins
@@ -95,9 +98,10 @@ from dataclasses import dataclass, field, replace
 from typing import NamedTuple
 
 from . import poly as P
-from .defs import NO_DEFS, Defs, InvalidDefs, Opaque
+from .defs import NO_DEFS, Defs, InvalidDefs, Opaque, Quotient
 from .enumeration import GaveUp, NoSolution, fixed_values
 from .expr import Expr, product_factors, variables
+from .linear import Span
 from .table import Var, VarTable
 
 BABYBEAR = 2013265921
@@ -113,7 +117,7 @@ class UndefinedVariable(LookupError):
 
 @dataclass(frozen=True)
 class Implied:
-    rule: str  # "trivial" | "normalize" | "nowrap-split"
+    rule: str  # "trivial" | "normalize" | "linear-combination" | "nowrap-split"
     premises: tuple[str, ...] = ()  # tags of the premises used
     ranges: tuple[str, ...] = ()  # variables whose ranges were used
     defs: tuple[str, ...] = ()  # defined variables that occur in q
@@ -196,13 +200,16 @@ class PolySolver:
         one_hot: bool = True,
         case_split: bool = True,
         case_split_trigger: int = 3,
+        linear_combinations: bool = True,
     ):
         # Rule O's group part needs n < p for a sum of n variables. A key has
         # at most max_terms terms, so this makes it hold.
         if max_terms >= p:
             raise ValueError(f"max_terms ({max_terms}) must be below p ({p})")
         if case_split_trigger < 2:
-            raise ValueError(f"case_split_trigger ({case_split_trigger}) must be at least 2")
+            raise ValueError(
+                f"case_split_trigger ({case_split_trigger}) must be at least 2"
+            )
         self.table = table
         self.p = p
         self.max_terms = max_terms
@@ -210,10 +217,13 @@ class PolySolver:
         # several values and rule O (one_hot), add_solved's rule C (case_split).
         self._use_constants, self._use_one_hot = constants, one_hot
         self._use_case_split = case_split
+        self._use_linear_combinations = linear_combinations
         # Rule C's policy: which equations start a search (x has a set of
         # this many values). The search itself takes any finite sets.
         self.case_split_trigger = case_split_trigger
-        self.declared: frozenset[Var] = frozenset(table.var(n) for n in declared)
+        self.declared: frozenset[Var] = frozenset(
+            table.var(n) for n in sorted(declared)
+        )
         self._premises: list[_Premise] = []
         # Premise index for rule N: variable -> ids of the premises that mention it.
         # Built from the syntax alone, so adding a premise costs no expansion.
@@ -232,6 +242,11 @@ class PolySolver:
         # May list a few extra after cancellations; that costs only time.
         self._occurs_in: dict[Var, set[Var]] = defaultdict(set)
         self._solved_version = 0  # bumped on every substitution; stales premise caches
+        # Rule L's bounded monomial components, stale after a premise or
+        # solved equation changes. A partial basis can prove queries too.
+        self._span_state: tuple[int, int] | None = None
+        self._span_components: dict[P.Mono, Span] = {}
+        self._span_capped_queries: dict[P.Key, Span] = {}
         # Rule O: variable -> the groups (premise ids) it is a member of.
         self._group_index: dict[Var, set[int]] = defaultdict(set)
         self._new_pins: list[Var] = []  # domains with one value, not yet substituted
@@ -251,6 +266,8 @@ class PolySolver:
         self._waiting_on_premise: dict[int, set[int]] = defaultdict(set)
         self.premises_expanded = 0  # premise keys computed (rule N)
         self.premises_split = 0  # premises split into factors (rule S)
+        self.linear_combinations = 0  # queries proved by rule L
+        self.linear_capped = 0  # rule L searches that reached a resource cap
         self.solved_accepted = 0  # equations accepted (also values equal to a pin)
         self.solved_agreed = 0  # of those, x already had that value: nothing changed
         self.solved_rejected = 0  # equations whose last check failed
@@ -262,7 +279,9 @@ class PolySolver:
         self.case_splits = 0  # groups rule C searched
         self.case_split_nodes = 0  # values it tried, over all its searches
         self.case_split_capped = 0  # groups or searches over the caps
-        self.case_split_unsat = 0  # searches with no fit: the premises contradict each other
+        self.case_split_unsat = (
+            0  # searches with no fit: the premises contradict each other
+        )
         self.case_split_seconds = 0.0  # its own time
         # (tag, last verdict, agreed with x's value) per equation, in call order
         self.solved_log: list[tuple[str, Verdict, bool]] = []
@@ -376,7 +395,7 @@ class PolySolver:
         self._wait(j)
 
     def _check_solved(self, xv: Var, t: Expr, tag: str) -> Verdict:
-        """Rules N and S on x - t; if Implied and x is unsolved, replace x by t."""
+        """Rules N, L and S on x - t; if Implied and x is unsolved, replace x by t."""
         x = self.table.name(xv)
         try:
             rhs = P.expand(t, self._plain, self.p, self.max_terms)
@@ -478,7 +497,9 @@ class PolySolver:
         self._domains[v] = _Domain(lo, hi, values, list(tags))
         self._unknown.clear()
         if hi <= 1 and (old is None or old.hi > 1):
-            self._requeue_premises_of([v])  # newly in [0, 1]: a premise over v may be a group now
+            self._requeue_premises_of(
+                [v]
+            )  # newly in [0, 1]: a premise over v may be a group now
         if self._waiting:  # rules S and C read domains
             self._wake(self._coi_premise_ids(v), (v,))
         if lo == hi and v not in self._solved:
@@ -564,11 +585,18 @@ class PolySolver:
 
     def make_defs(self, mapping: dict[str, Expr | Opaque]) -> Defs:
         """Validate definitions (D1 fresh, D2 flat, D3 polynomial or opaque)."""
-        polys, opaque = {}, set()
+        polys, opaque, quotients = {}, set(), {}
         for name, rhs in mapping.items():
             v = self._var(name)
             if v in self.declared:
                 raise InvalidDefs(f"D1: {name} is declared, it cannot be defined")
+            if isinstance(rhs, Quotient):
+                for n in variables(rhs.numerator) | variables(rhs.denominator):
+                    if self._var(n) not in self.declared:
+                        raise InvalidDefs(f"D2: {name} := ... mentions undeclared {n}")
+                quotients[v] = rhs
+                opaque.add(v)
+                continue
             if isinstance(rhs, Opaque):
                 opaque.add(v)
                 continue
@@ -581,7 +609,7 @@ class PolySolver:
                 polys[v] = P.expand(rhs, self._as_written, self.p, self.max_terms)
             except P.ExpansionLimit:
                 polys[v] = None  # queries through v report the limit
-        return Defs(polys, frozenset(opaque), id(self.table))
+        return Defs(polys, frozenset(opaque), id(self.table), quotients)
 
     # ------------------------------------------------------------ query
 
@@ -601,10 +629,16 @@ class PolySolver:
                 raise UndefinedVariable(f"{n} is neither declared nor defined")
             (opaque if v in defs.opaque else used).append(n)
         if opaque:
+            if len(opaque) == 1 and self._var(opaque[0]) in defs.quotients:
+                from .quotient import implies_quotient
+
+                return implies_quotient(self, q, defs)
             return Unknown(f"opaque: {', '.join(opaque)}", "opaque")
 
         try:
-            k = P.zkey(P.expand(q, self._expander(defs), self.p, self.max_terms), self.p)
+            k = P.zkey(
+                P.expand(q, self._expander(defs), self.p, self.max_terms), self.p
+            )
         except P.ExpansionLimit:
             return Unknown("expansion limit", "expansion-limit")
 
@@ -652,7 +686,11 @@ class PolySolver:
             if not (v in self.declared or v in defs.polys):
                 return None
         try:
-            return tuple(sorted(P.expand(e, self._expander(defs), self.p, self.max_terms).items()))
+            return tuple(
+                sorted(
+                    P.expand(e, self._expander(defs), self.p, self.max_terms).items()
+                )
+            )
         except P.ExpansionLimit:
             return None
 
@@ -691,7 +729,11 @@ class PolySolver:
     def _decide(self, k: P.Key) -> Verdict:
         """Try the rules in order, cheapest first; the first Implied wins."""
         declined = []
-        for rule in (self._rule_n, self._rule_s):
+        rules = [self._rule_n]
+        if self._use_linear_combinations:
+            rules.append(self._rule_l)
+        rules.append(self._rule_s)
+        for rule in rules:
             v = rule(k)
             if isinstance(v, Implied):
                 return v
@@ -735,6 +777,118 @@ class PolySolver:
         for y in via:
             out.update(self._by_var.get(y, ()))
         return sorted(out)
+
+    # ------------------------------------------------------------ rule L
+
+    def _rule_l(self, k: P.Key) -> Verdict:
+        """Rule L: a checked constant-coefficient combination of premise keys.
+
+        Search follows shared nonconstant monomials, using the rarest
+        variable's existing premise index to propose rows. Ignoring edges
+        through the constant coordinate can miss proofs, never invent one.
+        Components share their possibly partial basis. Each search examines at most
+        64 candidate rows and includes at most 32, with further sparse
+        elimination budgets in Span. A cap returns only a checked partial
+        proof or Unknown; it never means an obligation is false.
+        """
+        if not k or P.is_constant(k):
+            return Unknown("L: constant query")
+        state = self._solved_version, len(self._premises)
+        if state != self._span_state:
+            self._span_state = state
+            self._span_components.clear()
+            self._span_capped_queries.clear()
+        target = dict(k)
+        monos = {m for m, _ in k if m}
+        cached = self._span_capped_queries.get(k)
+        if cached is None:
+            cached = next(
+                (
+                    self._span_components[m]
+                    for m in sorted(monos)
+                    if m in self._span_components
+                ),
+                None,
+            )
+        if cached is not None:
+            certificate = cached.solve(target)
+            if certificate is not None:
+                return self._linear_verdict(certificate)
+            if k in self._span_capped_queries or all(
+                self._span_components.get(m) is cached for m in monos
+            ):
+                return Unknown("L: no combination in bounded premise span")
+
+        span = Span(self.p)
+        frontier = deque(sorted(monos, key=P._order))
+        discovered = set(monos)
+        included: set[int] = set()
+        inspected: set[int] = set()
+        examinations = 0
+        capped = False
+        while frontier and not capped:
+            mono = frontier.popleft()
+            variable = min(
+                (v for v, _ in mono), key=lambda v: len(self._coi_premise_ids(v))
+            )
+            for i in self._coi_premise_ids(variable):
+                examinations += 1
+                if examinations > 256:
+                    capped = True
+                    break
+                if i in included:
+                    continue
+                if i not in inspected:
+                    if len(inspected) >= 64:
+                        capped = True
+                        break
+                    inspected.add(i)
+                key = self._premise_key(i)
+                if not key or not any(m == mono for m, _ in key):
+                    continue
+                if not span.add(i, dict(key)):
+                    capped = True
+                    break
+                included.add(i)
+                for m, _ in key:
+                    if m and m not in discovered:
+                        discovered.add(m)
+                        frontier.append(m)
+            # An early exact certificate saves searching the rest of a large
+            # component; cache it by query rather than marking it complete.
+            certificate = span.solve(target)
+            if certificate is not None:
+                self._span_capped_queries[k] = span
+                return self._linear_verdict(certificate)
+        if capped:
+            self.linear_capped += 1
+            self._span_capped_queries[k] = span
+        # Remember partial components as a scheduling policy too: repeatedly
+        # querying a large component reuses these checked rows instead of
+        # restarting the same capped search. This can lose proofs only.
+        for mono in discovered:
+            self._span_components[mono] = span
+        certificate = span.solve(target)
+        if certificate is not None:
+            return self._linear_verdict(certificate)
+        return Unknown("L: no combination in bounded premise span")
+
+    def _linear_verdict(self, certificate: tuple[tuple[int, int], ...]) -> Implied:
+        ids = [i for i, _ in certificate]
+        self.linear_combinations += 1
+        return Implied(
+            "linear-combination",
+            tuple(self._premises[i].tag for i in ids),
+            solved=tuple(
+                sorted(
+                    {
+                        tag
+                        for i in ids
+                        for tag in self._solved_tags_of(self._premises[i].expr)
+                    }
+                )
+            ),
+        )
 
     def _drop_stale(self, prem: _Premise) -> _Premise:
         """Drop the premise's derived data if solved equations changed since."""
@@ -977,7 +1131,10 @@ class PolySolver:
             return
         values = frozenset(roots)
         tags = self._premise_tags(i)
-        if self._narrow_domain(x, min(values), max(values), tags, values) and len(roots) == 1:
+        if (
+            self._narrow_domain(x, min(values), max(values), tags, values)
+            and len(roots) == 1
+        ):
             self._pinned_by_constant.add(x)  # counted as a constant, not a one-hot pin
 
     def _factor_roots(self, i: int, x: Var) -> tuple[int, ...] | None:
@@ -1093,7 +1250,11 @@ class PolySolver:
     def _starts_search(self, x: Var) -> bool:
         """The policy: an equation about x starts a search if x has case_split_trigger values."""
         d = self._domains.get(x)
-        return d is not None and d.values is not None and len(d.values) == self.case_split_trigger
+        return (
+            d is not None
+            and d.values is not None
+            and len(d.values) == self.case_split_trigger
+        )
 
     def _finite(self, v: Var) -> bool:
         """v's domain is a finite set of values: v can be in a group."""

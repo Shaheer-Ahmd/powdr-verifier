@@ -78,7 +78,7 @@ def test_solved_once():
 
 def test_check_uses_earlier_solved_equations():
     # x = a + 1 (p0), y = 2*x (p1). Hint y := 2a + 2 holds only after x is solved.
-    s = solver({"x", "y", "a"}, [sub("x", add("a", 1)), sub("y", mul(2, "x"))])
+    s = solver({"x", "y", "a"}, [sub("x", add("a", 1)), sub("y", mul(2, "x"))], linear_combinations=False)
     assert isinstance(s.add_solved("y", add(mul(2, "a"), 2), tag="h:y"), Unknown)
     assert isinstance(s.add_solved("x", add("a", 1), tag="h:x"), Implied)
     assert isinstance(s.add_solved("y", add(mul(2, "a"), 2), tag="h:y"), Implied)
@@ -193,7 +193,7 @@ def test_a_pin_from_d_wakes_an_earlier_rejected_hint():
 
 def test_hints_out_of_order_are_all_accepted():
     # test_check_uses_earlier_solved_equations in one call: y's hint needs x's.
-    s = solver({"x", "y", "a"}, [sub("x", add("a", 1)), sub("y", mul(2, "x"))])
+    s = solver({"x", "y", "a"}, [sub("x", add("a", 1)), sub("y", mul(2, "x"))], linear_combinations=False)
     verdicts = s.add_solved_all(
         [("y", add(mul(2, "a"), 2), "h:y"), ("x", add("a", 1), "h:x")]
     )
