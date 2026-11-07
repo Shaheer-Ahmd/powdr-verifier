@@ -141,9 +141,12 @@ def test_nowrap_split_bound():  # sum of hi_i must stay below p
 def test_nowrap_split_declines():
     neg = [mul(sub(1, "cmp"), add("a0", mul(P - 1, "a1")))]  # a0 - a1: coefficient p-1
     cst = [mul(sub(1, "cmp"), add("a0", "a1", 1))]  # constant term in the sum
-    for prem in (neg, cst):
-        s = solver({"cmp", "a0", "a1"}, prem, BYTES[:2])
-        assert isinstance(s.implies(mul(sub(1, "cmp"), "a0")), Unknown)
+    s = solver({"cmp", "a0", "a1"}, neg, BYTES[:2])
+    assert isinstance(s.implies(mul(sub(1, "cmp"), "a0")), Unknown)
+    s = solver({"cmp", "a0", "a1"}, cst, BYTES[:2])
+    # The constant prevents rule S's zero-sum split, but this whole factor
+    # is strictly positive and below p, so field cancellation proves cmp=1.
+    assert s.implies(mul(sub(1, "cmp"), "a0")).rule == "nonzero-factor"
 
 
 def test_opposite_polarity():  # cmp * sum a = 0, f * sum a + cmp - 1 = 0

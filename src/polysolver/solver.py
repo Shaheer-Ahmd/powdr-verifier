@@ -770,7 +770,7 @@ class PolySolver:
     def _decide(self, k: P.Key) -> Verdict:
         """Try the rules in order, cheapest first; the first Implied wins."""
         declined = []
-        rules = [self._rule_n, self._rule_m]
+        rules = [self._rule_n, self._rule_m, self._rule_cancel]
         if self._use_linear_combinations:
             rules.append(self._rule_l)
         rules.append(self._rule_s)
@@ -975,6 +975,20 @@ class PolySolver:
         return Unknown("M: no checked polynomial multiple")
 
     # ------------------------------------------------------------ rule L
+
+    def _rule_cancel(self, key: P.Key) -> Verdict:
+        """Cancel source factors whose proved integer intervals exclude zero."""
+        from .nonzero_factor import cancel_nonzero_factors
+
+        try:
+            proof = cancel_nonzero_factors(self, key)
+        except P.ExpansionLimit:
+            proof = None
+        if proof is None:
+            return Unknown("nonzero-factor: no bounded cancellation proof")
+        tags = set(self._premise_tags(proof.premise))
+        tags.update(self._domain_tags(proof.domains))
+        return Implied("nonzero-factor", tuple(sorted(tags)))
 
     def _rule_l(self, k: P.Key) -> Verdict:
         """Rule L: a checked constant-coefficient combination of premise keys.
