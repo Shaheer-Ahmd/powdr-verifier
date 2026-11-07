@@ -173,6 +173,27 @@ def _close_lookup_ranges(s, ref, proxies, activated) -> int:
                             inverse = result if value == 0 else [255, "-", result]
                             equations.append((other, inverse, tag))
                         break
+                if op == 1 and (i, "boolean-xor") not in activated:
+                    bounds = [s.interval(e) for e in args[:2]]
+                    if all(
+                        bound is not None and 0 <= bound.lo <= bound.hi <= 1
+                        for bound in bounds
+                    ):
+                        activated.add((i, "boolean-xor"))
+                        x, y, result, _ = args
+                        rhs = [[x, "+", y], "-", [[2, "*", x], "*", y]]
+                        support = [
+                            *activity_tags,
+                            *(tag for bound in bounds for tag in bound.support),
+                        ]
+                        tag = _lookup_tag(s, ref, bi, i, "boolean-xor", support)
+                        # On bits, XOR is the field polynomial x+y-2xy.
+                        # Both bit bounds and this lookup's activity have
+                        # been proved from the reference side.
+                        s.add_premise([result, "-", rhs], tag=tag)
+                        added += 1
+                        if isinstance(result, str):
+                            equations.append((result, rhs, tag))
             for j, top in forms:
                 if (i, j) in activated:
                     continue

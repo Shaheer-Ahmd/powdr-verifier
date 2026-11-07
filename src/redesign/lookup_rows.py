@@ -206,4 +206,15 @@ class LookupRows:
                 return LookupProof(
                     "lookup-identity", tuple(sorted(used | zero | _support(equal)))
                 )
+        bits_x = self._bounded(x, 1, mult, defs)
+        if bits_x is not None:
+            bits_y = self._bounded(y, 1, mult, defs)
+            if bits_y is not None:
+                rhs = [[x, "+", y], "-", [[2, "*", x], "*", y]]
+                equal = self.solver.implies_equal(z, rhs, defs)
+                if isinstance(equal, Implied):
+                    return LookupProof(
+                        "lookup-identity",
+                        tuple(sorted(used | bits_x | bits_y | _support(equal))),
+                    )
         return None
