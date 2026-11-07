@@ -76,9 +76,9 @@ def test_definition_cycles_and_caps_never_install_unchecked_aliases():
         ("2103472", 0),
         ("2103472", 1),
         ("2103880", 0),
-        ("2103948", 0),
         ("2103948", 1),
-        ("2103992", 0),
+        ("2103948", 4),
+        ("2103992", 2),
     ],
 )
 def test_real_computed_high_bytes_close_with_existing_finite_identity_rule(
