@@ -1,0 +1,87 @@
+Explicit architectural zero-register experiment (default policy unchanged)
+
+On verifier c0d1f50, all 368 keccak solver/memory pass pairs were compared
+under the same explicit independent ELF and the same strict stateful audit.
+
+                              ordinary       + RV32_ZERO_REGISTER
+  fully discharged pairs       248 / 368          257 / 368
+  solver                       123 / 184          132 / 184
+  memory                       125 / 184          125 / 184
+  completeness undecided          17,565             17,230
+  soundness undecided              4,937              4,937
+
+Nine additional bidirectional full pass pairs; 335 completeness obligations
+closed; no regressions. Fifty four-byte reference reads supplied 200 zero
+polynomials. Guarded run: 30.3 seconds, zero SMT calls or forbidden attempts.
+Reports: reports/zero-register-{off,on}.json and corresponding .log files.
+Both runs record the same adapter closure source hash:
+19901fd0939e5d701c8cbd5bfe95c6489419f6f99f1446f94bab2fedb8145e86.
+
+The newly discharged pairs are 002->003 for blocks 2099556, 2099612,
+2099672, 2104680, 2105076, 2105108, 2105468, 2105476 and 2105900.
+
+This is deliberately an additional architectural/legacy-model assumption,
+not a polynomial consequence and not a new default audit feature. ProgramTable
+certifies the independently supplied ELF's instruction rows and layout; it
+does not attest the deployed VM's initial memory, enabled chip configuration,
+or all program-wide state invariants. Do not add these nine pairs to the
+default or independent-ELF global counts without this additional contract.
+
+Exact granted contract: standard RV32 register-space bytes 0..3 initially
+contain zero and are never overwritten with new data. Reads and their
+same-data write-backs therefore keep the four-byte x0 register equal to zero.
+The helper proves mult=-1, AS=1 and ptr=0 for each reference interaction,
+requires exactly seven arguments (four data bytes), and adds only their zero
+polynomials. Unknown guards, sends, other address spaces/pointers, unknown
+buses and eight-byte aggregate reads are excluded. Thirteen tests cover
+those negative cases, opt-in behavior, checked algebraic guards, idempotence,
+and explicit assumption provenance. No column-name heuristic is used.
+
+Primary code evidence, pinned OpenVM checkout 9460cbf:
+
+* Existing verifier parity: src/bus_interactions/openvm_memory.py:189-196
+  already emits (mult=-1 and AS=1 and ptr=0) -> all received data=0.
+  SingleInteractionEncoder.encode at :89-97 yields it for each interaction.
+  The experiment uses a stricter four-byte arity guard than that old rule.
+
+* crates/toolchain/transpiler/src/util.rs:169-178 converts ELF memory bytes
+  only into RV32_MEMORY_AS=2. Unspecified initial memory is zero
+  (crates/vm/src/system/memory/controller/mod.rs:65; online/basic.rs:113
+  uses alloc_zeroed). RV32_REGISTER_AS=1 is instructions/src/riscv.rs:6.
+
+* RV32IM ALU/M register writes to rd=0 become NOPs in transpiler/util.rs:
+  24-28,44-46,76-78. rrs.rs:261-273 similarly excludes LUI/AUIPC rd=0.
+  Load, JAL and JALR encode needs_write=(rd!=0) in util.rs:69,134 and
+  rrs.rs:256. Register pointers are four times the register index, so
+  other register writes cannot overlap bytes 0..3.
+
+* HINT_STOREW/HINT_BUFFER AIR writes only AS2
+  (extensions/rv32im/circuit/src/hintstore/mod.rs:178-186).
+  REVEAL writes AS3 (rv32im/transpiler/src/lib.rs:175-188).
+  Phantom callbacks receive an immutable GuestMemory reference and update
+  hint streams, not guest memory (rv32im/circuit/src/extension/mod.rs:
+  746-803 and powdr/openvm-riscv/extensions/hints-circuit/src/executors.rs).
+
+* The local guest has no openvm.toml. powdr/openvm-riscv/src/lib.rs:101-116
+  chooses AppConfig::riscv32 and adds the read-only powdr hints extension.
+  That is evidence for this local standard-RV32 guest configuration, not
+  an attestation binding a deployed proof to that configuration.
+
+Why not a generic OpenVM fact: the generic ALU AIR writes directly to
+AS1/local.rd_ptr and does not assert rd_ptr!=0 (adapters/alu.rs:139-146).
+The memory controller does not reserve pointer zero. A custom chip, a direct
+VmExe with a register-zero destination, an unaligned register-space write,
+or a nonzero initial AS1 image can break the invariant. Initial-memory and
+supported-instruction/configuration provenance must therefore stay explicit.
+
+Reproduce from the experiment checkout, using the existing environment:
+
+  PY=/Users/shaheer/powdr-verifier/verifier/.venv/bin/python
+  ELF=../powdr/openvm-riscv/guest-keccak/target/riscv32im-risc0-zkvm-elf/release/guest-keccak-stdin
+  SHA=6e71a26695939ff9634cced16010086ade7fa437f7c860ca83d1edf7f68c5290
+  "$PY" experiments/no_smt/zero_register_probe.py --program-elf "$ELF" --program-sha256 "$SHA" --output reports/zero-register-off.json
+  "$PY" experiments/no_smt/zero_register_probe.py --assume-rv32-zero-register --program-elf "$ELF" --program-sha256 "$SHA" --output reports/zero-register-on.json
+
+The script replaces the adapter closure in its own process only. It imports
+the same NoSMT guard as the main benchmark: solver imports and non-Git
+subprocesses fail closed. Default source modules are never modified.
