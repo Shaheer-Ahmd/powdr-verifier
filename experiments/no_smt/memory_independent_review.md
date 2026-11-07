@@ -21,6 +21,15 @@ in `[0, 2^29)`. These are explicit model assumptions, not deductions from the
 local algebraic constraints or optimizer hints. The planner reports both.
 SMT cannot recover either contract from a dump that omits it.
 
+The later reference-read API also exposes individually certified source
+cells when another, provably distinct address space is unsupported. This
+extension initially allowed an unresolved address-space row to be ignored,
+which could invent nonaliasing and invalidate a partial certificate. The
+review identified that issue; both the kernel and wrapper now block all
+partial facts when any potentially active address space is unresolved.
+Independent tests verify a concrete interleaving countermodel and retain
+the supported cases of an explicit foreign address space or an inert row.
+
 Removal equalities are constructed only from Before's checked memory plan.
 Completeness may use them as Before consequences. Soundness must prove their
 mapped equalities from After, rather than add them as After premises; the
@@ -90,7 +99,7 @@ matching resource caps also return unsupported, never a truncated proof.
 
 ## Independent verification
 
-`tests/redesign/test_memory_independent.py` adds eight tests:
+`tests/redesign/test_memory_independent.py` contains fourteen test cases:
 
 1. Random two-base descriptor systems with moduli 4/8/16 and independently
    varying high-address bits; every sampled concrete partition is covered.
@@ -103,6 +112,9 @@ matching resource caps also return unsupported, never a truncated proof.
 6. F17 field equalities with genuine nonzero integer multiples of the modulus.
 7. A full-pointer alias world that invalidates an apparently forced local pair.
 8. An entirely infeasible alias overapproximation, which must fail closed.
+9. Six source-partial cases: kernel/wrapper crossed with unknown active,
+   explicit foreign, and unknown inactive address spaces. The unknown-active
+   case checks all source constraints and the alternative full-tuple chain.
 
 Combined with the owner's memory-plan and memory-alias tests, the reviewed
 suite passes under the `NoSMT` import/subprocess guard with zero forbidden

@@ -4,16 +4,21 @@ import itertools
 import random
 from types import SimpleNamespace
 
+import pytest
+
 from src.membus.facts import Gap, RecvUpper, Src
 from src.polysolver import VarTable, poly
 from src.polysolver.bounds import BoundPolySolver
+from src.redesign.adapter import reference_solver
+from src.redesign.circuit import Circuit
 from src.redesign.memory_alias import (
     AddressDescriptor,
     alias_partitions,
     pointer_descriptor,
     symbolic_space_plan,
 )
-from src.redesign.memory_interface import _checked_gap, _checked_upper
+from src.redesign.memory_interface import _checked_gap, _checked_upper, plan_memory
+from src.redesign.reference_reads import compile_reference_reads
 
 
 def _partition(values):
@@ -23,8 +28,8 @@ def _partition(values):
     return tuple(sorted((tuple(g) for g in groups.values()), key=lambda g: g[0]))
 
 
-def _evaluate(expr, environment):
-    return poly.expand(expr, lambda name: poly.const(environment[name], 257), 257).get(
+def _evaluate(expr, environment, p=257):
+    return poly.expand(expr, lambda name: poly.const(environment[name], p), p).get(
         (), 0
     )
 
@@ -254,3 +259,89 @@ def test_infeasible_alias_overapproximation_does_not_certify_by_vacuity():
     )
     assert not pairs and not proofs
     assert any(issue.code == "symbolic-memory-infeasible" for issue in issues)
+
+
+def _unknown_space_interleaving(space, inert):
+    constraints = [
+        ["t1", "-", ["t0", "+", 3]],
+        [[["t0", "-", "p0"], "-", "lo0"], "-", 1],
+        [[["t1", "-", "p1"], "-", "lo1"], "-", 1],
+        [["t0", "-", "pb"], "-", "lob"],
+    ]
+    buses = []
+    for mult, address_space, value, timestamp in (
+        (-1, 1, "input", "p0"),
+        (1, 1, "sent", "t0"),
+        (-1, 1, "received", "p1"),
+        (1, 1, "output", "t1"),
+        (0 if inert else -1, space, "other_read", "pb"),
+        (0 if inert else 1, space, "other_write", ["t0", "+", 1]),
+    ):
+        buses.append(
+            {
+                "id": 1,
+                "mult": mult,
+                "args": [address_space, 4, value, 0, 0, 0, timestamp],
+            }
+        )
+    buses.extend(
+        {"id": 3, "mult": 1, "args": [name, 4]} for name in ("lo0", "lo1", "lob")
+    )
+    return Circuit.from_machine(
+        "source", {"constraints": constraints, "bus_interactions": buses}
+    )
+
+
+@pytest.mark.parametrize("kernel", [False, True])
+@pytest.mark.parametrize(
+    "space,inert,expected",
+    [
+        ("unknown_space", False, []),
+        (2, False, [(1, 2)]),
+        ("unknown_space", True, [(1, 2)]),
+    ],
+)
+def test_partial_source_facts_cannot_ignore_an_active_unknown_address_space(
+    kernel, space, inert, expected
+):
+    source = _unknown_space_interleaving(space, inert)
+    solver = reference_solver(VarTable(), source, constants=True)
+    if kernel:
+        result = plan_memory(source, Circuit("empty", [], []), solver, certify_all=True)
+        facts = result.interior_equalities(source, partial=True)
+    else:
+        result = compile_reference_reads(solver, source)
+        facts = result.facts
+    pairs = result.interior_pairs if kernel else result.pairs
+    assert [(pair.send, pair.recv) for pair in pairs] == expected
+    if not expected:
+        assert result.issues and not facts
+        # This is a real interleaving countermodel to the tempting AS1 pair:
+        # the unknown space can be AS1, so the added access changes the value.
+        environment = {
+            "t0": 10,
+            "t1": 13,
+            "p0": 9,
+            "p1": 11,
+            "pb": 10,
+            "lo0": 0,
+            "lo1": 1,
+            "lob": 0,
+            "unknown_space": 1,
+            "input": 0,
+            "sent": 1,
+            "other_read": 1,
+            "other_write": 2,
+            "received": 2,
+            "output": 3,
+        }
+        for expression in source.constraints:
+            assert _evaluate(expression, environment, solver.p) == 0
+        assert 10 <= environment["pb"] < 11 <= environment["p1"] < 13
+        tuples = [
+            tuple(_evaluate(arg, environment, solver.p) for arg in row["args"])
+            for row in source.bus_interactions[:6]
+        ]
+        assert tuples[1] == tuples[4]  # known-AS send -> unknown-AS receive
+        assert tuples[5] == tuples[2]  # unknown-AS send -> known-AS receive
+        assert tuples[1] != tuples[2]  # the ignored-interleaving claim is false
