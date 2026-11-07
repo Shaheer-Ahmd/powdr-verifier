@@ -64,7 +64,10 @@ class Mapping:
 
 
 def completeness_mapping(
-    before: Circuit, after: Circuit, subs: dict[str, Expr]
+    before: Circuit,
+    after: Circuit,
+    subs: dict[str, Expr],
+    read_witnesses: dict[str, Expr] | None = None,
 ) -> Mapping:
     """w: After columns -> terms over Before columns. Raises if a column has no source."""
     m = Mapping()
@@ -73,7 +76,15 @@ def completeness_mapping(
         if not _from_derived(m, col, after, before) and not _from_subs(
             m, col, subs, before
         ):
-            m.unmapped.add(col)
+            if read_witnesses and col in read_witnesses:
+                m.defs[col] = read_witnesses[col]
+                m.source[col] = "interface read witness"
+            else:
+                m.unmapped.add(col)
+    for col, expression in (read_witnesses or {}).items():
+        if col not in before.columns and col not in m.defs:
+            m.defs[col] = expression
+            m.source[col] = "interface read witness"
     # powdr exports a definition for every column it adds, so a gap here is a
     # broken dump, not something to search for.
     if m.unmapped:
@@ -134,6 +145,8 @@ def soundness_mapping(
         # First: read inv_i := f or f * x_i off After's f * (x_1' + ... + x_n') + c.
         w = find_witness(solver, m.defs, group, targets, shortlist)
         if w is None:
+            w = _partial_witness(solver, m.defs, group, targets, shortlist)
+        if w is None:
             m.unmapped |= group  # reported, never guessed
             for col in group:
                 m.unmapped_reason[col] = "witness search failed"
@@ -148,6 +161,43 @@ def soundness_mapping(
             shared.setdefault(repr(w[col]), ([], w[col]))[0].append(col)
         m.witnesses += shared.values()
     return m
+
+
+def _partial_witness(solver, base, group, targets, shortlist):
+    """Propose zero for markers whose coefficients have disappeared.
+
+    New reference consequences can eliminate some coefficients in a merged
+    inverse gadget. The ordinary search requires every requested marker to
+    remain present, so stronger premises can otherwise lose a witness. A
+    vanished marker may be chosen arbitrarily; try zero, search the remaining
+    markers, then check every ORIGINAL target under the combined assignment.
+    Normal forms only guide this proposal, never grant a new reference fact.
+    """
+    try:
+        defs = solver.make_defs(base)
+        keys = [solver.normal_form(t, defs, free=group) for t in targets]
+        if any(key is None for key in keys):
+            return None
+        present = {v for key in keys for monomial, _ in key for v, _ in monomial}
+        active = {name for name in group if solver.table.var(name) in present}
+        vanished = group - active
+        if not vanished:
+            return None
+        zeros = {name: 0 for name in sorted(vanished)}
+        remaining = (
+            find_witness(solver, {**base, **zeros}, active, targets, shortlist)
+            if active
+            else {}
+        )
+        if remaining is None:
+            return None
+        witness = {**zeros, **remaining}
+        checked = solver.make_defs({**base, **witness})
+        if all(isinstance(solver.implies(t, checked), Implied) for t in targets):
+            return witness
+    except (InvalidDefs, UndefinedVariable):
+        pass
+    return None
 
 
 def _interactions_by_column(c: Circuit, cols: list[str]) -> dict[str, list[dict]]:
