@@ -93,7 +93,6 @@ def test_actual_multiply_outputs_and_all_twelve_interface_fields_are_proved():
         load_step("keccak", "2104552", "014"),
         load_substitutions("keccak", "2104552"),
         ["completeness"],
-        rv32_zero_register=True,
     )
     assert report.verified
     assert len(report.obligations) == 474
