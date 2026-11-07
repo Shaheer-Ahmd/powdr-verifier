@@ -78,6 +78,7 @@ def main():
         "default": compare(before, after, without_program=True),
         "explicit_program": compare(before, after),
     }
+    result["measurements"] = {"baseline": before["meta"], "experiment": after["meta"]}
     args.output.write_text(json.dumps(result, indent=2) + "\n")
     print(
         json.dumps(
@@ -86,6 +87,7 @@ def main():
                     f: v[f] for f in ("total", "before", "after", "gained", "regressed")
                 }
                 for k, v in result.items()
+                if k in ("default", "explicit_program")
             },
             indent=2,
         )

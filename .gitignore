@@ -1,6 +1,9 @@
 __pycache__/
 .venv/
 docs/
+powdr-dumps/
+data/
+# Corpus symlinks used by experimental worktrees.
 /powdr-dumps
 /data
 reports/
