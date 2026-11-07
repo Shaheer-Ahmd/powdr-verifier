@@ -413,7 +413,12 @@ def export_case(case, context, *, p=BABYBEAR, max_rows=256, rounds=4, timeout_ms
     suffix += [
         f"(assert {constraint})" for constraint in encoder.definition_constraints
     ]
-    suffix += [f"(assert (not {predicate}))", "(check-sat)", "(pop 1)"]
+    suffix += [
+        f"(assert (not {predicate}))",
+        "(check-sat)",
+        "(get-info :reason-unknown)",
+        "(pop 1)",
+    ]
     suffix = "\n".join(suffix) + "\n"
     metadata = {
         "case_id": case.get("id"),
@@ -431,10 +436,10 @@ def export_case(case, context, *, p=BABYBEAR, max_rows=256, rounds=4, timeout_ms
         "lookup_semantics": "bus3 legacy width envelope; bus6 exact byte xor; both gated",
     }
     return Export(
-        prefix + "(check-sat)\n",
+        prefix + "(check-sat)\n(get-info :reason-unknown)\n",
         prefix + suffix,
         prefix
-        + '(echo "SOURCE: require sat before interpreting the goal")\n(check-sat)\n'
+        + '(echo "SOURCE: require sat before interpreting the goal")\n(check-sat)\n(get-info :reason-unknown)\n'
         + '(echo "NEGATED GOAL: unsat establishes implication by this source slice")\n'
         + suffix,
         metadata,
