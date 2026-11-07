@@ -6,6 +6,7 @@ from src.polysolver import Expr, Implied, PolySolver, VarTable, variables
 from src.polysolver.bounds import BoundPolySolver
 
 from .circuit import Circuit, byte_ranges
+from .table_context import RESERVED_BUSES, valid_tuple_sizes
 from .tables import BITWISE_LOOKUP, MAX_BITS, VARIABLE_RANGE_CHECKER
 
 HINT_TAG = "hint:"  # tag prefix of powdr's substitutions, in verdicts and solved_log
@@ -51,6 +52,8 @@ def reference_solver(
                 if bi["id"] == VARIABLE_RANGE_CHECKER
                 else (0, 1, 2)
                 if bi["id"] == BITWISE_LOOKUP
+                else (0, 1)
+                if _tuple_sizes(ref, bi["id"]) is not None and len(bi["args"]) == 2
                 else ()
             )
             for j in positions:
@@ -82,6 +85,9 @@ def reference_solver(
         # The caller has checked the inactive branch separately.
         s.add_range(active_selector, 1, 1, tag="active-selector")
     s.propagate()
+    conditional = set()
+    if use_ranges:
+        _conditional_lookup_ranges(s, ref, conditional)
     activated = set()
     if use_ranges:
         _close_lookup_ranges(s, ref, proxies, activated)
@@ -91,7 +97,41 @@ def reference_solver(
         # constant. Add only facts now entailed by the reference side.
         while use_ranges and _close_lookup_ranges(s, ref, proxies, activated):
             _retry_rejected(s, hints)
+        if use_ranges:
+            _conditional_lookup_ranges(s, ref, conditional)
     return s
+
+
+def _conditional_lookup_ranges(s, ref, registered):
+    """Interpret reference lookup ranges as gated polynomial-layer inputs.
+
+    A disabled lookup grants no unconditional range. The polynomial solver
+    may use a template only in cases where its own reference facts prove
+    the gate nonzero; all table interpretation remains in this adapter.
+    """
+    for i, bi in enumerate(ref.stateless):
+        args = bi["args"]
+        forms = []
+        if bi["id"] == VARIABLE_RANGE_CHECKER and len(args) == 2:
+            bits = _constant(s, args[1])
+            if bits is not None and 0 <= bits <= MAX_BITS:
+                forms = [(0, 2**bits - 1)]
+        elif bi["id"] == BITWISE_LOOKUP and len(args) == 4:
+            forms = [(0, 255), (1, 255), (2, 0 if _constant(s, args[3]) == 0 else 255)]
+        elif len(args) == 2 and (sizes := _tuple_sizes(ref, bi["id"])) is not None:
+            forms = [(slot, size - 1) for slot, size in enumerate(sizes)]
+        for slot, upper in forms:
+            key = (i, slot, upper)
+            if key in registered:
+                continue
+            registered.add(key)
+            s.add_conditional_range(
+                args[slot],
+                bi["mult"],
+                0,
+                upper,
+                _lookup_tag(s, ref, bi, i, f"conditional:a{slot}"),
+            )
 
 
 def _constant(s: PolySolver, e: Expr) -> int | None:
@@ -101,6 +141,13 @@ def _constant(s: PolySolver, e: Expr) -> int | None:
     if key is not None and len(key) == 1 and key[0][0] == ():
         return key[0][1]
     return None
+
+
+def _tuple_sizes(reference, bus):
+    """Only explicit, validated reference environments justify tuple facts."""
+    if reference.tuple_table_errors or bus in RESERVED_BUSES:
+        return None
+    return valid_tuple_sizes(reference.tuple_tables.get(bus))
 
 
 def _close_lookup_ranges(s, ref, proxies, activated) -> int:
@@ -116,7 +163,11 @@ def _close_lookup_ranges(s, ref, proxies, activated) -> int:
         added = 0
         equations = []
         for i, bi in enumerate(ref.stateless):
-            if bi["id"] not in (VARIABLE_RANGE_CHECKER, BITWISE_LOOKUP):
+            tuple_sizes = _tuple_sizes(ref, bi["id"])
+            if (
+                bi["id"] not in (VARIABLE_RANGE_CHECKER, BITWISE_LOOKUP)
+                and tuple_sizes is None
+            ):
                 continue
             activity_tags = ()
             mult = _constant(s, bi["mult"])
@@ -138,6 +189,20 @@ def _close_lookup_ranges(s, ref, proxies, activated) -> int:
                         )
             if mult is None or mult == 0:
                 continue
+            if tuple_sizes is not None:
+                activity = s.implies_equal(bi["mult"], mult)
+                if not isinstance(activity, Implied):
+                    continue
+                activity_tags = tuple(
+                    sorted(
+                        {
+                            *activity_tags,
+                            *activity.premises,
+                            *(f"range {r}" for r in activity.ranges),
+                            *(f"solved {t}" for t in activity.solved),
+                        }
+                    )
+                )
             forms = []
             args = bi["args"]
             if bi["id"] == VARIABLE_RANGE_CHECKER and len(args) == 2:
@@ -194,6 +259,8 @@ def _close_lookup_ranges(s, ref, proxies, activated) -> int:
                         added += 1
                         if isinstance(result, str):
                             equations.append((result, rhs, tag))
+            elif tuple_sizes is not None and len(args) == 2:
+                forms = [(slot, size - 1) for slot, size in enumerate(tuple_sizes)]
             for j, top in forms:
                 if (i, j) in activated:
                     continue
@@ -211,6 +278,23 @@ def _close_lookup_ranges(s, ref, proxies, activated) -> int:
                     and value[0][1] == 1
                 ):
                     name = s.table.name(value[0][0][0][0])
+                    if tuple_sizes is not None:
+                        equality = s.implies_equal(args[j], name)
+                        if not isinstance(equality, Implied):
+                            continue
+                        tag = _lookup_tag(
+                            s,
+                            ref,
+                            bi,
+                            i,
+                            f"a{j}",
+                            (
+                                *activity_tags,
+                                *equality.premises,
+                                *(f"range {r}" for r in equality.ranges),
+                                *(f"solved {t}" for t in equality.solved),
+                            ),
+                        )
                 else:
                     name = proxies[i, j]
                     s.add_premise([args[j], "-", name], tag=tag)
@@ -226,6 +310,9 @@ def _close_lookup_ranges(s, ref, proxies, activated) -> int:
 
 def _lookup_tag(s, ref, bi, i, fact, activity_tags=()):
     tag = f"{ref.label}:lookup-range:b{i}:{fact}"
+    sizes = _tuple_sizes(ref, bi["id"])
+    if sizes is not None:
+        tag += f":tuple={sizes[0]}x{sizes[1]}"
     # Record the solved equations used to establish activity, width/opcode,
     # and the argument's rewritten form.
     read = set().union(*(variables(e) for e in [bi["mult"], *bi["args"]]))
