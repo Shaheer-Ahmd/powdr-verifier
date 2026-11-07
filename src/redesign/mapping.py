@@ -23,7 +23,7 @@ from src.polysolver import (
     Opaque,
     PolySolver,
     UndefinedVariable,
-    find_uniform_witness,
+    find_uniform_witness,  # noqa: F401 - retained for existing witness tracing clients
     find_witness,
     variables,
 )
@@ -128,10 +128,6 @@ def soundness_mapping(
         )  # After-only columns, e.g. free_var
         # First: read inv_i := f or f * x_i off After's f * (x_1' + ... + x_n') + c.
         w = find_witness(solver, m.defs, group, targets, shortlist)
-        if w is None:
-            # A renamed column need not have the merged sum's shape.
-            r = find_uniform_witness(solver, m.defs, group, targets, shortlist)
-            w = None if r is None else dict.fromkeys(group, r)
         if w is None:
             m.unmapped |= group  # reported, never guessed
             for col in group:

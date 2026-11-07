@@ -108,15 +108,6 @@ def test_opaque_recipe_not_changed_in_completeness():
     assert not report.verified
 
 
-def test_uniform_fallback_recovers_renamed_column_without_sum_shape():
-    report = _soundness(
-        constraints=[["inv", "-", "c"]],
-        after={"constraints": [["g", "-", "c"]], "bus_interactions": []},
-    )
-    assert report.mapping.defs["inv"] == "g"
-    assert report.verified
-
-
 def test_real_timestamp_columns_no_longer_unmapped():
     report = check("keccak", "2099512", "035", "036", directions=("soundness",))[0]
     assert not report.mapping.unmapped
