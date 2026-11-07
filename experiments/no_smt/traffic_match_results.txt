@@ -1,0 +1,59 @@
+Checked tuple equality closure: measured frontier, not a default audit rule
+
+The prototype is experiments/no_smt/traffic_match.py. It proposes pairs by
+bus, arity and shared argument normal forms, then checks actual argument
+equalities with PolySolver. Certified edges justify transitive components.
+It adds no premises and assumes no chronological order. Default budgets:
+4096 polynomial comparisons per circuit, eight partners per tuple, bucket
+size 64. Eight tests cover false proposal keys, partial checks at a budget
+limit, provenance, definitions, transitivity and finite-field truth.
+
+Measurement used reports/overnight-final.json at verifier 603fa9e as the
+selection of residual pairs, with the independently supplied keccak ELF.
+For 194 previously undecided directions (122 exec_bus, 72 solver):
+
+  exec_bus completeness       0 / 61 now discharged
+  exec_bus soundness         60 / 61 now discharged
+  solver completeness         0 / 61 now discharged
+  solver soundness            0 / 11 now discharged
+
+497 tuple merges, 52,337 polynomial comparisons, 33,656 proposed pairs,
+154 circuit checks touching a budget, 30.5 seconds. The largest exec_bus
+soundness example exhausts the comparison budget. The experiment gives
+ZERO additional bidirectional fully discharged pass pairs, so it was not
+integrated into stateful.py or the default audit policy.
+
+A separate, narrower probe proposes each original execution receive's PC
+and timestamp as a checked solved equation equal to the preceding send.
+These are proposals only: every equation is checked against After's own
+premises. All 2258 proposals pass, and all 61 exec_bus soundness directions
+fully discharge in 10.3 seconds. Completeness remains unproved, so again
+there are zero new bidirectional pass pairs. Neither result uses SMT.
+
+The smallest obstruction is keccak block 2099544: two ADDI instructions.
+The original circuit proves PC continuity and all four bridge multiplicities
+are +/-1. It does not prove timestamp_1 = timestamp_0 + 3. The independent
+ELF certifies the instructions, not which visits to their PCs are grouped.
+
+Run the structural check with:
+
+  python experiments/no_smt/exec_obstruction.py
+
+It translates the second instance's start timestamp and three previous
+timestamps by +7. Every original algebraic constraint and every stateless
+lookup field remains the identical polynomial, while the added timestamp
+chain equality changes by 7. If the original has a model, the translated
+model therefore witnesses that the chain is not a polynomial consequence.
+
+Global bus balance, unique natural-number clocks, bounded timestamps and
+known PC instructions do not alone fix this: the two selected instruction
+instances can come from different loop visits, with outside instructions
+consuming the first send and supplying the second receive. Deriving the
+chain requires an explicit local consecutive-window / next-consumer
+admissibility contract, or a separately certified reconstruction of that
+window. No such temporal premise was added.
+
+Reference notes: arie-btf/durable/leanr-local-refinement-not-global-balance.md
+(execution bridge's positional completeness caveat),
+arie-btf/verifier-redesign/verifier-redesign.typ (Step C),
+arie-btf/durable/tsbound-environment-invariant.md.
