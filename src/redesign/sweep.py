@@ -73,6 +73,8 @@ DISCHARGED = (
     "lookup-identity",
     "polynomial-multiple",
     "program-row",
+    "configured-tuple",
+    "environment",
 )
 
 
@@ -98,6 +100,7 @@ class Obligation:
 
 # Why an obligation can stay undecided. Fixed strings, so reports can group them.
 REASONS = {
+    "lookup environment differs": "the tuple table declarations are inconsistent or malformed",
     "bus: program row mismatch": "lookup differs from the independently decoded program instruction",
     "active selector side check": "an introduced active selector failed its independent side checks",
     "stateful: mapping missing": "a stateful traffic column has no polynomial witness",
@@ -208,6 +211,22 @@ def sweep(
         mapping,
         program_sha256=program_table.sha256 if program_table else None,
     )
+    context_ok = (
+        not ref.tuple_table_errors
+        and not cand.tuple_table_errors
+        and ref.tuple_tables == cand.tuple_tables
+    )
+    if not context_ok:
+        report.obligations.append(
+            Obligation(
+                f"{cand.label}:environment",
+                "undecided",
+                f"reference {ref.tuple_tables}; candidate {cand.tuple_tables}; "
+                + ", ".join((*ref.tuple_table_errors, *cand.tuple_table_errors)),
+                reason="lookup environment differs",
+            )
+        )
+        return report
     defs = solver.make_defs(mapping.defs)
     # Polynomial definitions can be written into c to get c[w] for the
     # canonical rungs. Opaque or unmapped columns cannot, so they skip to PolySolver.
@@ -287,7 +306,9 @@ def sweep(
         k = _normal_key(solver, r)
         if k is not None:
             ref_index.setdefault(k, (j, r))
-    lookup_rows = LookupRows(solver, ref)
+    lookup_rows = LookupRows(
+        solver, ref, tuple_tables=ref.tuple_tables if context_ok else {}
+    )
 
     def check_bus(name: str, bi: dict) -> Obligation:
         """Discharge one stateless interaction by canonical matching."""
@@ -354,6 +375,21 @@ def sweep(
         report.obligations.append(check(f"{cand.label}:c{i}", c))
     for i, bi in enumerate(cand.stateless):
         report.obligations.append(check_bus(f"{cand.label}:b{i}", bi))
+    if (
+        ref.tuple_tables
+        or cand.tuple_tables
+        or ref.tuple_table_errors
+        or cand.tuple_table_errors
+    ):
+        report.obligations.append(
+            Obligation(
+                f"{cand.label}:environment",
+                "environment" if context_ok else "undecided",
+                f"reference {ref.tuple_tables}; candidate {cand.tuple_tables}; "
+                + ", ".join((*ref.tuple_table_errors, *cand.tuple_table_errors)),
+                reason="" if context_ok else "lookup environment differs",
+            )
+        )
 
     report.premises_expanded = solver.premises_expanded
     report.premises_split = solver.premises_split

@@ -21,6 +21,10 @@ from .mapping import Mapping, _compose, _recipe_def
 from .sweep import Obligation
 
 
+def _stateless_ids(circuit):
+    return STATELESS_BUSES | getattr(circuit, "tuple_tables", {}).keys()
+
+
 def complete_mapping(
     ref: Circuit,
     cand: Circuit,
@@ -32,7 +36,7 @@ def complete_mapping(
     defs = solver.make_defs(mapping.defs) if solver else None
     needed = set()
     for bi in cand.bus_interactions:
-        if bi["id"] in STATELESS_BUSES or bi["mult"] == 0:
+        if bi["id"] in _stateless_ids(cand) or bi["mult"] == 0:
             continue
         if (
             solver
@@ -72,7 +76,7 @@ def check_traffic(ref: Circuit, cand: Circuit, mapping: Mapping, solver: PolySol
 
     for side, circuit in enumerate((ref, cand)):
         for i, bi in enumerate(circuit.bus_interactions):
-            if bi["id"] in STATELESS_BUSES:
+            if bi["id"] in _stateless_ids(circuit):
                 continue
             name = f"{circuit.label}:io{i}"
             try:

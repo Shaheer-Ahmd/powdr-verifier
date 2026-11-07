@@ -13,12 +13,12 @@ from collections.abc import Callable, Iterable
 from datetime import datetime
 from pathlib import Path
 
-from src.lens.loader import load, machine_of
+from src.lens.loader import load
 from src.lens.resolve import ResolveError, group_dir, index_block, list_blocks
 from src.paths import POWDR_DUMPS_DIR, VERIFIER_DIR
 
 from .check import DIRECTIONS, check_step
-from .circuit import Circuit, load_substitutions
+from .circuit import Circuit, load_substitutions, load_tuple_table_context
 from .mapping import MissingDefinition
 from .sweep import Report
 
@@ -66,6 +66,7 @@ def run_sweep(
     steps: list[dict] = []
     for block, entries in indexed.items():
         subs = load_substitutions(group, block, root)
+        tuple_context = load_tuple_table_context(group, block, root)
         circuits: dict[int, Circuit] = {}  # loaded on first use
         records = []
         for i in range(len(entries) - 1):
@@ -82,8 +83,8 @@ def run_sweep(
             for j in (i, i + 1):
                 if j not in circuits:
                     e = entries[j]
-                    circuits[j] = Circuit.from_machine(
-                        e.label, machine_of(load(e.path))
+                    circuits[j] = Circuit.from_dump(
+                        e.label, load(e.path), tuple_context
                     )
             before, after = circuits[i], circuits[i + 1]
             try:
@@ -142,6 +143,7 @@ def run_sweep(
         "case_split": use_case_split,
         "stateful_traffic": include_stateful,
         "active_selector_checks": use_active_selector,
+        "tuple_environment_from_dump": True,
         "program_elf": str(program_table.path) if program_table else None,
         "program_sha256": program_table.sha256 if program_table else None,
         "seconds": round(time.monotonic() - start, 1),

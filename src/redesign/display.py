@@ -28,6 +28,7 @@ KINDS = {
 
 # Display order and meaning of every (rung, subcategory) the sweep produces.
 DISCHARGED_ROWS = [
+    ("environment", "direct", "tuple table context agrees on both sides"),
     ("trivial", "", "c[w] is identically zero"),
     (
         "identical",
@@ -76,6 +77,7 @@ DISCHARGED_ROWS = [
     ("quotient-split", "via mapping", "same, after substituting mapped columns"),
 ]
 RUNG_NOTE = {
+    "environment": "declared circuit environment",
     "trivial": "rung 1",
     "identical": "rung 2, lens canon_zero",
     "normalize": "PolySolver rule N",
@@ -87,6 +89,8 @@ RUNG_NOTE = {
 }
 # The same for stateless bus interactions.
 BUS_ROWS = [
+    ("configured-tuple", "direct", "tuple values within the declared table bounds"),
+    ("configured-tuple", "via mapping", "same, after substituting mapped columns"),
     ("trivial", "", "multiplicity is 0: the lookup asserts nothing"),
     ("identical", "direct", "the reference has the same lookup (bus, mult, args)"),
     ("identical", "via mapping", "same, once mapped columns are substituted"),
@@ -114,6 +118,7 @@ BUS_ROWS = [
     ("program-row", "via mapping", "same, with mapped columns substituted"),
 ]
 BUS_RUNG_NOTE = {
+    "configured-tuple": "explicit tuple descriptor from base dump",
     "trivial": "rung 1, canon mult = 0",
     "identical": "rung 2, lens _bus_exact_key",
     "evaluated": "rung 3, table row (not PcLookup)",
