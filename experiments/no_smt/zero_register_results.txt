@@ -51,7 +51,7 @@ Primary code evidence, pinned OpenVM checkout 9460cbf:
 
 * RV32IM ALU/M register writes to rd=0 become NOPs in transpiler/util.rs:
   24-28,44-46,76-78. rrs.rs:261-273 similarly excludes LUI/AUIPC rd=0.
-  Load, JAL and JALR encode needs_write=(rd!=0) in util.rs:69,134 and
+  Load, JAL and JALR encode needs_write=(rd!=0) in util.rs:69,129 and
   rrs.rs:256. Register pointers are four times the register index, so
   other register writes cannot overlap bytes 0..3.
 
