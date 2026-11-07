@@ -6,6 +6,7 @@ import pytest
 
 from src.polysolver import VarTable
 from src.redesign.adapter import reference_solver
+from src.redesign.check import check, check_step
 from src.redesign.circuit import Circuit, load_step, load_tuple_table_context
 from src.redesign.lookup_rows import LookupRows
 from src.redesign.table_context import TupleTableContext, tuple_table_context
@@ -135,3 +136,47 @@ def test_load_step_uses_base_context_but_preserves_a_changed_step(tmp_path):
     after = load_step("test", "0", "002", tmp_path)
     assert before.tuple_tables == {7: (256, 2048)}
     assert after.tuple_tables == {7: (16, 32)}
+
+
+@pytest.mark.parametrize(
+    "current",
+    [
+        descriptor((16, 32)),
+        descriptor((0, 32)),
+        {"bus_map": None},
+        {"bus_map": {"bus_ids": {}}},
+    ],
+)
+def test_changed_environment_cannot_bypass_checks_through_identical_bus_syntax(current):
+    raw = {"constraints": [], "bus_interactions": [tuple_lookup(0, 0)]}
+    before = Circuit.from_dump("before", {**raw, **descriptor()})
+    after = Circuit.from_dump("after", {**raw, **current})
+    reports = check_step(before, after, {}, include_stateful=True)
+    assert all(not r.verified for r in reports)
+    assert all(
+        any(
+            o.rung == "undecided" and o.reason == "lookup environment differs"
+            for o in r.obligations
+        )
+        for r in reports
+    )
+
+
+def test_identically_malformed_environments_still_fail():
+    raw = {
+        "constraints": [],
+        "bus_interactions": [tuple_lookup(0, 0)],
+        **descriptor((0, 2048)),
+    }
+    before = Circuit.from_dump("before", raw)
+    after = Circuit.from_dump("after", raw)
+    assert all(
+        not r.verified for r in check_step(before, after, {}, include_stateful=True)
+    )
+
+
+def test_real_range_constraints_pass_is_fully_discharged_with_declared_tuple_sizes():
+    reports = check("keccak", "2104552", "037", "038", include_stateful=True)
+    assert all(r.verified for r in reports)
+    assert any(o.rung == "configured-tuple" for r in reports for o in r.obligations)
+    assert all(any(o.rung == "environment" for o in r.obligations) for r in reports)
