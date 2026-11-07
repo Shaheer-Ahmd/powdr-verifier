@@ -137,6 +137,9 @@ def _fork(solver: PolySolver) -> PolySolver:
     out._solved = {v: dict(rhs) for v, rhs in solver._solved.items()}
     out._solved_tag = dict(solver._solved_tag)
     out._solved_version = solver._solved_version
+    out._conditional_ranges = list(solver._conditional_ranges)
+    for v, indices in solver._conditional_by_var.items():
+        out._conditional_by_var[v] = list(indices)
     for v, rhs in out._solved.items():
         for y in P.variables_of(rhs):
             out._occurs_in[y].add(v)

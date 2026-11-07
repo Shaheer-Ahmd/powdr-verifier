@@ -230,6 +230,11 @@ class PolySolver:
         self._use_finite_queries = finite_queries
         self._use_affine_uniqueness = affine_uniqueness
         self._finite_query_cache = {}
+        # Trusted reference implications gate != 0 => lo <= expression <= hi.
+        # They do not narrow global domains; only a proved active local branch
+        # may use one. Expressions and gates contain declared variables only.
+        self._conditional_ranges = []
+        self._conditional_by_var = defaultdict(list)
         self.finite_query_cases = 0
         self.finite_query_proved = 0
         self.finite_query_capped = 0
@@ -334,6 +339,27 @@ class PolySolver:
         (v,) = self._declared_vars(x, "range")
         self._narrow_domain(v, lo, hi, [tag])
         self._substitute_pins()
+
+    def add_conditional_range(
+        self, expression: Expr, gate: Expr, lo: int, hi: int, tag: str
+    ) -> None:
+        """Assert gate != 0 implies a range on expression's field representative.
+
+        This is a trusted reference premise, like add_range, with no table
+        interpretation. Both expressions must use declared reference variables.
+        A zero or unknown gate adds no unconditional domain or solved equation.
+        """
+        from .conditional import ConditionalRange
+
+        if not 0 <= lo <= hi < self.p:
+            raise ValueError(f"bad conditional range [{lo}, {hi}]")
+        value_vars = self._declared_vars(expression, "conditional range")
+        gate_vars = self._declared_vars(gate, "conditional range gate")
+        index = len(self._conditional_ranges)
+        self._conditional_ranges.append(ConditionalRange(expression, gate, lo, hi, tag))
+        for v in set(value_vars + gate_vars):
+            self._conditional_by_var[v].append(index)
+        self._unknown.clear()
 
     def add_solved(self, x: str, t: Expr, tag: str) -> Verdict:
         """add_solved_all with the one equation ``x = t``."""
@@ -754,6 +780,8 @@ class PolySolver:
             rules.append(self._rule_f)
         if self._use_affine_uniqueness and not self._eqs:
             rules.append(self._rule_u)
+        if self._use_finite_queries and self._conditional_ranges and not self._eqs:
+            rules.append(self._rule_cr)
         for rule in rules:
             v = rule(k)
             if isinstance(v, Implied):
@@ -862,6 +890,22 @@ class PolySolver:
             self._domain_tags(v for v in proof.domain_variables if v in self._domains)
         )
         return Implied("affine-uniqueness", tuple(sorted(tags)))
+
+    def _rule_cr(self, k: P.Key) -> Verdict:
+        """Use trusted conditional ranges in bounded finite-parameter branches."""
+        from .conditional import conditional_range_proof
+
+        proof = conditional_range_proof(self, k)
+        if proof is None:
+            return Unknown("CR: no bounded conditional-range branch proof")
+        tags = {t for i in proof.premises for t in self._premise_tags(i)}
+        tags.update(self._domain_tags(proof.domains))
+        for i in proof.conditions:
+            fact = self._conditional_ranges[i]
+            tags.add(fact.tag)
+            tags.update(self._solved_tags_of(fact.expression))
+            tags.update(self._solved_tags_of(fact.gate))
+        return Implied("conditional-range-cases", tuple(sorted(tags)))
 
     def _rule_n(self, k: P.Key) -> Verdict:
         """Rule N: q has the same zero key as some premise."""
