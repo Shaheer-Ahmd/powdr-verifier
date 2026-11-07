@@ -87,3 +87,45 @@ def test_private_proxy_cannot_alias_a_reference_column_with_the_same_spelling():
         if "lookup-range:b2:a0" in p.tag
     )
     assert solver._domains[y_proxy].hi == 3
+
+
+def test_signed_nonlinear_interval_certificates_preserve_canonical_field_values():
+    from src.polysolver.bounds import BoundPolySolver
+
+    def evaluate(e, assignment, p):
+        if isinstance(e, int):
+            return e % p
+        if isinstance(e, str):
+            return assignment[e]
+        left, op, right = e
+        a, b = evaluate(left, assignment, p), evaluate(right, assignment, p)
+        return {"+": a + b, "-": a - b, "*": a * b}[op] % p
+
+    rng = random.Random(944021)
+    proved = 0
+    for p in (17, 31, 101):
+        for _ in range(200):
+            solver = BoundPolySolver(
+                VarTable(), declared=("x", "y"), p=p, max_terms=p - 1
+            )
+            intervals = {}
+            for name in ("x", "y"):
+                lo = rng.randrange(p)
+                hi = min(p - 1, lo + rng.randrange(6))
+                intervals[name] = lo, hi
+                solver.add_range(name, lo, hi, f"range-{name}")
+            expression = rng.randrange(p)
+            for _ in range(4):
+                term = rng.randrange(p)
+                for name in ("x", "y"):
+                    for _ in range(rng.randrange(4)):
+                        term = [term, "*", name]
+                expression = [expression, "+", term]
+            certificate = solver.interval(expression)
+            if certificate is None:
+                continue
+            proved += 1
+            for x, y in product(*(range(lo, hi + 1) for lo, hi in intervals.values())):
+                value = evaluate(expression, {"x": x, "y": y}, p)
+                assert certificate.lo <= value <= certificate.hi
+    assert proved > 20
