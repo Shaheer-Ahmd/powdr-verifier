@@ -14,13 +14,14 @@ from dataclasses import dataclass
 from src.polysolver import Implied, PolySolver, VarTable, variables
 
 from .adapter import _retry_rejected, reference_solver
-from .affine import close_affine_equalities
+from .affine import close_affine_equalities, close_factor_equalities
 from .circuit import STATELESS_BUSES
 from .execution_interface import checked_execution_aliases, compile_execution_context
 from .mapping import completeness_mapping, soundness_mapping
 from .memory_interface import memory_rows, plan_memory
 from .reference_memory import add_zero_register_facts
 from .reference_reads import compile_reference_reads
+from .source_definitions import check_source_definitions
 from .stateful import complete_mapping
 from .sweep import Obligation, sweep
 from .validity import active_selector
@@ -60,6 +61,9 @@ def _reference(
     close_affine_equalities(
         solver, [(e, f"{ref.label}:c{i}") for i, e in enumerate(ref.constraints)]
     )
+    check_source_definitions(
+        solver, [(e, f"{ref.label}:c{i}") for i, e in enumerate(ref.constraints)]
+    )
     context = compile_execution_context(solver, ref, ordered_trace=True)
     if context.supported:
         for expr, tag in context.equations:
@@ -95,12 +99,19 @@ def _reference(
         for expression, tag in fresh:
             solver.add_premise(expression, tag)
             installed.add(repr(expression))
-        if not zero and not fresh and not reads.range_changes:
-            break
         solver.propagate()
-        close_affine_equalities(solver, fresh)
-        if hints:
+        aliases = close_affine_equalities(solver, fresh)
+        definitions = check_source_definitions(
+            solver, [(e, f"{ref.label}:c{i}") for i, e in enumerate(ref.constraints)]
+        )
+        factors = close_factor_equalities(solver)
+        changed = bool(
+            zero or fresh or reads.range_changes or aliases or definitions or factors
+        )
+        if hints and changed:
             _retry_rejected(solver, hints)
+        if not changed:
+            break
     return Reference(solver, context, assumptions, read_certificates)
 
 

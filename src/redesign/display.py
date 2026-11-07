@@ -56,16 +56,6 @@ DISCHARGED_ROWS = [
         "same, after substituting mapped columns",
     ),
     (
-        "finite-premise-combination",
-        "direct",
-        "checked polynomial span in every finite-parameter case",
-    ),
-    (
-        "finite-premise-combination",
-        "via mapping",
-        "same, after substituting mapped columns",
-    ),
-    (
         "affine-uniqueness",
         "direct",
         "bounded affine roots and checked finite-parameter uniqueness",
@@ -130,7 +120,6 @@ RUNG_NOTE = {
     "piecewise-witness": "M5 exhaustive piecewise witness replay",
     "nonzero-factor": "PolySolver nonzero factor cancellation",
     "conditional-range-cases": "PolySolver conditional range cases",
-    "finite-premise-combination": "PolySolver finite-parameter premise span",
     "affine-uniqueness": "PolySolver bounded affine uniqueness",
     "finite-identity": "PolySolver finite-parameter identity",
     "environment": "declared circuit environment",

@@ -252,7 +252,7 @@ def test_drop_and_interrupted_runs(tmp_path):
         ),
         (
             {"f": Filters(pair="013->014")},
-            ["Undecided obligations by reason", "pair 013->014"],
+            ["Nothing undecided here", "pair 013->014"],
         ),
         ({"hints": True}, ["Rejected hints by the form of t", "by form: x := c"]),
         (

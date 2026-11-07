@@ -83,7 +83,6 @@ DISCHARGED = (
     "affine-uniqueness",
     "conditional-range-cases",
     "nonzero-factor",
-    "finite-premise-combination",
 )
 
 
