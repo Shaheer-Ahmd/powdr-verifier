@@ -450,6 +450,7 @@ def plan_memory(
         if options:
             upper[witness] = min(options)
     cells = defaultdict(list)
+    space_rows = defaultdict(list)
     for i, (row, kind) in enumerate(zip(left, before_kinds, strict=True)):
         if kind == 0:
             continue
@@ -464,15 +465,8 @@ def plan_memory(
                 )
             )
             continue
+        space_rows[space].append(i)
         if key is None:
-            if i in removed:
-                plan.issues.append(
-                    MemoryIssue(
-                        "symbolic-key",
-                        "removed symbolic pointer requires alias-open matching",
-                        (i,),
-                    )
-                )
             continue
         address_proofs = [
             solver.implies_equal(row["args"][0], space),
@@ -508,13 +502,6 @@ def plan_memory(
         if not removed.intersection(ordinals):
             continue
         if space in symbolic_spaces:
-            plan.issues.append(
-                MemoryIssue(
-                    "open-alias-partition",
-                    f"address space {space} mixes symbolic and constant cells",
-                    tuple(ordinals),
-                )
-            )
             continue
         sends, recvs = [], []
         valid = True
@@ -598,6 +585,29 @@ def plan_memory(
                 f"AS{space} key {key}: cutoffs {[c for c, _ in cutoffs]}",
             )
         )
+    for space in sorted(s for s in symbolic_spaces if s is not None):
+        ordinals = space_rows[space]
+        if not removed.intersection(ordinals):
+            continue
+        from .memory_alias import symbolic_space_plan
+
+        pairs, proofs, issues = symbolic_space_plan(
+            solver,
+            analysis,
+            left,
+            before_kinds,
+            ordinals,
+            removed.intersection(ordinals),
+            times,
+            components,
+            component,
+            upper,
+            space,
+            before.label,
+        )
+        plan.interior_pairs.extend(pairs)
+        plan.proofs.extend(proofs)
+        plan.issues.extend(issues)
     covered = {i for pair in plan.interior_pairs for i in (pair.send, pair.recv)}
     if removed - covered and not plan.issues:
         plan.issues.append(
@@ -609,5 +619,9 @@ def plan_memory(
         )
     if plan.interior_pairs:
         plan.assumptions.add(MEMORY_CHAIN)
+    if any(":bytes:" in tag for proof in plan.proofs for tag in proof.support):
+        plan.assumptions.add(
+            "MEMBUS_BYTE: reference memory receive data are byte-valued"
+        )
     plan.kept_pairs.sort()
     return plan
