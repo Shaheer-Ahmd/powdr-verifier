@@ -1,4 +1,5 @@
 """propagate(): domains, flag groups and selectors pin flags; collapsed domains are substituted."""
+
 from functools import reduce
 
 import pytest
@@ -37,7 +38,11 @@ def selector(weights, k):
 
 def solver(names, premises, ranges=(), run=True, **kw):
     """Premises tagged by name, then ranges, then propagate() without rule C (test_casesplit)."""
-    s = PolySolver(VarTable(), declared=names, **{"case_split": False, **kw})
+    s = PolySolver(
+        VarTable(),
+        declared=names,
+        **{"case_split": False, "finite_queries": False, **kw},
+    )
     for tag, e in premises:
         s.add_premise(e, tag=tag)
     for x, lo, hi in ranges:
@@ -110,8 +115,11 @@ def test_tied_weights():
 
 def test_two_selectors_narrow_together():
     # Weights 1, 1, 2, 2 and 1, 2, 1, 2 (add 0 in both): only xor passes both.
-    s = alu(1, weights={"sub": 1, "xor": 1, "or": 2, "and": 2},
-            extra=[selector({"sub": 1, "xor": 2, "or": 1, "and": 2}, 2)])
+    s = alu(
+        1,
+        weights={"sub": 1, "xor": 1, "or": 2, "and": 2},
+        extra=[selector({"sub": 1, "xor": 2, "or": 1, "and": 2}, 2)],
+    )
     assert pins(s) == {"add": 0, "sub": 0, "xor": 1, "or": 0, "and": 0}
     assert "e0" in s.implies(sub("xor", 1)).solved
 
@@ -195,7 +203,11 @@ def test_max_terms_must_be_below_p():
 def test_one_member_group():
     # a is pinned to 0 by a range, so the group reads b - 1. a's domain came
     # from its booleanity at add time, and the range narrowed it: both count.
-    premises = [("b_a", boolean("a")), ("b_b", boolean("b")), ("sum", sub(add("a", "b"), 1))]
+    premises = [
+        ("b_a", boolean("a")),
+        ("b_b", boolean("b")),
+        ("sum", sub(add("a", "b"), 1)),
+    ]
     s = solver(["a", "b"], premises, ranges=[("a", 0, 0)])
     assert pins(s) == {"a": 0, "b": 1}
     assert s.implies(sub("b", 1)).solved == ("b_a", "b_b", "r_a", "sum")
@@ -225,7 +237,10 @@ def test_range_recheck_after_a_pin():
 def test_gated_group(gate_on):
     # v * (a + b - 1) is a group only once v = 1; the selector a + 2b - 2 then picks b.
     premises = [("b_a", boolean("a")), ("b_b", boolean("b")), ("b_v", boolean("v"))]
-    premises += [("sum", mul("v", sub(add("a", "b"), 1))), ("sel", sub(add("a", mul(2, "b")), 2))]
+    premises += [
+        ("sum", mul("v", sub(add("a", "b"), 1))),
+        ("sel", sub(add("a", mul(2, "b")), 2)),
+    ]
     s = solver(["a", "b", "v"], premises, ranges=[("v", 1, 1)] if gate_on else [])
     assert pins(s) == ({"v": 1, "a": 0, "b": 1} if gate_on else {})
 
@@ -244,7 +259,9 @@ def test_screen_skips_premises_with_other_variables():
 
 
 def test_collapsed_range_is_substituted():
-    s = solver(["x", "y"], [("p", sub(mul("x", "y"), 3))], ranges=[("x", 3, 3)], run=False)
+    s = solver(
+        ["x", "y"], [("p", sub(mul("x", "y"), 3))], ranges=[("x", 3, 3)], run=False
+    )
     assert s.pinned == 1
     assert s.implies(sub("y", 1)).rule == "normalize"
     v = s.implies(sub("x", 3))
@@ -265,7 +282,9 @@ def test_domains_only_intersect():
     assert s._narrow_domain(x, 0, s.p - 1, ["s"], values=frozenset({1, 5, 20}))
     assert s._domains[x][:3] == (1, 5, frozenset({1, 5}))
     assert not s._narrow_domain(x, 0, 10, ["t"])  # nothing new
-    assert not s._narrow_domain(x, 0, 10, ["t"], values=frozenset({7}))  # contradiction: kept
+    assert not s._narrow_domain(
+        x, 0, 10, ["t"], values=frozenset({7})
+    )  # contradiction: kept
     # A range filters the set too, down to one value.
     assert s._narrow_domain(x, 2, 10, ["u"])
     assert s._domains[x] == (5, 5, frozenset({5}), ["r_x", "s", "u"])
@@ -274,7 +293,11 @@ def test_domains_only_intersect():
 
 def test_rule_s_uses_booleanity_ranges():
     # The booleanity premises give a and b their ranges as they are added.
-    premises = [("b_a", boolean("a")), ("b_b", boolean("b")), ("g_sum", mul("g", add("a", "b")))]
+    premises = [
+        ("b_a", boolean("a")),
+        ("b_b", boolean("b")),
+        ("g_sum", mul("g", add("a", "b"))),
+    ]
     off = solver(["a", "b", "g"], premises, run=False, one_hot=False)
     assert isinstance(off.implies(mul("g", "a")), Unknown)
     v = solver(["a", "b", "g"], premises, run=False).implies(mul("g", "a"))
@@ -305,9 +328,15 @@ def ternary(x):
 
 def test_domains_from_written_factors():
     # All at add_premise: propagate() finds nothing more.
-    s = solver(["f", "c", "x"], [
-        ("t_f", ternary("f")), ("c2", mul("c", sub("c", 255))), ("x", sub(mul(3, "x"), 6)),
-    ], run=False)
+    s = solver(
+        ["f", "c", "x"],
+        [
+            ("t_f", ternary("f")),
+            ("c2", mul("c", sub("c", 255))),
+            ("x", sub(mul(3, "x"), 6)),
+        ],
+        run=False,
+    )
     assert values(s, "f") == {0, 1, 2} and values(s, "c") == {0, 255}
     assert pins(s) == {"x": 2} and s.constants_solved == 1 and s.pinned == 0
     assert s.propagate() == 0
@@ -318,8 +347,12 @@ def test_c51_gets_its_domain_only_after_a_pin():
     # add_premise skips it. Once c32 and c57 pin is_valid = 1, propagate() reads
     # it as imm_sign^2 - imm_sign; then c66 pins imm_sign = 0 (with constants
     # off, c66 alone does not: it needs imm_sign within [0, 1]).
-    premises = [("c32", boolean("is_valid")), ("c57", sub(1, "is_valid")),
-                ("c51", mul("is_valid", "imm_sign", sub("imm_sign", 1))), ("c66", sub("imm_sign", 0))]
+    premises = [
+        ("c32", boolean("is_valid")),
+        ("c57", sub(1, "is_valid")),
+        ("c51", mul("is_valid", "imm_sign", sub("imm_sign", 1))),
+        ("c66", sub("imm_sign", 0)),
+    ]
     s = solver(["is_valid", "imm_sign"], premises, run=False, constants=False)
     assert pins(s) == {"is_valid": 1} and values(s, "imm_sign") is None
     s.propagate()
@@ -338,16 +371,25 @@ def test_is_load_domain_after_its_pins():
     # OpenVM's assert_tern(t) with t = mem_as + 2*is_load - 2*is_valid: once
     # mem_as = 2 and is_valid = 1 are pinned, t = 2*is_load.
     t = sub(add("mem_as", mul(2, "is_load")), mul(2, "is_valid"))
-    s = solver(["mem_as", "is_load", "is_valid"], [
-        ("tern", mul(t, sub(t, 1), sub(t, 2))), ("as", sub("mem_as", 2)), ("valid", sub(1, "is_valid")),
-    ])
+    s = solver(
+        ["mem_as", "is_load", "is_valid"],
+        [
+            ("tern", mul(t, sub(t, 1), sub(t, 2))),
+            ("as", sub("mem_as", 2)),
+            ("valid", sub(1, "is_valid")),
+        ],
+    )
     assert pins(s) == {"mem_as": 2, "is_valid": 1}
     assert values(s, "is_load") == {0, HALF, 1}
     assert s._domains[s.table.var("is_load")].hi == HALF  # what rule S reads
 
 
 def test_rule_s_reads_a_set_bound():
-    premises = [("t_f", ternary("f")), ("b_b", boolean("b")), ("g_sum", mul("g", add("f", "b")))]
+    premises = [
+        ("t_f", ternary("f")),
+        ("b_b", boolean("b")),
+        ("g_sum", mul("g", add("f", "b"))),
+    ]
     v = solver(["f", "b", "g"], premises).implies(mul("g", "f"))
     assert v.rule == "nowrap-split" and v.ranges == ("b", "f")
 
@@ -364,8 +406,11 @@ def test_hint_swaps_a_group_member():
     # The group a + b + x - 1 gets c in place of x from the hint x := c. Only
     # then can the selector b + 2c - 2 use it: c is on.
     premises = [(f"b_{x}", boolean(x)) for x in "abcx"]
-    premises += [("sum", sub(add("a", "b", "x"), 1)), ("eq", sub("x", "c")),
-                 ("sel", sub(add("b", mul(2, "c")), 2))]
+    premises += [
+        ("sum", sub(add("a", "b", "x"), 1)),
+        ("eq", sub("x", "c")),
+        ("sel", sub(add("b", mul(2, "c")), 2)),
+    ]
     s = solver(["a", "b", "c", "x"], premises)
     assert s.propagate_pins == [0]
     # add_solved runs D and O on what the hint rewrote: no propagate() needed.

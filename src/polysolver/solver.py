@@ -107,6 +107,7 @@ from .divisibility import Limits as DivisionLimits
 from .divisibility import exact_quotient
 from .enumeration import GaveUp, NoSolution, fixed_values
 from .expr import Expr, product_factors, variables
+from .finite_query import finite_fits, identity_on_fits
 from .linear import Span
 from .table import Var, VarTable
 
@@ -207,6 +208,7 @@ class PolySolver:
         case_split: bool = True,
         case_split_trigger: int = 3,
         linear_combinations: bool = True,
+        finite_queries: bool = True,
     ):
         # Rule O's group part needs n < p for a sum of n variables. A key has
         # at most max_terms terms, so this makes it hold.
@@ -224,6 +226,11 @@ class PolySolver:
         self._use_constants, self._use_one_hot = constants, one_hot
         self._use_case_split = case_split
         self._use_linear_combinations = linear_combinations
+        self._use_finite_queries = finite_queries
+        self._finite_query_cache = {}
+        self.finite_query_cases = 0
+        self.finite_query_proved = 0
+        self.finite_query_capped = 0
         # Rule C's policy: which equations start a search (x has a set of
         # this many values). The search itself takes any finite sets.
         self.case_split_trigger = case_split_trigger
@@ -739,6 +746,10 @@ class PolySolver:
         if self._use_linear_combinations:
             rules.append(self._rule_l)
         rules.append(self._rule_s)
+        # Hints already have their own rule-C schedule. F is a query rule:
+        # do not enumerate again inside each equation of a bulk work list.
+        if self._use_finite_queries and not self._eqs:
+            rules.append(self._rule_f)
         for rule in rules:
             v = rule(k)
             if isinstance(v, Implied):
@@ -749,6 +760,79 @@ class PolySolver:
         return Unknown("; ".join(v.note for v in declined), kind)
 
     # ------------------------------------------------------------ rule N
+
+    def _rule_f(self, k: P.Key) -> Verdict:
+        """Rule F: the query is a symbolic identity in every finite-domain fit.
+
+        Finite variables are parameters; unrestricted data stay polynomial
+        indeterminates. Only reference premises whose variables are all
+        finite are enumerated. The fit set overapproximates every model of
+        P/R, so a zero reduction for every fit is a sound implication.
+        Unlike rule C, no parameter needs to take the same value in all fits.
+        """
+        if not k or P.is_constant(k):
+            return Unknown("F: constant query")
+        seeds = {v for v in P.key_vars(k) if self._finite(v)}
+        if not seeds:
+            return Unknown("F: no finite parameters")
+        domains = {v: tuple(sorted(self._domains[v].values)) for v in seeds}
+        todo, seen, coupling = sorted(seeds), set(), []
+        while todo:
+            v = todo.pop()
+            for i in self._coi_premise_ids(v):
+                if i in seen:
+                    continue
+                seen.add(i)
+                if not all(self._finite(w) for w in self._vars_now(i)):
+                    continue
+                key = self._premise_key(i)
+                if key is None:
+                    continue
+                variables = P.key_vars(key)
+                if not variables or not all(self._finite(w) for w in variables):
+                    continue
+                coupling.append(i)
+                for w in sorted(variables - domains.keys()):
+                    domains[w] = tuple(sorted(self._domains[w].values))
+                    todo.append(w)
+                size = 1
+                for values in domains.values():
+                    size *= len(values)
+                if size > CASE_SPLIT_GROUP_CAP:
+                    self.finite_query_capped += 1
+                    return Unknown("F: finite parameter cap")
+        state = (
+            self._solved_version,
+            len(self._premises),
+            tuple(sorted(domains.items())),
+            tuple(sorted(coupling)),
+        )
+        fits = self._finite_query_cache.get(state)
+        if fits is None:
+            # Cache only the current solved generation; resource caps can
+            # lose results, never affect a successful exact enumeration.
+            if (
+                self._finite_query_cache
+                and next(iter(self._finite_query_cache))[0] != self._solved_version
+            ):
+                self._finite_query_cache.clear()
+            fits = finite_fits(
+                [dict(self._premise_key(i)) for i in coupling],
+                domains,
+                self.p,
+                CASE_SPLIT_GROUP_CAP,
+            )
+            self._finite_query_cache[state] = fits
+            self.finite_query_cases += fits.cases
+        if fits.capped:
+            self.finite_query_capped += 1
+            return Unknown("F: finite parameter cap")
+        if not identity_on_fits(dict(k), fits, self.p):
+            return Unknown("F: not an identity on finite parameter fits")
+        self.finite_query_proved += 1
+        tags = {t for i in coupling for t in self._premise_tags(i)}
+        tags.update(self._domain_tags(domains))
+        return Implied("finite-identity", tuple(sorted(tags)))
 
     def _rule_n(self, k: P.Key) -> Verdict:
         """Rule N: q has the same zero key as some premise."""
