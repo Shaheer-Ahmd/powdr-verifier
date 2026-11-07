@@ -128,6 +128,7 @@ def _fork(solver: PolySolver) -> PolySolver:
         case_split_trigger=solver.case_split_trigger,
         linear_combinations=solver._use_linear_combinations,
         finite_queries=solver._use_finite_queries,
+        affine_uniqueness=solver._use_affine_uniqueness,
     )
     out._domains = {
         v: type(d)(d.lo, d.hi, d.values, list(d.tags))

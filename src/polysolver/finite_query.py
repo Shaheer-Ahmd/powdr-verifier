@@ -14,7 +14,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from itertools import product
 
 from . import poly as P
 
@@ -62,22 +61,45 @@ def finite_fits(
         raise ValueError("max_cases must be nonnegative")
     variables = tuple(sorted(domains))
     choices = tuple(tuple(sorted({x % p for x in domains[v]})) for v in variables)
+    choices_by_variable = dict(zip(variables, choices))
     for premise in premises:
         if not P.variables_of(premise) <= domains.keys():
             raise ValueError("a finite premise has a variable without a domain")
     size = 1
     for choice in choices:
         size *= len(choice)
-    if size > max_cases:
+    if size > max_cases or len(variables) > 64:
         return Fits((), variables, 0, True)
-    fits = []
-    cases = 0
-    for assignment in product(*choices):
-        cases += 1
-        values = dict(zip(variables, assignment))
-        if all(not reduce_parameters(q, values, p) for q in premises):
-            fits.append(assignment)
-    return Fits(tuple(fits), variables, cases)
+    # Check a premise as soon as its last variable is assigned. This keeps
+    # independent small parameter groups from forming a costly Cartesian
+    # product before their already-known restrictions are considered.
+    order = tuple(
+        sorted(variables, key=lambda v: -sum(v in P.variables_of(q) for q in premises))
+    )
+    position = {v: i for i, v in enumerate(order)}
+    checks = [[] for _ in order]
+    for q in premises:
+        vs = P.variables_of(q)
+        if not vs:
+            if q.get((), 0) % p:
+                return Fits((), variables, size)
+            continue
+        checks[max(position[v] for v in vs)].append(q)
+    values, fits = {}, []
+
+    def visit(level):
+        if level == len(order):
+            fits.append(tuple(values[v] for v in variables))
+            return
+        variable = order[level]
+        for value in choices_by_variable[variable]:
+            values[variable] = value % p
+            if all(not reduce_parameters(q, values, p) for q in checks[level]):
+                visit(level + 1)
+        values.pop(variable, None)
+
+    visit(0)
+    return Fits(tuple(fits), variables, size)
 
 
 def identity_on_fits(q: P.Poly, fits: Fits, p: int) -> bool:

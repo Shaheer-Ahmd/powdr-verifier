@@ -209,6 +209,7 @@ class PolySolver:
         case_split_trigger: int = 3,
         linear_combinations: bool = True,
         finite_queries: bool = True,
+        affine_uniqueness: bool = True,
     ):
         # Rule O's group part needs n < p for a sum of n variables. A key has
         # at most max_terms terms, so this makes it hold.
@@ -227,6 +228,7 @@ class PolySolver:
         self._use_case_split = case_split
         self._use_linear_combinations = linear_combinations
         self._use_finite_queries = finite_queries
+        self._use_affine_uniqueness = affine_uniqueness
         self._finite_query_cache = {}
         self.finite_query_cases = 0
         self.finite_query_proved = 0
@@ -750,6 +752,8 @@ class PolySolver:
         # do not enumerate again inside each equation of a bulk work list.
         if self._use_finite_queries and not self._eqs:
             rules.append(self._rule_f)
+        if self._use_affine_uniqueness and not self._eqs:
+            rules.append(self._rule_u)
         for rule in rules:
             v = rule(k)
             if isinstance(v, Implied):
@@ -775,6 +779,22 @@ class PolySolver:
         seeds = {v for v in P.key_vars(k) if self._finite(v)}
         if not seeds:
             return Unknown("F: no finite parameters")
+        context = self._finite_context(seeds)
+        if context is None:
+            return Unknown("F: finite parameter cap")
+        domains, coupling, fits = context
+        if fits.capped:
+            self.finite_query_capped += 1
+            return Unknown("F: finite parameter cap")
+        if not identity_on_fits(dict(k), fits, self.p):
+            return Unknown("F: not an identity on finite parameter fits")
+        self.finite_query_proved += 1
+        tags = {t for i in coupling for t in self._premise_tags(i)}
+        tags.update(self._domain_tags(domains))
+        return Implied("finite-identity", tuple(sorted(tags)))
+
+    def _finite_context(self, seeds, max_cases=CASE_SPLIT_GROUP_CAP):
+        """Finite-only premise fits covering every current reference model."""
         domains = {v: tuple(sorted(self._domains[v].values)) for v in seeds}
         todo, seen, coupling = sorted(seeds), set(), []
         while todo:
@@ -798,14 +818,15 @@ class PolySolver:
                 size = 1
                 for values in domains.values():
                     size *= len(values)
-                if size > CASE_SPLIT_GROUP_CAP:
+                if size > max_cases:
                     self.finite_query_capped += 1
-                    return Unknown("F: finite parameter cap")
+                    return None
         state = (
             self._solved_version,
             len(self._premises),
             tuple(sorted(domains.items())),
             tuple(sorted(coupling)),
+            max_cases,
         )
         fits = self._finite_query_cache.get(state)
         if fits is None:
@@ -820,19 +841,27 @@ class PolySolver:
                 [dict(self._premise_key(i)) for i in coupling],
                 domains,
                 self.p,
-                CASE_SPLIT_GROUP_CAP,
+                max_cases,
             )
             self._finite_query_cache[state] = fits
             self.finite_query_cases += fits.cases
-        if fits.capped:
-            self.finite_query_capped += 1
-            return Unknown("F: finite parameter cap")
-        if not identity_on_fits(dict(k), fits, self.p):
-            return Unknown("F: not an identity on finite parameter fits")
-        self.finite_query_proved += 1
-        tags = {t for i in coupling for t in self._premise_tags(i)}
-        tags.update(self._domain_tags(domains))
-        return Implied("finite-identity", tuple(sorted(tags)))
+        return domains, coupling, fits
+
+    def _rule_u(self, k: P.Key) -> Verdict:
+        """Rule U: finite affine roots and bounded rewrites make q unique."""
+        from .uniqueness import bounded_uniqueness
+
+        try:
+            proof = bounded_uniqueness(self, k)
+        except P.ExpansionLimit:
+            proof = None
+        if proof is None:
+            return Unknown("U: no bounded affine uniqueness proof")
+        tags = {t for i in proof.premises for t in self._premise_tags(i)}
+        tags.update(
+            self._domain_tags(v for v in proof.domain_variables if v in self._domains)
+        )
+        return Implied("affine-uniqueness", tuple(sorted(tags)))
 
     def _rule_n(self, k: P.Key) -> Verdict:
         """Rule N: q has the same zero key as some premise."""

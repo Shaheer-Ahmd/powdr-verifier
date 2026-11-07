@@ -13,7 +13,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from functools import reduce
 
-from src.polysolver import NO_DEFS, Defs, Implied, product_factors
+from src.polysolver import NO_DEFS, Defs, Implied, poly, product_factors
 
 from .circuit import Circuit
 from .table_context import RESERVED_BUSES, valid_tuple_sizes
@@ -64,6 +64,8 @@ class LookupRows:
         }
         self.facts = defaultdict(list)
         self.activity_cache = {}
+        self.near_facts = []
+        self.near_index = defaultdict(list)
         for i, bi in enumerate(reference.stateless):
             args = bi["args"]
             forms = []
@@ -95,6 +97,12 @@ class LookupRows:
                             tuple(sorted(used)),
                         )
                     )
+        for key, facts in self.facts.items():
+            for fact in facts:
+                index = len(self.near_facts)
+                self.near_facts.append(fact)
+                for variable in poly.key_vars(key):
+                    self.near_index[variable].append(index)
 
     def _value(self, e, defs=NO_DEFS):
         nf = self.solver.normal_form(e, defs)
@@ -153,7 +161,23 @@ class LookupRows:
         if bound is not None and bound.lo >= 0 and bound.hi <= upper:
             return set(bound.support)
         nf = self.solver.normal_form(e, defs)
-        for fact in self.facts.get(nf, ()):
+        candidates = list(self.facts.get(nf, ()))
+        # A proved equality need not normalize identically: for example,
+        # bounded carry decompositions can have unique equal limbs. Normal
+        # forms only propose a few nearby reference bounds; every transfer
+        # still requires the actual expression equality and gate proof.
+        scores = defaultdict(int)
+        if nf is not None:
+            for variable in poly.key_vars(nf):
+                bucket = self.near_index.get(variable, ())
+                if len(bucket) <= 64:
+                    for index in bucket:
+                        scores[index] += 1
+        for index in sorted(scores, key=lambda i: (-scores[i], i))[:8]:
+            fact = self.near_facts[index]
+            if all(fact is not existing for existing in candidates):
+                candidates.append(fact)
+        for fact in candidates:
             if fact.upper > upper:
                 continue
             equality = self.solver.implies_equal(e, fact.value, defs)
