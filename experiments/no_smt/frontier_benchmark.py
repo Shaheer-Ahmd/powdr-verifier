@@ -56,6 +56,9 @@ def source_hash():
 
 def run(args):
     start_hash = source_hash()
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    journal_path = args.output.with_suffix(".steps.jsonl")
+    journal_path.write_text("")
     with NoSMT() as guard:
         from src.lens.resolve import group_dir
         from src.paths import POWDR_DUMPS_DIR
@@ -72,6 +75,9 @@ def run(args):
         residuals, contexts, witness_views = [], {}, {}
 
         def record(records, reports, before, after):
+            with journal_path.open("a") as journal:
+                for row in records:
+                    journal.write(json.dumps(row) + "\n")
             for row, report in zip(records, reports, strict=True):
                 if report is None:
                     continue
@@ -209,6 +215,8 @@ def run(args):
         data["context_file"] = str(context_path)
         witness_path = args.output.with_suffix(".witnesses.json")
         data["witness_file"] = str(witness_path)
+        data["step_journal"] = str(journal_path)
+        args.output.write_text(json.dumps(data, indent=2) + "\n")
         witness_path.write_text(json.dumps(witness_views))
         context_path.write_text(
             json.dumps(
@@ -218,7 +226,6 @@ def run(args):
                 ),
             )
         )
-        args.output.write_text(json.dumps(data, indent=2) + "\n")
         print(json.dumps(data["per_pass"], indent=2), flush=True)
         print("residual cases", len(residuals), flush=True)
 

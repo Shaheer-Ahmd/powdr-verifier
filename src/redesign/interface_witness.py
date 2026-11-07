@@ -60,7 +60,10 @@ def finish_soundness_witness(report, before, after, subs, flags):
                 "verified": True,
                 "model_assumptions": replay.model_assumptions,
                 "reference_read_certificates": [
-                    asdict(certificate)
+                    {
+                        **asdict(certificate),
+                        "assumptions": sorted(certificate.assumptions),
+                    }
                     for certificate in getattr(
                         replay, "_reference_read_certificates", ()
                     )

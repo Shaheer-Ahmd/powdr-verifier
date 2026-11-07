@@ -1,5 +1,7 @@
 """A piecewise witness is accepted only after every full candidate replay."""
 
+import json
+
 from src.redesign.circuit import Circuit, load_step, load_substitutions
 from src.redesign.interface import check_with_interface
 from src.redesign.interface_witness import finish_soundness_witness
@@ -74,3 +76,6 @@ def test_real_rule_based_shared_markers_close_under_one_piecewise_witness():
         assert len(report.obligations) == count
         assert 1 <= report.witness_view["leaf_count"] <= max_leaves
         assert report.witness_view["all_candidate_goals_rechecked"]
+        assert json.loads(json.dumps(report.witness_view))[
+            "all_candidate_goals_rechecked"
+        ]
