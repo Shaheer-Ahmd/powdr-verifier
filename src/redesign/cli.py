@@ -62,6 +62,16 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     c.add_argument("--program-sha256", help="require this ELF SHA-256 fingerprint")
     c.add_argument(
+        "--interface",
+        action="store_true",
+        help="use the documented M5 ordered execution and memory interface model",
+    )
+    c.add_argument(
+        "--rv32-zero-register",
+        action="store_true",
+        help="select the standard RV32 AS1 cell-zero contract (enables --interface)",
+    )
+    c.add_argument(
         "--stateful",
         action="store_true",
         help="also prove equality of stateful traffic",
@@ -111,6 +121,16 @@ def _build_parser() -> argparse.ArgumentParser:
         "--program-elf", type=Path, help="independent guest ELF for PC lookup checks"
     )
     s.add_argument("--program-sha256", help="require this ELF SHA-256 fingerprint")
+    s.add_argument(
+        "--interface",
+        action="store_true",
+        help="use the documented M5 ordered execution and memory interface model",
+    )
+    s.add_argument(
+        "--rv32-zero-register",
+        action="store_true",
+        help="select the standard RV32 AS1 cell-zero contract (enables --interface)",
+    )
     s.add_argument(
         "--stateful",
         action="store_true",
@@ -203,6 +223,9 @@ def _as_dict(r: Report) -> dict:
         "direction": r.direction,
         "verified": r.verified,
         "program_sha256": r.program_sha256,
+        "interface_model": r.interface_model,
+        "model_assumptions": r.model_assumptions,
+        "witness_view": r.witness_view,
         "counts": {
             kind: dict(r.counts(kind)) for kind in ("constraint", "bus", "stateful")
         },
@@ -236,6 +259,7 @@ def _print(r: Report, verbose: bool) -> None:
         for label, c in (
             ("constraints", r.counts("constraint")),
             ("bus", r.counts("bus")),
+            ("interface", r.counts("stateful")),
         )
         if c
     )
@@ -247,6 +271,12 @@ def _print(r: Report, verbose: bool) -> None:
         f"; rule C: {r.case_splits} searches, {r.case_split_nodes} values tried,"
         f" {r.case_split_unsat} with no fit)"
     )
+    if r.interface_model:
+        print(f"  interface model: {r.interface_model}")
+        for assumption in r.model_assumptions:
+            print(f"  reference contract: {assumption}")
+    if r.witness_view:
+        print(f"  piecewise witness: {r.witness_view['leaf_count']} exhaustive leaves")
     for cols, w in r.mapping.witnesses:
         print(f"  witness  {', '.join(cols)} := {json.dumps(w)}")
     # Unmapped columns, grouped by why: a failed witness search or lookup-only.
@@ -296,6 +326,8 @@ def _sweep(args, directions) -> int:
                 on_pair=record if db else None,
                 include_stateful=args.stateful,
                 program_table=args.program_table,
+                interface_model=args.interface,
+                rv32_zero_register=args.rv32_zero_register,
             )
         except (ResolveError, FileNotFoundError):
             if db:  # nothing was swept: leave no empty run behind
@@ -398,6 +430,8 @@ def main(argv: list[str] | None = None) -> int:
             not args.no_case_split,
             include_stateful=args.stateful,
             program_table=args.program_table,
+            interface_model=args.interface,
+            rv32_zero_register=args.rv32_zero_register,
         )
     except (ResolveError, FileNotFoundError, MissingDefinition) as exc:
         print(f"redesign: {type(exc).__name__}: {exc}", file=sys.stderr)

@@ -43,6 +43,8 @@ def run_sweep(
     include_stateful: bool = False,
     use_active_selector: bool = True,
     program_table=None,
+    interface_model: bool = False,
+    rv32_zero_register: bool = False,
 ) -> dict:
     """Sweep the blocks (default: all) and return ``{"meta": ..., "steps": [...]}``.
 
@@ -101,6 +103,8 @@ def run_sweep(
                     include_stateful,
                     use_active_selector,
                     program_table,
+                    interface_model,
+                    rv32_zero_register,
                 )
             except MissingDefinition as exc:
                 # Only completeness raises; still record soundness separately.
@@ -119,6 +123,8 @@ def run_sweep(
                         include_stateful,
                         use_active_selector,
                         program_table,
+                        interface_model,
+                        rv32_zero_register,
                     )
                 pair = [_error(base, "completeness", str(exc))]
                 pair += [_record(base, r) for r in reports[1:]]
@@ -141,9 +147,11 @@ def run_sweep(
         "constants": use_constants,
         "one_hot": use_one_hot,
         "case_split": use_case_split,
-        "stateful_traffic": include_stateful,
+        "stateful_traffic": include_stateful or interface_model or rv32_zero_register,
         "active_selector_checks": use_active_selector,
         "tuple_environment_from_dump": True,
+        "interface_model": interface_model or rv32_zero_register,
+        "rv32_zero_register": rv32_zero_register,
         "program_elf": str(program_table.path) if program_table else None,
         "program_sha256": program_table.sha256 if program_table else None,
         "seconds": round(time.monotonic() - start, 1),
@@ -169,6 +177,9 @@ def _record(base: dict, r: Report) -> dict:
     return {
         **base,
         "direction": r.direction,
+        "interface_model": r.interface_model,
+        "model_assumptions": r.model_assumptions,
+        "witness_leaves": r.witness_view["leaf_count"] if r.witness_view else 0,
         "verified": r.verified,
         "error": None,
         "obligations": len(r.obligations),

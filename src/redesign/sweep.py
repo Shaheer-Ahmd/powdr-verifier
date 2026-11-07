@@ -59,6 +59,8 @@ PC_LOOKUP = 2  # its table is the program: never evaluated (not trusted)
 
 # Rungs that prove an obligation; anything else is "undecided".
 DISCHARGED = (
+    "bounded-root-cases",
+    "piecewise-witness",
     "trivial",
     "identical",
     "normalize",
@@ -75,6 +77,13 @@ DISCHARGED = (
     "program-row",
     "configured-tuple",
     "environment",
+    "finite-identity",
+    "interface-field",
+    "interface-model",
+    "affine-uniqueness",
+    "conditional-range-cases",
+    "nonzero-factor",
+    "finite-premise-combination",
 )
 
 
@@ -96,10 +105,14 @@ class Obligation:
     # Canonical key of c[w] (or I[w]); None if an opaque or unmapped column
     # kept the canonical rungs from writing it out. For grouping in reports.
     key: tuple | None = field(default=None, compare=False, repr=False)
+    query: Expr | None = field(default=None, compare=False, repr=False)
 
 
 # Why an obligation can stay undecided. Fixed strings, so reports can group them.
 REASONS = {
+    "interface: mapping missing": "a paired interface field has no witness",
+    "interface: field equality": "a computed or non-column supplied field equality remains unproved",
+    "interface: unsupported": "interface layout, matching or model prerequisites were not certified",
     "lookup environment differs": "the tuple table declarations are inconsistent or malformed",
     "bus: program row mismatch": "lookup differs from the independently decoded program instruction",
     "active selector side check": "an introduced active selector failed its independent side checks",
@@ -143,6 +156,9 @@ class Report:
     direction: str
     mapping: Mapping
     program_sha256: str | None = None
+    interface_model: str | None = None
+    model_assumptions: list[str] = field(default_factory=list)
+    witness_view: dict | None = None
     obligations: list[Obligation] = field(default_factory=list)
     premises_expanded: int = 0  # premise keys PolySolver computed (rule N)
     premises_split: int = 0  # premises PolySolver split into factors (rule S)
@@ -372,7 +388,7 @@ def sweep(
         return ob
 
     for i, c in enumerate(cand.constraints):
-        report.obligations.append(check(f"{cand.label}:c{i}", c))
+        report.obligations.append(replace(check(f"{cand.label}:c{i}", c), query=c))
     for i, bi in enumerate(cand.stateless):
         report.obligations.append(check_bus(f"{cand.label}:b{i}", bi))
     if (
@@ -514,6 +530,27 @@ def _by_tables_or_congruence(
             )
     # Rung 4: congruence with a reference lookup J proposed by the index.
     ob = _congruence(name, bi, defs, solver, ref, ref_index.get(key), mapped)
+    if ob is None and bus == PC_LOOKUP and program_table is not None and len(args) == 9:
+        pc = _constant(args[0])
+        row = program_table.rows.get(pc) if pc is not None else None
+        if row is not None:
+            used = set()
+            for expression, expected in zip(bi["args"], row, strict=True):
+                proof = solver.implies_equal(expression, expected, defs)
+                if not isinstance(proof, Implied):
+                    break
+                used.update(proof.premises)
+                used.update(f"range {r}" for r in proof.ranges)
+                used.update(f"solved {t}" for t in proof.solved)
+            else:
+                return Obligation(
+                    name,
+                    "program-row",
+                    f"ELF sha256 {program_table.sha256}; checked symbolic row {list(row)}; "
+                    + ", ".join(sorted(used)),
+                    via_mapping=mapped,
+                    kind="bus",
+                )
     if ob is None and constant and bus == PC_LOOKUP:
         if program_table is not None:
             row = program_table.is_row(values)

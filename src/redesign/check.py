@@ -41,8 +41,27 @@ def check_step(
     include_stateful: bool = False,
     use_active_selector: bool = True,
     program_table=None,
+    interface_model: bool = False,
+    rv32_zero_register: bool = False,
 ) -> list[Report]:
     """Completeness: Before is the reference. Soundness: After is."""
+    if interface_model or rv32_zero_register:
+        from .interface import check_with_interface
+
+        return check_with_interface(
+            before,
+            after,
+            subs,
+            directions,
+            use_ranges,
+            use_hints,
+            use_constants,
+            use_one_hot,
+            use_case_split,
+            use_active_selector,
+            program_table,
+            rv32_zero_register=rv32_zero_register,
+        )
     table = VarTable()  # one per step, shared by both directions
     reports = []
     if "completeness" in directions:
@@ -117,6 +136,8 @@ def check(
     include_stateful: bool = False,
     use_active_selector: bool = True,
     program_table=None,
+    interface_model: bool = False,
+    rv32_zero_register: bool = False,
 ) -> list[Report]:
     before = load_step(group, block, step_from, root)
     after = load_step(group, block, step_to, root)
@@ -134,4 +155,6 @@ def check(
         include_stateful,
         use_active_selector,
         program_table,
+        interface_model,
+        rv32_zero_register,
     )

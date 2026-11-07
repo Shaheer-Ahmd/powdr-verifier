@@ -28,6 +28,55 @@ KINDS = {
 
 # Display order and meaning of every (rung, subcategory) the sweep produces.
 DISCHARGED_ROWS = [
+    (
+        "bounded-root-cases",
+        "direct",
+        "exact linear roots over bounded finite parameter cases",
+    ),
+    ("bounded-root-cases", "via mapping", "same, after substituting mapped columns"),
+    (
+        "piecewise-witness",
+        "via mapping",
+        "all candidate goals under an exhaustive piecewise witness",
+    ),
+    (
+        "nonzero-factor",
+        "direct",
+        "cancel certified nonzero factors of a source premise",
+    ),
+    ("nonzero-factor", "via mapping", "same, after substituting mapped columns"),
+    (
+        "conditional-range-cases",
+        "direct",
+        "bounded parameter cases activate only their proved reference ranges",
+    ),
+    (
+        "conditional-range-cases",
+        "via mapping",
+        "same, after substituting mapped columns",
+    ),
+    (
+        "finite-premise-combination",
+        "direct",
+        "checked polynomial span in every finite-parameter case",
+    ),
+    (
+        "finite-premise-combination",
+        "via mapping",
+        "same, after substituting mapped columns",
+    ),
+    (
+        "affine-uniqueness",
+        "direct",
+        "bounded affine roots and checked finite-parameter uniqueness",
+    ),
+    ("affine-uniqueness", "via mapping", "same, after substituting mapped columns"),
+    (
+        "finite-identity",
+        "direct",
+        "identity over every permitted finite parameter assignment",
+    ),
+    ("finite-identity", "via mapping", "same, after substituting mapped columns"),
     ("environment", "direct", "tuple table context agrees on both sides"),
     ("trivial", "", "c[w] is identically zero"),
     (
@@ -77,6 +126,13 @@ DISCHARGED_ROWS = [
     ("quotient-split", "via mapping", "same, after substituting mapped columns"),
 ]
 RUNG_NOTE = {
+    "bounded-root-cases": "PolySolver bounded finite-root cases",
+    "piecewise-witness": "M5 exhaustive piecewise witness replay",
+    "nonzero-factor": "PolySolver nonzero factor cancellation",
+    "conditional-range-cases": "PolySolver conditional range cases",
+    "finite-premise-combination": "PolySolver finite-parameter premise span",
+    "affine-uniqueness": "PolySolver bounded affine uniqueness",
+    "finite-identity": "PolySolver finite-parameter identity",
     "environment": "declared circuit environment",
     "trivial": "rung 1",
     "identical": "rung 2, lens canon_zero",
@@ -233,6 +289,10 @@ def _header(meta: dict, steps: list[dict]) -> Panel:
     )
     if meta.get("program_sha256"):
         text += f"\nindependent ELF SHA-256: {meta['program_sha256']}"
+    if meta.get("interface_model"):
+        text += "\nM5 ordered execution and certified memory interface contracts"
+    if meta.get("rv32_zero_register"):
+        text += "\nexplicit RV32 zero-register memory profile"
     return Panel(text, title="Redesign sweep", title_align="left", box=box.ROUNDED)
 
 
@@ -299,12 +359,22 @@ def _obligations(by_dir: dict[str, list[dict]], kind: str) -> Table:
     if kind == "stateful":
         rows = [
             (
+                "interface-model",
+                "direct",
+                "validated interface layout and certified removal plan",
+            ),
+            ("interface-field", "direct", "checked paired field or candidate contract"),
+            (
                 "traffic-equality",
                 "direct",
                 "equal summed multiplicities for proved equal arguments",
-            )
+            ),
         ]
-        notes = {"traffic-equality": "checked stateful traffic"}
+        notes = {
+            "traffic-equality": "checked stateful traffic",
+            "interface-model": "M5 model prerequisites",
+            "interface-field": "M5 paired field query",
+        }
     else:
         rows, notes = (BUS_ROWS, BUS_RUNG_NOTE) if bus else (DISCHARGED_ROWS, RUNG_NOTE)
     t = Table(
@@ -569,7 +639,13 @@ def render(
     console.print(_header(meta, steps))
     if legend:
         scope = LEGEND
-        if meta.get("stateful_traffic"):
+        if meta.get("interface_model"):
+            scope = scope[: scope.index("[b]Scope[/b]")] + (
+                "[b]Scope[/b]      constraints, stateless lookups, and M5 paired interface fields.\n"
+                "           Ordered execution and certified reference memory contracts are explicit;\n"
+                "           candidate computed fields and interior links remain goals."
+            )
+        elif meta.get("stateful_traffic"):
             scope = scope[: scope.index("[b]Scope[/b]")] + (
                 "[b]Scope[/b]      constraints, stateless lookups, and conservative equality of stateful\n"
                 "           traffic. Missing memory arguments remain undecided. Soundness uses\n"
