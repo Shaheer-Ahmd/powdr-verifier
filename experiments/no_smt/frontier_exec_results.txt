@@ -1,0 +1,80 @@
+Execution bridge and removed-program-lookup disposition: exhaustive audit
+
+Input corpus SHA-256:
+  55077f28a2deb9c4f3536ec2f047a475726ecae1c6bb66d89fd42f3eb0a101a4
+Program SHA-256:
+  6e71a26695939ff9634cced16010086ade7fa437f7c860ca83d1edf7f68c5290
+Raw per-case certificates and decisions: reports/frontier-exec.json
+Reproducer: experiments/no_smt/frontier_exec.py
+
+Pass / direction                     cases       decision
+exec_bus completeness timestamp links 1,129       implement in redesign
+remove_disconnected soundness PC rows  1,190       implement in redesign
+Unclassified                              0
+Warranted SMT fallbacks                    0
+SMT calls / forbidden attempts            0 / 0
+
+All 61 exec_bus completeness AND all 61 soundness instances discharge every
+algebraic/stateless and net stateful-traffic obligation under the explicitly
+named legacy-ordered-execution-v1 reference model. All 3,997 source layout and
+role checks pass before contract premises are added. Every one of the 1,129
+previously unknown algebraic goals has the exact normalized key of a specific
+source bridge timestamp link, and has a direct PolySolver rule-N certificate
+naming that contract premise. Checked solved aliases then normalize the
+traffic; their own proof records are retained separately from powdr hints.
+
+Why this belongs in the redesign, not PolySolver or SMT:
+
+* src/bus_interactions/openvm_execution_bridge.py:21-31 already calls the
+  legacy ordered_permutation_check. The implementation at
+  src/bus_interactions/permutation_check.py:349-373 equates adjacent odd->even
+  interaction pairs' multiplicities and fields. Thus the intended legacy
+  verifier ALREADY supplies the local consecutive-window contract.
+
+* The redesign omitted that reference input model. Without it, local AIR has
+  independent per-instruction timestamp-translation symmetries. Sending the
+  same underspecified query to SMT cannot recover the absent information;
+  it finds a model outside the intended consecutive-window context.
+
+* compile_execution_context implements that named model at the circuit
+  adapter layer. It proves source receive/send role polynomials and matching
+  activity before adding anything, checks even two-field layout, rejects
+  known conflicting active links, and emits only reference-side interior
+  equations with CONTRACT:EXEC_ORDERED provenance. Payload equalities are
+  gated by send multiplicity, so disabled rows retain arbitrary payloads.
+  On active rows these are exactly the old encoder's equations.
+
+* Once the model is compiled, each goal is just the same polynomial up to a
+  field unit. A new circuit-aware solver rule or an SMT call would add cost
+  without explanatory value. PolySolver remains circuit-agnostic.
+
+Model boundary: an arbitrary multiset of execution messages does not imply a
+consecutive local window. This is the interface/admissibility contract used
+by the legacy verifier and verifier-redesign.typ, not a theorem inferred from
+program contents. A newer order-free interface can instead certify ENTRY_KEY
+and the appropriate temporal rely as described in arie-btf/journal/2026-08/
+2026-08-06-apc-execbridge-chain-entrykey.md. The choice of model must stay
+visible. Disabling the ordered model leaves the chain goals undecided.
+
+All 1,190 dropped PC rows are constant tuples and individually match the
+independently decoded, explicitly supplied ELF. They therefore need the
+existing program-row redesign rung, not a solver. No SMT solver can invent
+missing program contents. If program input is not supplied, the correct
+result is a model-input/policy gap, not an arithmetic SMT fallback. The
+independent ELF decoder never reads dump.block.
+
+Reproduce from the throwaway checkout:
+
+  ../verifier/.venv/bin/python experiments/no_smt/frontier_exec.py \
+    --program-elf ../powdr/openvm-riscv/guest-keccak/target/riscv32im-risc0-zkvm-elf/release/guest-keccak-stdin \
+    --program-sha256 6e71a26695939ff9634cced16010086ade7fa437f7c860ca83d1edf7f68c5290 \
+    --output reports/frontier-exec.json
+
+The script runs under the same NoSMT guard as the main benchmark. It fails
+rather than quietly omit an unexpected residual, missing contract match,
+model-role failure, false ELF row or attempted solver operation. Each case
+includes block, pair, direction, obligation, family, exact source contract
+or independent row, and its implementation disposition. Nine focused tests
+cover gating, missing contract, swapped roles, malformed/partial rows,
+known-conflicting fields, absent assumption leakage, auxiliary proof
+provenance and representative real-corpus inventory completeness.
