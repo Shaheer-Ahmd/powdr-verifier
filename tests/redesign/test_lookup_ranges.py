@@ -4,7 +4,7 @@ import pytest
 
 from src.polysolver import Implied, Unknown, VarTable
 from src.redesign.adapter import reference_solver
-from src.redesign.circuit import Circuit
+from src.redesign.circuit import Circuit, byte_ranges
 
 
 def circuit(constraints=(), buses=()):
@@ -130,3 +130,28 @@ def test_algebraically_proved_nonzero_gate_activates_lookup_without_trusting_hin
     )
     s = reference_solver(VarTable(), ref)
     assert s.normal_form("z") == s.normal_form([255, "-", "y"])
+
+
+@pytest.mark.parametrize(
+    "mult",
+    [
+        2013265920,
+        -1,
+        ["-", 1],
+        [[2, "*", 2], "-", 5],
+        [2013265919, "+", 1],
+        [["gate", "-", "gate"], "-", 1],
+        [2013265926, "-", 6],
+    ],
+)
+def test_memory_receive_bytes_use_constant_field_value_of_multiplicity(mult):
+    ref = circuit(buses=[{"id": 1, "mult": mult, "args": [1, 8, "x", "y", 12]}])
+    assert byte_ranges(ref) == [("x", 0, 255), ("y", 0, 255)]
+
+
+@pytest.mark.parametrize(
+    "mult", [0, 1, ["-", 2], "gate", ["gate", "-", "gate"], [2013265921, "+", 0]]
+)
+def test_memory_send_or_unproved_receive_does_not_assert_bytes(mult):
+    ref = circuit(buses=[{"id": 1, "mult": mult, "args": [1, 8, "x", "y", 12]}])
+    assert byte_ranges(ref) == []

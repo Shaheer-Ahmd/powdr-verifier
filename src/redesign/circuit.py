@@ -9,7 +9,7 @@ from typing import Any
 from src.lens.loader import load, machine_of
 from src.lens.resolve import group_dir, resolve, substitutions_path
 from src.paths import POWDR_DUMPS_DIR
-from src.polysolver import BABYBEAR, Expr, variables
+from src.polysolver import BABYBEAR, Expr, UnsupportedExpr, poly, variables
 
 MEMORY_BUS = 1
 # Lookups into fixed tables: PcLookup, VariableRangeChecker, BitwiseLookup,
@@ -98,11 +98,21 @@ def byte_ranges(c: Circuit, p: int = BABYBEAR) -> list[tuple[str, int, int]]:
     """
     out: dict[str, tuple[str, int, int]] = {}
     for bi in c.bus_interactions:
-        if bi["id"] == MEMORY_BUS and bi["mult"] == p - 1:
-            # args are [address_space, pointer, data..., timestamp]
-            for limb in bi["args"][2:-1]:
-                if isinstance(limb, str):
-                    out[limb] = (limb, 0, 255)
+        mult = bi["mult"]
+        if bi["id"] != MEMORY_BUS:
+            continue
+        # Later passes often spell -1 as a unary expression instead of p-1.
+        # Expand over the field, including cancellations such as g-g-1.
+        try:
+            value = poly.expand(mult, poly.var_poly, p)
+        except (UnsupportedExpr, poly.ExpansionLimit):
+            continue
+        if value != {(): p - 1}:
+            continue
+        # args are [address_space, pointer, data..., timestamp]
+        for limb in bi["args"][2:-1]:
+            if isinstance(limb, str):
+                out[limb] = (limb, 0, 255)
     return list(out.values())
 
 
