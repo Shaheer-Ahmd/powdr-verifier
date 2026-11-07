@@ -50,6 +50,10 @@ policy is to use nothing (C's are counted).
 Rules that answer a query, q rewritten under Sol and Defs, cheapest first:
 - N (normalize): q has the same zero key as a premise, so they differ by a
   nonzero factor.
+- M (polynomial multiple): q = h*P_i, checked by exact multiplication, so
+  the premise P_i = 0 implies q = 0. Zero/constant premises are skipped.
+- L (linear combination): q = sum c_i*P_i with field constants c_i,
+  checked by recombining the premises into q.
 - L (linear combination): q is a constant-coefficient combination of
   premise polynomials. Monomials are coordinates, including nonlinear ones;
   an exact coefficient certificate is rechecked before concluding q = 0.
@@ -99,6 +103,8 @@ from typing import NamedTuple
 
 from . import poly as P
 from .defs import NO_DEFS, Defs, InvalidDefs, Opaque, Quotient
+from .divisibility import Limits as DivisionLimits
+from .divisibility import exact_quotient
 from .enumeration import GaveUp, NoSolution, fixed_values
 from .expr import Expr, product_factors, variables
 from .linear import Span
@@ -117,7 +123,7 @@ class UndefinedVariable(LookupError):
 
 @dataclass(frozen=True)
 class Implied:
-    rule: str  # "trivial" | "normalize" | "linear-combination" | "nowrap-split"
+    rule: str  # "trivial" | "normalize" | "polynomial-multiple" | "linear-combination" | ...
     premises: tuple[str, ...] = ()  # tags of the premises used
     ranges: tuple[str, ...] = ()  # variables whose ranges were used
     defs: tuple[str, ...] = ()  # defined variables that occur in q
@@ -729,7 +735,7 @@ class PolySolver:
     def _decide(self, k: P.Key) -> Verdict:
         """Try the rules in order, cheapest first; the first Implied wins."""
         declined = []
-        rules = [self._rule_n]
+        rules = [self._rule_n, self._rule_m]
         if self._use_linear_combinations:
             rules.append(self._rule_l)
         rules.append(self._rule_s)
@@ -777,6 +783,39 @@ class PolySolver:
         for y in via:
             out.update(self._by_var.get(y, ()))
         return sorted(out)
+
+    def _rule_m(self, k: P.Key) -> Verdict:
+        """Rule M: q is an exactly checked polynomial multiple of one premise.
+
+        Search at most 64 premises that share a query variable. A multiple
+        with a nonconstant quotient has strictly greater total degree, so
+        equal-degree pairs are left to N. Constant/zero premises are never
+        used for this rule, preserving the contradiction policy.
+        """
+        degree = max((P.degree(m) for m, _ in k), default=0)
+        if degree < 2:
+            return Unknown("M: no nonconstant polynomial multiplier")
+        target = dict(k)
+        candidates = sorted(
+            {i for v in P.key_vars(k) for i in self._coi_premise_ids(v)}
+        )
+        for i in candidates[:64]:
+            premise = self._premise_key(i)
+            if not premise or P.is_constant(premise):
+                continue
+            if max(P.degree(m) for m, _ in premise) >= degree:
+                continue
+            quotient = exact_quotient(
+                target, dict(premise), self.p, DivisionLimits(terms=self.max_terms)
+            )
+            if quotient is not None:
+                prem = self._premises[i]
+                return Implied(
+                    "polynomial-multiple",
+                    (prem.tag,),
+                    solved=self._solved_tags_of(prem.expr),
+                )
+        return Unknown("M: no checked polynomial multiple")
 
     # ------------------------------------------------------------ rule L
 
