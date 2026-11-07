@@ -1,5 +1,7 @@
 """Only active reference lookups contribute range facts to the algebraic solver."""
 
+import pytest
+
 from src.polysolver import Implied, Unknown, VarTable
 from src.redesign.adapter import reference_solver
 from src.redesign.circuit import Circuit
@@ -74,8 +76,8 @@ def test_caller_checked_active_selector_is_applied_before_lookup_extraction():
 def test_later_hint_activates_a_lookup_and_retries_without_duplicate_logs():
     ref = circuit(
         [
-            ["gate", "-", ["a", "-", "b"]],
-            [["a", "-", "b"], "-", 1],
+            ["gate", "-", [[["a", "-", "b"], "*", "c"], "+", 1]],
+            ["a", "-", "b"],
             [["x", "+", [256, "*", "y"]], "-", 513],
         ],
         [
@@ -83,9 +85,48 @@ def test_later_hint_activates_a_lookup_and_retries_without_duplicate_logs():
             {"id": 3, "mult": 1, "args": ["y", 8]},
         ],
     )
-    s = reference_solver(VarTable(), ref, hints=[("x", 1), ("gate", 1)])
+    s = reference_solver(VarTable(), ref, hints=[("x", 1), ("a", "b")])
     assert isinstance(s.implies(["x", "-", 1]), Implied)
     assert s.solved_accepted == 2
     assert s.solved_rejected == 0
     assert s.solved_on_retry >= 1
     assert len(s.solved_log) == 2
+
+
+@pytest.mark.parametrize("mask", [0, 255])
+@pytest.mark.parametrize("side", [0, 1])
+def test_xor_zero_and_all_ones_are_checked_reference_aliases(mask, side):
+    args = ["y", "y", "z", 1]
+    args[side] = mask
+    ref = circuit(buses=[{"id": 6, "mult": 1, "args": args}])
+    s = reference_solver(VarTable(), ref)
+    rhs = "y" if mask == 0 else [255, "-", "y"]
+    assert s.normal_form("z") == s.normal_form(rhs)
+    verdict = s.implies_equal("z", rhs)
+    assert isinstance(verdict, Implied)
+    assert any("lookup-range:b0:xor" in tag for tag in verdict.solved)
+    # Table identities use the equation checker, but are not powdr hints.
+    assert s.solved_accepted == s.solved_rejected == 0
+    assert not s.solved_log
+    for y in range(256):
+        assert y ^ mask == (y if mask == 0 else 255 - y)
+
+
+@pytest.mark.parametrize(
+    "args,mult",
+    [([1, "y", "z", 1], 1), ([0, "y", "z", 1], "gate"), ([0, "y", "z", "op"], 1)],
+)
+def test_xor_alias_declines_other_masks_and_unproved_activity_or_opcode(args, mult):
+    s = reference_solver(
+        VarTable(), circuit(buses=[{"id": 6, "mult": mult, "args": args}])
+    )
+    assert isinstance(s.implies_equal("z", "y"), Unknown)
+
+
+def test_algebraically_proved_nonzero_gate_activates_lookup_without_trusting_hints():
+    ref = circuit(
+        [["gate", "-", ["a", "-", "b"]], [["a", "-", "b"], "-", 1]],
+        [{"id": 6, "mult": "gate", "args": [255, "y", "z", 1]}],
+    )
+    s = reference_solver(VarTable(), ref)
+    assert s.normal_form("z") == s.normal_form([255, "-", "y"])

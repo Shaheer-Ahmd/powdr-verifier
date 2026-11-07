@@ -42,6 +42,7 @@ def reference_solver(
     # expressions, never candidate witnesses or additional assumptions.
     # Reserve them before constructing the solver so premises stay declared.
     proxies = {}
+    by_expression = {}
     names = set(ref.columns)
     if use_ranges:
         for i, bi in enumerate(ref.stateless):
@@ -53,11 +54,18 @@ def reference_solver(
                 else ()
             )
             for j in positions:
+                if j >= len(bi["args"]) or not variables(bi["args"][j]):
+                    continue
+                expression = repr(bi["args"][j])
+                if expression in by_expression:
+                    proxies[i, j] = by_expression[expression]
+                    continue
                 name = f"__lookup_range_{i}_{j}"
                 while name in names:
                     name += "_"
                 names.add(name)
                 proxies[i, j] = name
+                by_expression[expression] = name
     s = BoundPolySolver(
         table,
         declared=names,
@@ -78,7 +86,7 @@ def reference_solver(
     if use_ranges:
         _close_lookup_ranges(s, ref, proxies, activated)
     if hints:
-        s.add_solved_all([(x, t, f"{HINT_TAG}{x}") for x, t in hints])
+        _powdr_hints(s, [(x, t, f"{HINT_TAG}{x}") for x, t in hints])
         # Hints can prove a gated lookup active, or make its width/opcode
         # constant. Add only facts now entailed by the reference side.
         while use_ranges and _close_lookup_ranges(s, ref, proxies, activated):
@@ -106,10 +114,22 @@ def _close_lookup_ranges(s, ref, proxies, activated) -> int:
     total = 0
     while True:
         added = 0
+        equations = []
         for i, bi in enumerate(ref.stateless):
             if bi["id"] not in (VARIABLE_RANGE_CHECKER, BITWISE_LOOKUP):
                 continue
             mult = _constant(s, bi["mult"])
+            if mult is None:
+                # Multiplicity 1 is the common gated lookup form. A direct
+                # algebraic proof can establish activity even before a
+                # powdr hint supplies the corresponding solved equation.
+                active = s.implies_equal(bi["mult"], 1)
+                if isinstance(active, Implied):
+                    mult = 1
+                    if isinstance(bi["mult"], str):
+                        equations.append(
+                            (bi["mult"], 1, f"{ref.label}:active-lookup:b{i}")
+                        )
             if mult is None or mult == 0:
                 continue
             forms = []
@@ -122,20 +142,36 @@ def _close_lookup_ranges(s, ref, proxies, activated) -> int:
                 op = _constant(s, args[3])
                 if op in (0, 1):
                     forms = [(0, 255), (1, 255), (2, 0 if op == 0 else 255)]
+                if op == 1 and (i, "xor") not in activated:
+                    for j in (0, 1):
+                        value = _constant(s, args[j])
+                        if value not in (0, 255):
+                            continue
+                        activated.add((i, "xor"))
+                        other, result = args[1 - j], args[2]
+                        rhs = other if value == 0 else [255, "-", other]
+                        tag = _lookup_tag(s, ref, bi, i, "xor")
+                        # Active XOR-table rows have byte inputs, so these
+                        # are integer/field identities: y xor 0=y and
+                        # y xor 255=255-y. Table interpretation stays here.
+                        s.add_premise([result, "-", rhs], tag=tag)
+                        added += 1
+                        if isinstance(result, str):
+                            equations.append((result, rhs, tag))
+                        elif isinstance(other, str):
+                            inverse = result if value == 0 else [255, "-", result]
+                            equations.append((other, inverse, tag))
+                        break
             for j, top in forms:
                 if (i, j) in activated:
                     continue
-                activated.add((i, j))
                 value = s.normal_form(args[j])
-                if value is None or not value or all(m == () for m, _ in value):
+                if value is None:
                     continue
-                tag = f"{ref.label}:lookup-range:b{i}:a{j}"
-                # Record the solved equations used to establish activity,
-                # width/opcode, and the argument's rewritten form.
-                read = set().union(*(variables(e) for e in [bi["mult"], *args]))
-                under = s._solved_tags(s.table.var(n) for n in sorted(read))
-                if under:
-                    tag += " under " + ", ".join(under)
+                activated.add((i, j))
+                if not value or all(m == () for m, _ in value):
+                    continue
+                tag = _lookup_tag(s, ref, bi, i, f"a{j}")
                 if (
                     len(value) == 1
                     and len(value[0][0]) == 1
@@ -152,6 +188,57 @@ def _close_lookup_ranges(s, ref, proxies, activated) -> int:
         if not added:
             return total
         s.propagate()
+        if equations:
+            _table_equations(s, equations)
+
+
+def _lookup_tag(s, ref, bi, i, fact):
+    tag = f"{ref.label}:lookup-range:b{i}:{fact}"
+    # Record the solved equations used to establish activity, width/opcode,
+    # and the argument's rewritten form.
+    read = set().union(*(variables(e) for e in [bi["mult"], *bi["args"]]))
+    under = s._solved_tags(s.table.var(n) for n in sorted(read))
+    return tag + " under " + ", ".join(under) if under else tag
+
+
+def _table_equations(s, equations):
+    """Check table-derived aliases, keeping powdr's hint counters separate.
+
+    The new polynomial premise is trusted from the active reference table;
+    replacement still goes through the generic checked-equation interface.
+    These are not powdr hints, so its reporting counters/log are restored.
+    """
+    counters = (
+        "solved_accepted",
+        "solved_agreed",
+        "solved_rejected",
+        "solved_rechecks",
+        "solved_on_retry",
+    )
+    before = {name: getattr(s, name) for name in counters}
+    log_end = len(s.solved_log)
+    try:
+        s.add_solved_all(equations)
+    finally:
+        for name, value in before.items():
+            setattr(s, name, value)
+        del s.solved_log[log_end:]
+
+
+def _powdr_hints(s, equations):
+    """Keep span elimination for final queries rather than each bulk hint.
+
+    Most rejected hints need buses, and searching their polynomial spans
+    repeatedly is expensive. N/S and domain rules still check every hint;
+    enabling L again before lookup closure and obligations loses no proof
+    rule there. The policy affects completeness/cost, never soundness.
+    """
+    enabled = s._use_linear_combinations
+    s._use_linear_combinations = False
+    try:
+        return s.add_solved_all(equations)
+    finally:
+        s._use_linear_combinations = enabled
 
 
 def _retry_rejected(s: PolySolver, hints) -> None:
@@ -168,7 +255,7 @@ def _retry_rejected(s: PolySolver, hints) -> None:
     accepted = s.solved_accepted
     retried = s.solved_on_retry
     s.solved_rejected -= len(pending)
-    s.add_solved_all(pending)
+    _powdr_hints(s, pending)
     # add_solved_all also counts retries within this batch. These equations
     # were all rejected in an earlier batch, so count each new acceptance once.
     s.solved_on_retry = retried + s.solved_accepted - accepted
