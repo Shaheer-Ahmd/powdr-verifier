@@ -14,9 +14,7 @@ from src.redesign.circuit import STATELESS_BUSES, Circuit, load_step, load_subst
 
 
 def bus_obligations(report, rung=None):
-    return [
-        o for o in report.obligations if o.kind == "bus" and rung in (None, o.rung)
-    ]
+    return [o for o in report.obligations if o.kind == "bus" and rung in (None, o.rung)]
 
 
 def test_stateless_excludes_stateful_buses():
@@ -24,7 +22,9 @@ def test_stateless_excludes_stateful_buses():
     ids = {bi["id"] for bi in c.bus_interactions}
     assert {0, 1} <= ids  # the dump has memory and execution-bridge traffic
     assert {bi["id"] for bi in c.stateless} <= STATELESS_BUSES
-    assert len(c.stateless) == sum(bi["id"] in STATELESS_BUSES for bi in c.bus_interactions)
+    assert len(c.stateless) == sum(
+        bi["id"] in STATELESS_BUSES for bi in c.bus_interactions
+    )
 
 
 def test_is_zero_step_lookups_unchanged():
@@ -77,7 +77,9 @@ def test_lookup_only_columns_get_witness_zero(monkeypatch):
     # They are only range-checked, so the mapping picks 0 for them and the
     # range checks [0, bits] are table rows.
     assert not snd.mapping.unmapped
-    assert {c: snd.mapping.defs[c] for c in lookup_only} == dict.fromkeys(lookup_only, 0)
+    assert {c: snd.mapping.defs[c] for c in lookup_only} == dict.fromkeys(
+        lookup_only, 0
+    )
     assert {snd.mapping.source[c] for c in lookup_only} == {"lookup-only zero"}
     assert not snd.mapping.witnesses
     assert not bus_obligations(snd, "undecided")
@@ -91,7 +93,9 @@ def test_lookup_only_columns_get_witness_zero(monkeypatch):
 @pytest.fixture(scope="module")
 def is_zero_dumps():
     def machine(step):
-        return machine_of(load(resolve("keccak", "2106332", step, POWDR_DUMPS_DIR).path))
+        return machine_of(
+            load(resolve("keccak", "2106332", step, POWDR_DUMPS_DIR).path)
+        )
 
     return machine("008"), machine("009"), load_substitutions("keccak", "2106332")
 
@@ -115,7 +119,9 @@ def _first_lookup(machine, bus):
 def test_changed_lookup_arg_is_caught(is_zero_dumps):
     def edit(after):
         vrc = _first_lookup(after, 3)  # VariableRangeChecker [x, bits]
-        vrc["args"][1] = vrc["args"][1] + 1  # check a different bit width
+        vrc["args"][1] = (
+            vrc["args"][1] - 1
+        )  # a stricter width does not follow from the reference
 
     cmp = _completeness_with(is_zero_dumps, edit)
     stuck = bus_obligations(cmp, "undecided")

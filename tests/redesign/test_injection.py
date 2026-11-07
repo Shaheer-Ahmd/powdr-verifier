@@ -57,7 +57,7 @@ def undecided(report):
 
 def test_baseline(dumps):
     cmp, snd = run(dumps)
-    assert undecided(cmp) == {"c14", "c15"}  # the gadget, by design (needs SMT)
+    assert not undecided(cmp) and cmp.verified
     assert snd.verified
     assert snd.mapping.witnesses == [(sorted(MARKERS), "free_var_123@123")]
 
@@ -91,8 +91,8 @@ def test_c_break_the_witness(dumps):
     assert not snd.verified
     assert snd.mapping.unmapped == MARKERS  # no witness exists now
     assert undecided(snd) == {"c13"}  # the gadget sum, which mentions them
-    # Completeness cannot see this edit: f is opaque, so c15 was undecided anyway.
-    assert undecided(cmp) == {"c14", "c15"}
+    # Rule Q also catches the invalid quotient equation in completeness.
+    assert undecided(cmp) == {"c15"}
 
 
 def test_d_remove_the_byte_ranges(dumps):

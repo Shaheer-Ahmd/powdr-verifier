@@ -1,6 +1,7 @@
 """PolySolver checks beyond the spec sketches: limits, caching, isolation, soundness."""
 import ast
 import random
+import sys
 from pathlib import Path
 
 from src.polysolver import BABYBEAR, Implied, PolySolver, Unknown, VarTable, variables
@@ -92,10 +93,9 @@ def test_polysolver_imports_nothing_from_the_verifier():
         for node in ast.walk(ast.parse(path.read_text())):
             if isinstance(node, ast.ImportFrom):
                 top = (node.module or "").split(".")[0]
-                assert node.level > 0 or top in ("__future__", "collections",
-                                                 "dataclasses", "typing"), path
+                assert node.level > 0 or top in sys.stdlib_module_names, path
             elif isinstance(node, ast.Import):
-                assert all(a.name.split(".")[0] != "src" for a in node.names), path
+                assert all(a.name.split(".")[0] in sys.stdlib_module_names for a in node.names), path
 
 
 def test_unknown_kinds():

@@ -36,9 +36,9 @@ DEFAULT_PATH = REPORTS_DIR / "sweeps.db"
 # 2: hints agreed with a pin; 3: the form of a hint's value; 4: derive's
 # counters (pins after the hints, rule C's searches); 5: rule C's searches
 # with no fit
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 EXPR_CHARS = 2000  # longer expressions are cut (shapes are not: they are hashed)
-KINDS = {"constraint": "c", "bus": "b"}  # obligation kind -> name prefix ("c17", "b3")
+KINDS = {"constraint": "c", "bus": "b", "stateful": "i"}
 
 # A verdict byte: the rung's code in the low 5 bits, then three flags.
 RUNG_BITS = 0x1F
@@ -80,6 +80,7 @@ CREATE TABLE IF NOT EXISTS steps (
     -- rung code (rung_codes) | 0x20 via mapping | 0x40 via a hint | 0x80 cached.
     constraint_verdicts BLOB,
     bus_verdicts BLOB,
+    stateful_verdicts BLOB,
     -- Report's counters; a counter added later becomes a column on first sight.
     premises_expanded INTEGER,
     premises_split INTEGER,
@@ -166,7 +167,9 @@ class SweepDB:
         self.con.execute("PRAGMA synchronous = NORMAL")
         version = self.con.execute("PRAGMA user_version").fetchone()[0]
         if version > SCHEMA_VERSION:
-            raise RuntimeError(f"{path} has schema {version}; this code knows {SCHEMA_VERSION}")
+            raise RuntimeError(
+                f"{path} has schema {version}; this code knows {SCHEMA_VERSION}"
+            )
         self.con.executescript(SCHEMA)
         # Older schemas lack these: their runs keep NULL there.
         for table, col, type_ in (
@@ -179,12 +182,15 @@ class SweepDB:
             ("steps", "case_split_capped", "INTEGER"),
             ("steps", "case_split_ms", "INTEGER"),
             ("steps", "case_split_unsat", "INTEGER"),  # schema 5
+            ("steps", "stateful_verdicts", "BLOB"),  # schema 6
         ):
             if col not in self._columns(table):
                 self.con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {type_}")
         self.con.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         self._step_columns = self._columns("steps")
-        self._codes = {r["rung"]: r["code"] for r in self.query("SELECT * FROM rung_codes")}
+        self._codes = {
+            r["rung"]: r["code"] for r in self.query("SELECT * FROM rung_codes")
+        }
 
     def _columns(self, table: str) -> set[str]:
         return {r[1] for r in self.con.execute(f"PRAGMA table_info({table})")}
@@ -247,7 +253,13 @@ class SweepDB:
             self.con.execute(
                 "UPDATE runs SET finished = ?, config = ?, seconds = ?, meta = ?"
                 " WHERE id = ?",
-                (_now(), json.dumps(config), meta.get("seconds"), json.dumps(meta), run_id),
+                (
+                    _now(),
+                    json.dumps(config),
+                    meta.get("seconds"),
+                    json.dumps(meta),
+                    run_id,
+                ),
             )
 
     def drop(self, run_id: int) -> bool:
@@ -263,14 +275,14 @@ class SweepDB:
             self.con.execute(f"ALTER TABLE steps ADD COLUMN {name} INTEGER")
             self._step_columns.add(name)
         verdicts = {kind: bytearray() for kind in KINDS}
+        names = {}
         counts: Counter = Counter()
         for o in obligations:
             hint = o.rung != "undecided" and f"solved {HINT_TAG}" in o.detail
             counts[(o.kind, o.rung, int(o.via_mapping), int(hint), int(o.cached))] += 1
-            i = int(o.name.rsplit(":", 1)[1][1:])
             v = verdicts[o.kind]
-            v.extend(bytes(i + 1 - len(v)))
-            v[i] = (
+            names[id(o)] = f"{KINDS[o.kind]}{len(v)}"
+            v.append(
                 self._code(o.rung)
                 | (VIA_MAPPING if o.via_mapping else 0)
                 | (VIA_HINT if hint else 0)
@@ -292,6 +304,7 @@ class SweepDB:
             "unmapped": len(r.mapping.unmapped) if r else 0,
             "constraint_verdicts": bytes(verdicts["constraint"]) if r else None,
             "bus_verdicts": bytes(verdicts["bus"]) if r else None,
+            "stateful_verdicts": bytes(verdicts["stateful"]) if r else None,
             **counters,
         }
         cur = self.con.execute(
@@ -310,8 +323,10 @@ class SweepDB:
         rows, shapes = [], {}
         for o in obligations:
             if o.rung == "undecided":
-                label, ob = o.name.rsplit(":", 1)
-                rows.append(_undecided_row(step, ob, o, cand.get(label), shapes))
+                label, _ = o.name.rsplit(":", 1)
+                rows.append(
+                    _undecided_row(step, names[id(o)], o, cand.get(label), shapes)
+                )
         self.con.executemany(
             "INSERT OR IGNORE INTO shapes (id, text) VALUES (?, ?)", shapes.items()
         )
@@ -339,7 +354,9 @@ class SweepDB:
         if rung not in self._codes:
             code = len(self._codes) + 1
             if code > RUNG_BITS:
-                raise RuntimeError(f"more than {RUNG_BITS} rungs: widen the verdict bytes")
+                raise RuntimeError(
+                    f"more than {RUNG_BITS} rungs: widen the verdict bytes"
+                )
             self.con.execute("INSERT INTO rung_codes VALUES (?, ?)", (code, rung))
             self._codes[rung] = code
         return self._codes[rung]
@@ -390,11 +407,15 @@ class SweepDB:
             params,
         )
 
-    def reasons(self, run_id: int, f: Filters, by_pass: bool = False) -> list[sqlite3.Row]:
+    def reasons(
+        self, run_id: int, f: Filters, by_pass: bool = False
+    ) -> list[sqlite3.Row]:
         """Undecided obligations per (direction, kind, reason), optionally per pass."""
         where, params = f.undecided(run_id)
-        group = "s.pass, s.direction, o.kind, o.reason" if by_pass else (
-            "s.direction, o.kind, o.reason"
+        group = (
+            "s.pass, s.direction, o.kind, o.reason"
+            if by_pass
+            else ("s.direction, o.kind, o.reason")
         )
         return self.query(
             f"SELECT {group}, COUNT(*) AS n, COUNT(DISTINCT o.step_id) AS steps"
@@ -403,7 +424,9 @@ class SweepDB:
             params,
         )
 
-    def via_hint(self, run_id: int, f: Filters) -> dict[tuple[str, str], tuple[int, int]]:
+    def via_hint(
+        self, run_id: int, f: Filters
+    ) -> dict[tuple[str, str], tuple[int, int]]:
         """(pass, direction) -> (discharged, discharged with a hint's help)."""
         where, params = f.steps(run_id)
         if f.kind is not None:
@@ -415,7 +438,9 @@ class SweepDB:
             " GROUP BY s.pass, s.direction",
             params,
         )
-        return {(r["pass"], r["direction"]): (r["discharged"], r["via_hint"]) for r in rows}
+        return {
+            (r["pass"], r["direction"]): (r["discharged"], r["via_hint"]) for r in rows
+        }
 
     def steps(self, run_id: int, f: Filters, limit: int) -> list[sqlite3.Row]:
         """Steps that are not verified, most (matching) undecided obligations first."""
@@ -489,7 +514,9 @@ class SweepDB:
             [*params, int(accepted)],
         )
 
-    def hints(self, run_id: int, f: Filters, accepted: bool, limit: int) -> list[sqlite3.Row]:
+    def hints(
+        self, run_id: int, f: Filters, accepted: bool, limit: int
+    ) -> list[sqlite3.Row]:
         where, params = f.steps(run_id)
         return self.query(
             "SELECT s.block, s.pair, s.pass, h.* FROM hints h"
@@ -533,6 +560,7 @@ class SweepDB:
                 und.setdefault(o["step_id"], {})[o["ob"]] = o
         pairs = self.query(
             "SELECT p.*, a.constraint_verdicts AS a_c, a.bus_verdicts AS a_b,"
+            " a.stateful_verdicts AS a_i, b.stateful_verdicts AS b_i,"
             " b.constraint_verdicts AS b_c, b.bus_verdicts AS b_b FROM shared p"
             " JOIN steps a ON a.id = p.a JOIN steps b ON b.id = p.b"
             " ORDER BY p.block, p.nnn, p.direction"
@@ -554,7 +582,8 @@ class SweepDB:
                 )
                 if selecting:
                     idxs = [
-                        i for i in base_undecided
+                        i
+                        for i in base_undecided
                         if i < n and f.matches(rows_b[f"{prefix}{i}"])
                     ]
                     matched += len(idxs)
@@ -584,7 +613,14 @@ class SweepDB:
                             {
                                 **{
                                     k: p[k]
-                                    for k in ("block", "pair", "direction", "pass", "before", "after")
+                                    for k in (
+                                        "block",
+                                        "pair",
+                                        "direction",
+                                        "pass",
+                                        "before",
+                                        "after",
+                                    )
                                 },
                                 "ob": ob,
                                 "kind": kind,
@@ -618,7 +654,9 @@ class SweepDB:
             " SUM(s.case_split_ms) AS case_split_ms"
         )
         counters = {
-            side: self.query(f"SELECT {sums} FROM shared p JOIN steps s ON s.id = p.{col}")[0]
+            side: self.query(
+                f"SELECT {sums} FROM shared p JOIN steps s ON s.id = p.{col}"
+            )[0]
             for side, col in (("base", "b"), ("run", "a"))
         }
         step_changes = self.query(
@@ -631,7 +669,14 @@ class SweepDB:
             newly_verified=steps["newly"] or 0,
             no_longer_verified=steps["lost"] or 0,
             transitions=[
-                {"kind": k, "was": w, "now": n, "was_reason": wr, "now_reason": nr, "n": c}
+                {
+                    "kind": k,
+                    "was": w,
+                    "now": n,
+                    "was_reason": wr,
+                    "now_reason": nr,
+                    "n": c,
+                }
                 for (k, w, n, wr, nr), c in transitions.items()
             ],
             matched=matched,
@@ -656,7 +701,9 @@ class Comparison:
     totals: tuple[int, int]  # obligations on the shared steps: (run, base)
     discharged: list[dict]  # examples: undecided in base, discharged now
     regressed: list[dict]  # examples: discharged in base, undecided now
-    hints: list  # (was, now, form, family, n) for hints whose outcome (_outcome) changed
+    hints: (
+        list  # (was, now, form, family, n) for hints whose outcome (_outcome) changed
+    )
     counters: dict  # "base" / "run" -> summed counters on the shared steps
     step_changes: list  # shared steps whose verified changed
 
@@ -697,7 +744,9 @@ class Filters:
             ("shape", self.shape, True),
         ):
             if v is not None:
-                conds.append(f"o.{col} LIKE ? ESCAPE '\\'" if prefix else f"o.{col} = ?")
+                conds.append(
+                    f"o.{col} LIKE ? ESCAPE '\\'" if prefix else f"o.{col} = ?"
+                )
                 params.append(_like_prefix(v) if prefix else v)
         return " AND ".join(conds), params
 
@@ -728,6 +777,8 @@ def _undecided_row(
     elif cand is not None:
         # An opaque or unmapped column: show c itself, as the dump has it.
         expr = _raw(ob, o.kind, cand)
+    if expr is None:
+        expr = o.detail or o.name
     if expr is not None and len(expr) > EXPR_CHARS:
         expr = expr[:EXPR_CHARS] + " …"
     return (
@@ -744,6 +795,8 @@ def _undecided_row(
 
 
 def _raw(ob: str, kind: str, cand: Circuit) -> str | None:
+    if kind not in ("constraint", "bus"):
+        return None
     i = int(ob[1:])
     try:
         if kind == "bus":

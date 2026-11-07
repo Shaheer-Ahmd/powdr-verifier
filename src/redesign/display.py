@@ -23,6 +23,7 @@ DIRS = ("completeness", "soundness")
 KINDS = {
     "constraint": "algebraic constraints",
     "bus": "stateless bus interactions (lookups)",
+    "stateful": "stateful bus traffic equality",
 }
 
 # Display order and meaning of every (rung, subcategory) the sweep produces.
@@ -54,12 +55,35 @@ DISCHARGED_ROWS = [
         "split of a reference sum constraint, using byte ranges",
     ),
     ("nowrap-split", "via mapping", "same, after substituting mapped columns"),
+    (
+        "polynomial-multiple",
+        "direct",
+        "exact polynomial multiple of a reference premise",
+    ),
+    ("polynomial-multiple", "via mapping", "same, after substituting mapped columns"),
+    (
+        "linear-combination",
+        "direct",
+        "constant-coefficient combination of reference polynomials",
+    ),
+    ("linear-combination", "via mapping", "same, after substituting mapped columns"),
+    ("active-selector", "direct", "independent check of the APC active-row convention"),
+    (
+        "quotient-split",
+        "direct",
+        "total quotient witness, with the zero denominator branch checked",
+    ),
+    ("quotient-split", "via mapping", "same, after substituting mapped columns"),
 ]
 RUNG_NOTE = {
     "trivial": "rung 1",
     "identical": "rung 2, lens canon_zero",
     "normalize": "PolySolver rule N",
     "nowrap-split": "PolySolver rule S",
+    "polynomial-multiple": "checked polynomial division",
+    "linear-combination": "PolySolver rule L",
+    "active-selector": "checked active-row interface",
+    "quotient-split": "PolySolver rule Q",
 }
 # The same for stateless bus interactions.
 BUS_ROWS = [
@@ -68,14 +92,35 @@ BUS_ROWS = [
     ("identical", "via mapping", "same, once mapped columns are substituted"),
     ("evaluated", "direct", "constant arguments that form a table row"),
     ("evaluated", "via mapping", "same, once mapped columns are substituted"),
-    ("congruence", "direct", "PolySolver proves mult and args equal to a reference lookup's"),
+    (
+        "congruence",
+        "direct",
+        "PolySolver proves mult and args equal to a reference lookup's",
+    ),
     ("congruence", "via mapping", "same, with mapped columns substituted"),
+    (
+        "lookup-range",
+        "direct",
+        "reference lookups check these values at least as tightly",
+    ),
+    ("lookup-range", "via mapping", "same, with mapped columns substituted"),
+    ("lookup-identity", "direct", "XOR identity, with byte bounds checked"),
+    ("lookup-identity", "via mapping", "same, with mapped columns substituted"),
+    (
+        "program-row",
+        "direct",
+        "row decoded from an explicitly supplied independent ELF",
+    ),
+    ("program-row", "via mapping", "same, with mapped columns substituted"),
 ]
 BUS_RUNG_NOTE = {
     "trivial": "rung 1, canon mult = 0",
     "identical": "rung 2, lens _bus_exact_key",
     "evaluated": "rung 3, table row (not PcLookup)",
     "congruence": "rung 4, PolySolver implies_equal",
+    "lookup-range": "reference lookup bounds",
+    "lookup-identity": "checked XOR identity and byte bounds",
+    "program-row": "independent program input (fingerprinted)",
 }
 
 LEGEND = """\
@@ -181,6 +226,8 @@ def _header(meta: dict, steps: list[dict]) -> Panel:
         f"byte ranges {ranges} · {meta.get('seconds', '?')} s · "
         f"verifier {meta.get('verifier_commit') or '?'} · {meta.get('created', '')}"
     )
+    if meta.get("program_sha256"):
+        text += f"\nindependent ELF SHA-256: {meta['program_sha256']}"
     return Panel(text, title="Redesign sweep", title_align="left", box=box.ROUNDED)
 
 
@@ -244,7 +291,17 @@ def _obligations(by_dir: dict[str, list[dict]], kind: str) -> Table:
     cats = {d: _categories(by_dir[d], kind) for d in dirs}
     totals = {d: sum(cats[d].values()) for d in dirs}
     bus = kind == "bus"
-    rows, notes = (BUS_ROWS, BUS_RUNG_NOTE) if bus else (DISCHARGED_ROWS, RUNG_NOTE)
+    if kind == "stateful":
+        rows = [
+            (
+                "traffic-equality",
+                "direct",
+                "equal summed multiplicities for proved equal arguments",
+            )
+        ]
+        notes = {"traffic-equality": "checked stateful traffic"}
+    else:
+        rows, notes = (BUS_ROWS, BUS_RUNG_NOTE) if bus else (DISCHARGED_ROWS, RUNG_NOTE)
     t = Table(
         title=f"Obligations, {KINDS[kind]}: where each one was decided",
         title_justify="left",
@@ -506,9 +563,16 @@ def render(
     by_dir = _split(steps)
     console.print(_header(meta, steps))
     if legend:
+        scope = LEGEND
+        if meta.get("stateful_traffic"):
+            scope = scope[: scope.index("[b]Scope[/b]")] + (
+                "[b]Scope[/b]      constraints, stateless lookups, and conservative equality of stateful\n"
+                "           traffic. Missing memory arguments remain undecided. Soundness uses\n"
+                "           the APC active-row convention only after its side checks pass."
+            )
         console.print(
             Panel(
-                LEGEND,
+                scope,
                 title="How to read this",
                 title_align="left",
                 box=box.ROUNDED,

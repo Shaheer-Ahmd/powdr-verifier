@@ -25,8 +25,9 @@ table", where the table is an uninterpreted predicate. Its obligation I[w]:
                implies_equal verdicts decide
 
 Results are cached by canonical key. A direction is verified only if no
-obligation is undecided. Stateful buses (memory, execution bridge) are not
-checked yet, so "verified" is not yet "equivalent".
+obligation is undecided. The default sweep covers constraints and stateless
+lookups. With --stateful, check.py also appends conservative traffic-equality
+obligations, so the recorded scope determines what "verified" covers.
 """
 
 from __future__ import annotations
@@ -50,6 +51,7 @@ from src.polysolver import (
 
 from .adapter import HINT_TAG
 from .circuit import Circuit, interaction_columns, substitute, substitute_interaction
+from .lookup_rows import LookupRows
 from .mapping import Mapping
 from .tables import is_row
 
@@ -63,6 +65,14 @@ DISCHARGED = (
     "nowrap-split",
     "evaluated",
     "congruence",
+    "linear-combination",
+    "lookup-range",
+    "active-selector",
+    "traffic-equality",
+    "quotient-split",
+    "lookup-identity",
+    "polynomial-multiple",
+    "program-row",
 )
 
 
@@ -88,6 +98,11 @@ class Obligation:
 
 # Why an obligation can stay undecided. Fixed strings, so reports can group them.
 REASONS = {
+    "bus: program row mismatch": "lookup differs from the independently decoded program instruction",
+    "active selector side check": "an introduced active selector failed its independent side checks",
+    "stateful: mapping missing": "a stateful traffic column has no polynomial witness",
+    "stateful: normalization failed": "stateful traffic arguments could not be normalized",
+    "stateful: traffic differs": "stateful traffic equality needs further reasoning",
     "unmapped column": "mentions a column the mapping could not define",
     "mapping gap": "mentions a column that is neither shared nor defined",
     "opaque QuotientOrZero": "needs the meaning of a QuotientOrZero column",
@@ -101,8 +116,8 @@ REASONS = {
     "bus-only columns": "mentions a column the reference constrains only via"
     " bus interactions; likely needs bus facts (Step C)",
     "linear, no match": "linear; may follow from a combination of reference"
-    " constraints (elimination rule not built)",
-    "nonlinear, no match": "nonlinear; needs several premises or SMT",
+    " constraints beyond the bounded span search",
+    "nonlinear, no match": "nonlinear; needs stronger polynomial or stateful reasoning",
     # Stateless bus interactions (canonical rungs only, so far).
     "lookup-only column": "mentions a candidate column used only by lookups, with"
     " no definition (e.g. a dropped range check); needs table semantics",
@@ -124,11 +139,14 @@ class Report:
 
     direction: str
     mapping: Mapping
+    program_sha256: str | None = None
     obligations: list[Obligation] = field(default_factory=list)
     premises_expanded: int = 0  # premise keys PolySolver computed (rule N)
     premises_split: int = 0  # premises PolySolver split into factors (rule S)
     hints_accepted: int = 0  # solved equations PolySolver checked and kept
-    hints_agreed: int = 0  # of those, equal to a value x already had (a pin): no substitution
+    hints_agreed: int = (
+        0  # of those, equal to a value x already had (a pin): no substitution
+    )
     hints_rejected: int = 0  # hints whose check failed (not used)
     hints_on_retry: int = 0  # of the accepted, those rejected at first
     constants_solved: int = 0  # variables pinned by a premise x - c (rule D)
@@ -136,15 +154,19 @@ class Report:
     case_splits: int = 0  # groups rule C searched (at hint checks)
     case_split_nodes: int = 0  # values it tried
     case_split_capped: int = 0  # groups or searches it gave up on (over a cap)
-    case_split_unsat: int = 0  # searches with no fit: the premises contradict each other
+    case_split_unsat: int = (
+        0  # searches with no fit: the premises contradict each other
+    )
     case_split_ms: int = 0  # its own time
     # powdr's hints, in the order tried: (column, accepted, agreed with x's
     # value, rule or reject kind, note, form of t: hint_form).
-    hints: list[tuple[str, bool, bool, str, str, str | None]] = field(default_factory=list)
+    hints: list[tuple[str, bool, bool, str, str, str | None]] = field(
+        default_factory=list
+    )
 
     @property
     def verified(self) -> bool:
-        """Every obligation discharged and every column mapped (stateful buses not checked)."""
+        """Every requested obligation discharged and every needed column mapped."""
         return (
             all(o.rung in DISCHARGED for o in self.obligations)
             and not self.mapping.unmapped
@@ -175,12 +197,17 @@ def sweep(
     mapping: Mapping,
     solver: PolySolver,
     hints: list[tuple[str, Expr]] = (),
+    program_table=None,
 ) -> Report:
     """Check every candidate constraint against the reference under ``mapping``.
 
     ``hints`` are the ones the solver was given, for their forms in the report.
     """
-    report = Report(direction, mapping)
+    report = Report(
+        direction,
+        mapping,
+        program_sha256=program_table.sha256 if program_table else None,
+    )
     defs = solver.make_defs(mapping.defs)
     # Polynomial definitions can be written into c to get c[w] for the
     # canonical rungs. Opaque or unmapped columns cannot, so they skip to PolySolver.
@@ -260,6 +287,7 @@ def sweep(
         k = _normal_key(solver, r)
         if k is not None:
             ref_index.setdefault(k, (j, r))
+    lookup_rows = LookupRows(solver, ref)
 
     def check_bus(name: str, bi: dict) -> Obligation:
         """Discharge one stateless interaction by canonical matching."""
@@ -296,7 +324,15 @@ def sweep(
             # Rung 2: the reference asserts this very fact (same bus, mult, args).
             ob = Obligation(name, "identical", via_mapping=mapped, kind="bus")
         else:
-            ob = _by_tables_or_congruence(name, bi, defs, solver, ref, ref_index, mapped)
+            ob = _by_tables_or_congruence(
+                name, bi, defs, solver, ref, ref_index, mapped, program_table
+            )
+            if ob is None:
+                proof = lookup_rows.prove(bi, defs)
+                if proof is not None:
+                    ob = Obligation(
+                        name, proof.rung, proof.detail, via_mapping=mapped, kind="bus"
+                    )
             if ob is None:
                 same_mult = (bw["id"], mult) in ref_bus_mults
                 reason = (
@@ -318,7 +354,7 @@ def sweep(
         report.obligations.append(check(f"{cand.label}:c{i}", c))
     for i, bi in enumerate(cand.stateless):
         report.obligations.append(check_bus(f"{cand.label}:b{i}", bi))
-    
+
     report.premises_expanded = solver.premises_expanded
     report.premises_split = solver.premises_split
     report.constants_solved = solver.constants_solved
@@ -402,11 +438,19 @@ def _by_tables_or_congruence(
     ref: Circuit,
     ref_index: dict,
     mapped: bool,
+    program_table=None,
 ) -> Obligation | None:
     """The evaluated and congruence rungs for one lookup; None if neither applies."""
     key = _normal_key(solver, bi, defs)
     if key is None:
         return None
+    if _constant(key[1]) == 0:
+        zero = solver.implies(bi["mult"], defs)
+        if isinstance(zero, Implied):
+            detail = ", ".join((*zero.premises, *(f"solved {t}" for t in zero.solved)))
+            return Obligation(
+                name, "trivial", "multiplicity is proved zero; " + detail, kind="bus"
+            )
     bus, _, args = key
     values = [_constant(a) for a in args]
     constant = all(v is not None for v in values)
@@ -416,19 +460,51 @@ def _by_tables_or_congruence(
         # evaluated (its table is the program); congruence below needs no table.
         row = is_row(bus, values)
         if row:
-            return Obligation(name, "evaluated", f"bus {bus} row {values}",
-                              via_mapping=mapped, kind="bus")
+            return Obligation(
+                name,
+                "evaluated",
+                f"bus {bus} row {values}",
+                via_mapping=mapped,
+                kind="bus",
+            )
         if row is False:
             return Obligation(
-                name, "undecided", f"bus {bus} {values}",
-                reason="bus: constant args not a row", via_mapping=mapped, kind="bus",
+                name,
+                "undecided",
+                f"bus {bus} {values}",
+                reason="bus: constant args not a row",
+                via_mapping=mapped,
+                kind="bus",
             )
     # Rung 4: congruence with a reference lookup J proposed by the index.
     ob = _congruence(name, bi, defs, solver, ref, ref_index.get(key), mapped)
     if ob is None and constant and bus == PC_LOOKUP:
+        if program_table is not None:
+            row = program_table.is_row(values)
+            if row is True:
+                return Obligation(
+                    name,
+                    "program-row",
+                    f"ELF sha256 {program_table.sha256}; row {values}",
+                    via_mapping=mapped,
+                    kind="bus",
+                )
+            if row is False:
+                return Obligation(
+                    name,
+                    "undecided",
+                    f"ELF sha256 {program_table.sha256}; row {values}",
+                    reason="bus: program row mismatch",
+                    via_mapping=mapped,
+                    kind="bus",
+                )
         return Obligation(
-            name, "undecided", "pc_lookup", reason="bus: pc_lookup not trusted",
-            via_mapping=mapped, kind="bus",
+            name,
+            "undecided",
+            "pc_lookup",
+            reason="bus: pc_lookup not trusted",
+            via_mapping=mapped,
+            kind="bus",
         )
     return ob
 

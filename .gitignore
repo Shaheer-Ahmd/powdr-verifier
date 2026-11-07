@@ -1,8 +1,8 @@
 __pycache__/
 .venv/
 docs/
-powdr-dumps/
-data/
+/powdr-dumps
+/data
 reports/
 reports-cmp-old/
 report-*.html

@@ -45,7 +45,9 @@ def test_nonlinear_monomials_are_coordinates_not_multipliers():
     # x = y implies f*x = f*y, but that needs multiplying a premise by f,
     # which this rule intentionally does not do.
     t = solver([sub("x", "y")])
-    assert isinstance(t.implies(mul("f", sub("x", "y"))), Unknown)
+    verdict = t.implies(mul("f", sub("x", "y")))
+    assert verdict.rule == "polynomial-multiple"
+    assert t.linear_combinations == 0  # the span rule did not multiply a row
 
 
 def test_higher_degree_terms_may_cancel():

@@ -9,7 +9,8 @@ from src.polysolver import Expr, VarTable, variables
 from .adapter import reference_solver
 from .circuit import Circuit, load_step, load_substitutions
 from .mapping import completeness_mapping, soundness_mapping
-from .sweep import Report, sweep
+from .sweep import Obligation, Report, sweep
+from .validity import active_selector
 
 DIRECTIONS = ("completeness", "soundness")
 
@@ -23,9 +24,7 @@ def step_hints(before: Circuit, after: Circuit, subs: dict) -> list[tuple[str, E
     """
     gone = before.columns - after.columns
     return [
-        (x, t)
-        for x, t in subs.items()
-        if x in gone and variables(t) <= before.columns
+        (x, t) for x, t in subs.items() if x in gone and variables(t) <= before.columns
     ]
 
 
@@ -39,6 +38,9 @@ def check_step(
     use_constants: bool = True,
     use_one_hot: bool = True,
     use_case_split: bool = True,
+    include_stateful: bool = False,
+    use_active_selector: bool = True,
+    program_table=None,
 ) -> list[Report]:
     """Completeness: Before is the reference. Soundness: After is."""
     table = VarTable()  # one per step, shared by both directions
@@ -51,8 +53,18 @@ def check_step(
             table, before, use_ranges, hints, use_constants, use_one_hot, use_case_split
         )
         m = completeness_mapping(before, after, subs)
-        reports.append(sweep("completeness", before, after, m, solver, hints))
+        if include_stateful:
+            from .stateful import complete_mapping
+
+            complete_mapping(before, after, subs, m, solver)
+        report = sweep("completeness", before, after, m, solver, hints, program_table)
+        if include_stateful:
+            from .stateful import check_traffic
+
+            report.obligations += check_traffic(before, after, m, solver)
+        reports.append(report)
     if "soundness" in directions:
+        validity = active_selector(before, after) if use_active_selector else None
         solver = reference_solver(
             table,
             after,
@@ -60,9 +72,33 @@ def check_step(
             constants=use_constants,
             one_hot=use_one_hot,
             case_split=use_case_split,
+            active_selector=validity.column if validity and validity.checked else None,
         )
-        m = soundness_mapping(after, before, subs, solver) # <- Polysolver used to find missing witnesses
-        reports.append(sweep("soundness", after, before, m, solver))
+        m = soundness_mapping(
+            after, before, subs, solver
+        )  # <- Polysolver used to find missing witnesses
+        if include_stateful:
+            from .stateful import complete_mapping
+
+            complete_mapping(after, before, subs, m, solver)
+        report = sweep(
+            "soundness", after, before, m, solver, program_table=program_table
+        )
+        if validity:
+            report.obligations += [
+                Obligation(
+                    f"{after.label}:selector:{name}",
+                    "active-selector" if ok else "undecided",
+                    f"{validity.column}: {name}",
+                    reason="" if ok else "active selector side check",
+                )
+                for name, ok in validity.checks
+            ]
+        if include_stateful:
+            from .stateful import check_traffic
+
+            report.obligations += check_traffic(after, before, m, solver)
+        reports.append(report)
     return reports
 
 
@@ -78,6 +114,9 @@ def check(
     use_constants: bool = True,
     use_one_hot: bool = True,
     use_case_split: bool = True,
+    include_stateful: bool = False,
+    use_active_selector: bool = True,
+    program_table=None,
 ) -> list[Report]:
     before = load_step(group, block, step_from, root)
     after = load_step(group, block, step_to, root)
@@ -92,4 +131,7 @@ def check(
         use_constants,
         use_one_hot,
         use_case_split,
+        include_stateful,
+        use_active_selector,
+        program_table,
     )

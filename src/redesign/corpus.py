@@ -40,6 +40,9 @@ def run_sweep(
     passes: Iterable[str] = (),
     on_pair: Callable[[list[dict], list[Report | None], Circuit, Circuit], None]
     | None = None,
+    include_stateful: bool = False,
+    use_active_selector: bool = True,
+    program_table=None,
 ) -> dict:
     """Sweep the blocks (default: all) and return ``{"meta": ..., "steps": [...]}``.
 
@@ -79,7 +82,9 @@ def run_sweep(
             for j in (i, i + 1):
                 if j not in circuits:
                     e = entries[j]
-                    circuits[j] = Circuit.from_machine(e.label, machine_of(load(e.path)))
+                    circuits[j] = Circuit.from_machine(
+                        e.label, machine_of(load(e.path))
+                    )
             before, after = circuits[i], circuits[i + 1]
             try:
                 reports = check_step(
@@ -92,6 +97,9 @@ def run_sweep(
                     use_constants,
                     use_one_hot,
                     use_case_split,
+                    include_stateful,
+                    use_active_selector,
+                    program_table,
                 )
             except MissingDefinition as exc:
                 # Only completeness raises; still record soundness separately.
@@ -107,6 +115,9 @@ def run_sweep(
                         use_constants,
                         use_one_hot,
                         use_case_split,
+                        include_stateful,
+                        use_active_selector,
+                        program_table,
                     )
                 pair = [_error(base, "completeness", str(exc))]
                 pair += [_record(base, r) for r in reports[1:]]
@@ -129,6 +140,10 @@ def run_sweep(
         "constants": use_constants,
         "one_hot": use_one_hot,
         "case_split": use_case_split,
+        "stateful_traffic": include_stateful,
+        "active_selector_checks": use_active_selector,
+        "program_elf": str(program_table.path) if program_table else None,
+        "program_sha256": program_table.sha256 if program_table else None,
         "seconds": round(time.monotonic() - start, 1),
         "created": datetime.now().astimezone().isoformat(timespec="seconds"),
         "verifier_commit": _commit(),

@@ -28,7 +28,9 @@ def test_records_add_up():
             if rung == "undecided":
                 undecided += n
                 assert sub in REASONS, sub  # every reason is a documented one
-        assert s["verified"] == (undecided == 0 and not s["unmapped"] and not s["error"])
+        assert s["verified"] == (
+            undecided == 0 and not s["unmapped"] and not s["error"]
+        )
     json.dumps(data)  # saved as-is by --save
 
 
@@ -40,10 +42,9 @@ def test_bus_only_reason_on_memory_pass():
 
 def test_is_zero_reasons():
     cmp, snd = check("keccak", "2106332", "008", "009")
-    assert sorted(o.reason for o in cmp.obligations if o.rung == "undecided") == [
-        "nonlinear, no match",  # (1 - cmp) * sum a: a sum of four premises
-        "opaque QuotientOrZero",  # f * sum a - cmp
-    ]
+    assert cmp.verified and not [o for o in cmp.obligations if o.rung == "undecided"]
+    assert cmp.categories()[("constraint", "linear-combination", "direct")] == 1
+    assert cmp.categories()[("constraint", "quotient-split", "via mapping")] == 1
     assert snd.categories()[("constraint", "normalize", "via mapping")] == 1  # witness
 
 
@@ -54,7 +55,9 @@ def test_report_renders_the_numbers():
     out = console.export_text()
     for title in ("Step pairs", "Obligations", "Recurring problem steps", "Per block"):
         assert title in out
-    discharged = sum(s["verified"] for s in data["steps"] if s["direction"] == "soundness")
+    discharged = sum(
+        s["verified"] for s in data["steps"] if s["direction"] == "soundness"
+    )
     assert f"{discharged:,}" in out
 
 
@@ -77,7 +80,9 @@ def test_format_1_files_still_render():
     data = _sweep()
     for s in data["steps"]:
         s["categories"] = {
-            k.split("|", 1)[1]: n for k, n in s["categories"].items() if k.startswith("constraint|")
+            k.split("|", 1)[1]: n
+            for k, n in s["categories"].items()
+            if k.startswith("constraint|")
         }
         for key in ("obligations_by_kind", "cached_by_kind", "unmapped_reasons"):
             del s[key]

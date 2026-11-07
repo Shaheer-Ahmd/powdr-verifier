@@ -57,6 +57,15 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     c.add_argument("--root", type=Path, help="dump root (default: powdr-dumps)")
     c.add_argument("--json", action="store_true", help="machine-readable output")
+    c.add_argument(
+        "--program-elf", type=Path, help="independent guest ELF for PC lookup checks"
+    )
+    c.add_argument("--program-sha256", help="require this ELF SHA-256 fingerprint")
+    c.add_argument(
+        "--stateful",
+        action="store_true",
+        help="also prove equality of stateful traffic",
+    )
     c.add_argument("-v", "--verbose", action="store_true", help="list every obligation")
 
     s = sub.add_parser("sweep", help="check every adjacent step across blocks")
@@ -98,6 +107,15 @@ def _build_parser() -> argparse.ArgumentParser:
     s.add_argument("--label", help="a note for this run in the database")
     s.add_argument("--db", type=Path, help="record into this database instead")
     s.add_argument("--no-db", action="store_true", help="do not record this run")
+    s.add_argument(
+        "--program-elf", type=Path, help="independent guest ELF for PC lookup checks"
+    )
+    s.add_argument("--program-sha256", help="require this ELF SHA-256 fingerprint")
+    s.add_argument(
+        "--stateful",
+        action="store_true",
+        help="also prove equality of stateful traffic",
+    )
     _add_display_args(s)
 
     r = sub.add_parser("report", help="display a sweep saved with --save")
@@ -118,18 +136,27 @@ def _build_parser() -> argparse.ArgumentParser:
         " --reason/--shape: the obligations themselves. --hints: hint verdicts."
         " --vs BASE: what changed since BASE.",
     )
-    show.add_argument("run", nargs="?", type=int, help="run id (default: latest finished)")
+    show.add_argument(
+        "run", nargs="?", type=int, help="run id (default: latest finished)"
+    )
     show.add_argument("--pass", dest="pass_", metavar="NAME")
     show.add_argument("--direction", choices=DIRECTIONS)
     show.add_argument("--kind", choices=("constraint", "bus"))
     show.add_argument("--block")
     show.add_argument(
-        "--pair", type=_pair, metavar="FROM->TO", help="one step, e.g. 002->003 (or 2->3)"
+        "--pair",
+        type=_pair,
+        metavar="FROM->TO",
+        help="one step, e.g. 002->003 (or 2->3)",
     )
     show.add_argument("--reason", help="undecided reason, or a prefix of one")
     show.add_argument("--shape", help="shape id (from the shapes table), or a prefix")
-    show.add_argument("--hints", action="store_true", help="rejected hints, by kind and family")
-    show.add_argument("--accepted", action="store_true", help="with --hints: accepted ones")
+    show.add_argument(
+        "--hints", action="store_true", help="rejected hints, by kind and family"
+    )
+    show.add_argument(
+        "--accepted", action="store_true", help="with --hints: accepted ones"
+    )
     show.add_argument("--vs", type=int, metavar="BASE", help="compare with run BASE")
     show.add_argument("--limit", type=int, default=20, help="rows in lists")
     show.add_argument("--top", type=int, default=15, help="rows in grouped tables")
@@ -155,7 +182,9 @@ def _pair(text: str) -> str:
     """'2->3', '002->003' or '2 3' as the sweep writes it: '002->003'."""
     nums = re.findall(r"\d+", text)
     if len(nums) != 2:
-        raise argparse.ArgumentTypeError(f"expected two step numbers, like 002->003: {text!r}")
+        raise argparse.ArgumentTypeError(
+            f"expected two step numbers, like 002->003: {text!r}"
+        )
     return "->".join(f"{int(n):03d}" for n in nums)
 
 
@@ -173,7 +202,10 @@ def _as_dict(r: Report) -> dict:
     return {
         "direction": r.direction,
         "verified": r.verified,
-        "counts": {kind: dict(r.counts(kind)) for kind in ("constraint", "bus")},
+        "program_sha256": r.program_sha256,
+        "counts": {
+            kind: dict(r.counts(kind)) for kind in ("constraint", "bus", "stateful")
+        },
         "premises_expanded": r.premises_expanded,
         "premises_split": r.premises_split,
         "hints_accepted": r.hints_accepted,
@@ -234,7 +266,9 @@ def _sweep(args, directions) -> int:
     db = None if args.no_db else SweepDB(args.db or DEFAULT_PATH)
     run_id = None
     if db:
-        run_id = db.start_run(args.group, args.label, args.blocks, args.passes, args.root)
+        run_id = db.start_run(
+            args.group, args.label, args.blocks, args.passes, args.root
+        )
     with err.status("sweeping...") as status:
 
         def progress(block: str, records: list[dict]) -> None:
@@ -260,6 +294,8 @@ def _sweep(args, directions) -> int:
                 use_case_split=not args.no_case_split,
                 passes=args.passes,
                 on_pair=record if db else None,
+                include_stateful=args.stateful,
+                program_table=args.program_table,
             )
         except (ResolveError, FileNotFoundError):
             if db:  # nothing was swept: leave no empty run behind
@@ -326,6 +362,20 @@ def main(argv: list[str] | None = None) -> int:
         return _report(args)
     if args.command == "db":
         return _db(args)
+    args.program_table = None
+    if args.program_sha256 and not args.program_elf:
+        print("redesign: --program-sha256 requires --program-elf", file=sys.stderr)
+        return 2
+    if args.program_elf:
+        from .program import ProgramTable
+
+        try:
+            args.program_table = ProgramTable.from_elf(
+                args.program_elf, args.program_sha256
+            )
+        except (OSError, ValueError) as exc:
+            print(f"redesign: {exc}", file=sys.stderr)
+            return 2
     directions = DIRECTIONS if args.direction == "both" else (args.direction,)
     if args.command == "sweep":
         try:
@@ -346,6 +396,8 @@ def main(argv: list[str] | None = None) -> int:
             not args.no_constants,
             not args.no_one_hot,
             not args.no_case_split,
+            include_stateful=args.stateful,
+            program_table=args.program_table,
         )
     except (ResolveError, FileNotFoundError, MissingDefinition) as exc:
         print(f"redesign: {type(exc).__name__}: {exc}", file=sys.stderr)
