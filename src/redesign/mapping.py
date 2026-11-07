@@ -23,10 +23,12 @@ from src.polysolver import (
     Opaque,
     PolySolver,
     UndefinedVariable,
+    UnsupportedExpr,
     find_uniform_witness,  # noqa: F401 - retained for existing witness tracing clients
     find_witness,
     variables,
 )
+from src.polysolver.defs import Quotient
 from src.polysolver.witness import linear_root
 
 from .circuit import (
@@ -68,7 +70,9 @@ def completeness_mapping(
     m = Mapping()
     # Only After-only columns need a definition; shared ones map to themselves.
     for col in _needed(after, before):
-        if not _from_derived(m, col, after) and not _from_subs(m, col, subs, before):
+        if not _from_derived(m, col, after, before) and not _from_subs(
+            m, col, subs, before
+        ):
             m.unmapped.add(col)
     # powdr exports a definition for every column it adds, so a gap here is a
     # broken dump, not something to search for.
@@ -86,7 +90,8 @@ def soundness_mapping(
     left = [
         col
         for col in _needed(before, after)
-        if not _from_derived(m, col, before) and not _from_subs(m, col, subs, after)
+        if not _from_derived(m, col, before, after)
+        and not _from_subs(m, col, subs, after)
     ]
     # A dropped column's recipe is one possible witness, not a premise. When
     # an opaque recipe blocks its obligations, a checked constant can serve
@@ -240,12 +245,21 @@ def _constraint_columns(c: Circuit) -> set[str]:
     )
 
 
-def _from_derived(m: Mapping, col: str, cand: Circuit) -> bool:
+def _from_derived(m: Mapping, col: str, cand: Circuit, ref: Circuit) -> bool:
     """Define ``col`` by its ``derived_columns`` recipe, if it has one."""
     recipes = cand.derived.get(col)
     if not recipes:
         return False
     defs = [_recipe_def(r) for r in recipes]
+    # Recipes can retain dead intermediate columns. Such a quotient is still
+    # an opaque witness; its meaning is usable only when D2 is flat over Ref.
+    defs = [
+        Opaque(d.content)
+        if isinstance(d, Quotient)
+        and not (variables(d.numerator) | variables(d.denominator)) <= ref.columns
+        else d
+        for d in defs
+    ]
     m.defs[col], m.source[col] = defs[0], "derived"
     m.extra += [(col, d) for d in defs[1:]]  # pick one; the rest become obligations
     return True
@@ -254,11 +268,20 @@ def _from_derived(m: Mapping, col: str, cand: Circuit) -> bool:
 def _recipe_def(recipe: dict) -> Expr | Opaque:
     """A recipe as a definition PolySolver accepts.
 
-    Constants are polynomials. QuotientOrZero and IfEqZero are not, so they
-    become Opaque: still a valid witness, but PolySolver never looks inside.
+    Constants are polynomials. A well-formed QuotientOrZero gets its typed
+    total quotient definition; unsupported recipes stay Opaque.
     """
     if set(recipe) == {"Constant"}:
         return recipe["Constant"]
+    if set(recipe) == {"QuotientOrZero"}:
+        args = recipe["QuotientOrZero"]
+        if isinstance(args, list) and len(args) == 2:
+            try:
+                for e in args:
+                    variables(e)
+            except UnsupportedExpr:
+                return Opaque(recipe)
+            return Quotient(*args)
     return Opaque(recipe)
 
 
