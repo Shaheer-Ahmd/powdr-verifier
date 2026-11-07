@@ -4,8 +4,15 @@ from functools import reduce
 import pytest
 
 from src.polysolver import (
-    BABYBEAR, InvalidDefs, Opaque, PolySolver, UndefinedVariable, Unknown,
-    UnsupportedExpr, VarTable, find_uniform_witness,
+    BABYBEAR,
+    InvalidDefs,
+    Opaque,
+    PolySolver,
+    UndefinedVariable,
+    Unknown,
+    UnsupportedExpr,
+    VarTable,
+    find_uniform_witness,
 )
 
 P = BABYBEAR
