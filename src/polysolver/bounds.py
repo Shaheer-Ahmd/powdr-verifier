@@ -9,8 +9,12 @@ exactly-one groups, gives smaller intervals without searching assignments.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from functools import reduce
 
-from .solver import PolySolver
+from .defs import NO_DEFS, Defs
+from .expr import Expr
+from .solver import Implied, PolySolver
 from .table import Var
 
 
@@ -21,6 +25,15 @@ def _signed(c: int, p: int) -> int:
 
 def _ceildiv(a: int, b: int) -> int:
     return -((-a) // b)
+
+
+@dataclass(frozen=True)
+class IntervalBound:
+    """A proved interval of integer field representatives, with its support."""
+
+    lo: int
+    hi: int
+    support: tuple[str, ...] = ()
 
 
 def linear_bounds(
@@ -124,6 +137,56 @@ class BoundPolySolver(PolySolver):
     def _run_queue(self) -> None:
         self._bounds_remaining = self.BOUNDS_READ_CAP
         super()._run_queue()
+
+    def interval(self, e: Expr, defs: Defs = NO_DEFS) -> IntervalBound | None:
+        """A proved interval for e's integer representative, or None.
+
+        Monomials use the stored nonnegative variable intervals; signed
+        coefficients preserve the polynomial modulo p. If the integer sum
+        stays within one interval [k*p, (k+1)*p), reducing its endpoints is
+        exact. Crossing that boundary is deliberately left unknown. A
+        degree cap avoids enormous integer powers on unusual expressions.
+        The normal form only proposes the expression: implies_equal also
+        checks its equality and records the definitions/solved facts used.
+        """
+        key = self.normal_form(e, defs)
+        if key is None or any(sum(power for _, power in m) > 8 for m, _ in key):
+            return None
+        low = high = 0
+        read = set()
+        terms = []
+        for monomial, coefficient in key:
+            if not monomial:
+                low += coefficient
+                high += coefficient
+                terms.append(coefficient)
+                continue
+            lower = upper = 1
+            factors = [coefficient]
+            for v, exponent in monomial:
+                read.add(v)
+                domain = self._domains.get(v)
+                lo, hi = (
+                    (domain.lo, domain.hi) if domain is not None else (0, self.p - 1)
+                )
+                lower *= lo**exponent
+                upper *= hi**exponent
+                factors += [self.table.name(v)] * exponent
+            signed = _signed(coefficient, self.p)
+            low += min(signed * lower, signed * upper)
+            high += max(signed * lower, signed * upper)
+            terms.append(reduce(lambda a, b: [a, "*", b], factors))
+        if low // self.p != high // self.p:
+            return None
+        written = reduce(lambda a, b: [a, "+", b], terms, 0)
+        equal = self.implies_equal(e, written, defs)
+        if not isinstance(equal, Implied):
+            return None
+        support = set(equal.premises)
+        support.update(f"range {name}" for name in equal.ranges)
+        support.update(f"solved {tag}" for tag in equal.solved)
+        support.update(self._domain_tags(v for v in sorted(read) if v in self._domains))
+        return IntervalBound(low % self.p, high % self.p, tuple(sorted(support)))
 
     def _narrow_domain(self, v, lo, hi, tags, values=None) -> bool:
         old = self._domains.get(v)

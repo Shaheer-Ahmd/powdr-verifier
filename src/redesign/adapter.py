@@ -118,6 +118,7 @@ def _close_lookup_ranges(s, ref, proxies, activated) -> int:
         for i, bi in enumerate(ref.stateless):
             if bi["id"] not in (VARIABLE_RANGE_CHECKER, BITWISE_LOOKUP):
                 continue
+            activity_tags = ()
             mult = _constant(s, bi["mult"])
             if mult is None:
                 # Multiplicity 1 is the common gated lookup form. A direct
@@ -126,6 +127,11 @@ def _close_lookup_ranges(s, ref, proxies, activated) -> int:
                 active = s.implies_equal(bi["mult"], 1)
                 if isinstance(active, Implied):
                     mult = 1
+                    activity_tags = (
+                        *active.premises,
+                        *(f"range {r}" for r in active.ranges),
+                        *(f"solved {t}" for t in active.solved),
+                    )
                     if isinstance(bi["mult"], str):
                         equations.append(
                             (bi["mult"], 1, f"{ref.label}:active-lookup:b{i}")
@@ -150,7 +156,7 @@ def _close_lookup_ranges(s, ref, proxies, activated) -> int:
                         activated.add((i, "xor"))
                         other, result = args[1 - j], args[2]
                         rhs = other if value == 0 else [255, "-", other]
-                        tag = _lookup_tag(s, ref, bi, i, "xor")
+                        tag = _lookup_tag(s, ref, bi, i, "xor", activity_tags)
                         # Active XOR-table rows have byte inputs, so these
                         # are integer/field identities: y xor 0=y and
                         # y xor 255=255-y. Table interpretation stays here.
@@ -171,7 +177,7 @@ def _close_lookup_ranges(s, ref, proxies, activated) -> int:
                 activated.add((i, j))
                 if not value or all(m == () for m, _ in value):
                     continue
-                tag = _lookup_tag(s, ref, bi, i, f"a{j}")
+                tag = _lookup_tag(s, ref, bi, i, f"a{j}", activity_tags)
                 if (
                     len(value) == 1
                     and len(value[0][0]) == 1
@@ -192,12 +198,17 @@ def _close_lookup_ranges(s, ref, proxies, activated) -> int:
             _table_equations(s, equations)
 
 
-def _lookup_tag(s, ref, bi, i, fact):
+def _lookup_tag(s, ref, bi, i, fact, activity_tags=()):
     tag = f"{ref.label}:lookup-range:b{i}:{fact}"
     # Record the solved equations used to establish activity, width/opcode,
     # and the argument's rewritten form.
     read = set().union(*(variables(e) for e in [bi["mult"], *bi["args"]]))
-    under = s._solved_tags(s.table.var(n) for n in sorted(read))
+    under = tuple(
+        sorted(
+            set(activity_tags)
+            | set(s._solved_tags(s.table.var(n) for n in sorted(read)))
+        )
+    )
     return tag + " under " + ", ".join(under) if under else tag
 
 

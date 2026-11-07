@@ -77,3 +77,34 @@ def test_range_tightening_requeues_a_previously_read_equation():
     s.add_range("x", 0, 255, tag="byte-x")
     s.propagate()
     assert isinstance(s.implies(["x", "-", 1]), Implied)
+
+
+def test_expression_interval_is_a_proved_bound_under_definitions():
+    s = BoundPolySolver(VarTable(), declared=["x"])
+    s.add_range("x", 0, 255, tag="reference-byte")
+    defs = s.make_defs({"complement": [255, "-", "x"]})
+    bound = s.interval("complement", defs)
+    assert bound is not None and (bound.lo, bound.hi) == (0, 255)
+    assert "reference-byte" in bound.support
+    assert s.interval([-1, "-", "x"]).lo == s.p - 256
+    assert s.interval([-1, "-", "x"]).hi == s.p - 1
+    assert s.interval([0, "-", "x"]) is None  # crosses the modular boundary
+
+
+def test_expression_intervals_match_small_field_models():
+    rng = random.Random(414)
+    checked = 0
+    for _ in range(120):
+        s = BoundPolySolver(VarTable(), declared=["x", "y"], p=11, max_terms=10)
+        ranges = [tuple(sorted(rng.sample(range(11), 2))) for _ in range(2)]
+        for name, (lo, hi) in zip(("x", "y"), ranges):
+            s.add_range(name, lo, hi, tag=name)
+        a, b, c = [rng.randrange(11) for _ in range(3)]
+        e = [[[a, "*", "x"], "+", [b, "*", "y"]], "+", c]
+        bound = s.interval(e)
+        if bound is None:
+            continue
+        checked += 1
+        for x, y in product(*(range(lo, hi + 1) for lo, hi in ranges)):
+            assert bound.lo <= (a * x + b * y + c) % 11 <= bound.hi
+    assert checked > 5
