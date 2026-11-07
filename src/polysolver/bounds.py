@@ -188,6 +188,22 @@ class BoundPolySolver(PolySolver):
         support.update(self._domain_tags(v for v in sorted(read) if v in self._domains))
         return IntervalBound(low % self.p, high % self.p, tuple(sorted(support)))
 
+    def boolean_interval(self, e: Expr, defs: Defs = NO_DEFS) -> IntervalBound | None:
+        """Prove e in {0,1} by checking e*(e-1)=0 over the field.
+
+        Unlike per-variable domains, this also applies to an expression
+        involving several variables. No table semantics are involved.
+        """
+        proof = self.implies([e, "*", [e, "-", 1]], defs)
+        if not isinstance(proof, Implied):
+            return None
+        support = {
+            *proof.premises,
+            *(f"range {name}" for name in proof.ranges),
+            *(f"solved {tag}" for tag in proof.solved),
+        }
+        return IntervalBound(0, 1, tuple(sorted(support)))
+
     def _narrow_domain(self, v, lo, hi, tags, values=None) -> bool:
         old = self._domains.get(v)
         already = set(old.tags) if old is not None else set()

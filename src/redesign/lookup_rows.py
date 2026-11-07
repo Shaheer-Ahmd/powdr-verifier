@@ -144,6 +144,11 @@ class LookupRows:
             active = self._activity(mult, fact.mult, defs)
             if active is not None:
                 return {fact.tag, *fact.support, *_support(equality), *active}
+        boolean_interval = getattr(self.solver, "boolean_interval", None)
+        if upper >= 1 and boolean_interval is not None:
+            boolean = boolean_interval(e, defs)
+            if boolean is not None:
+                return set(boolean.support)
         return None
 
     def _zero(self, e, mult, defs):

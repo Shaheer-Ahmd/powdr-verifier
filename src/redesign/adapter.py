@@ -144,6 +144,11 @@ def _close_lookup_ranges(s, ref, proxies, activated) -> int:
                 bits = _constant(s, args[1])
                 if bits is not None and bits <= MAX_BITS:
                     forms = [(0, 2**bits - 1)]
+                    if bits == 1 and (i, "boolean") not in activated:
+                        activated.add((i, "boolean"))
+                        tag = _lookup_tag(s, ref, bi, i, "boolean", activity_tags)
+                        s.add_premise([args[0], "*", [args[0], "-", 1]], tag=tag)
+                        added += 1
             elif bi["id"] == BITWISE_LOOKUP and len(args) == 4:
                 op = _constant(s, args[3])
                 if op in (0, 1):

@@ -155,3 +155,19 @@ def test_memory_receive_bytes_use_constant_field_value_of_multiplicity(mult):
 def test_memory_send_or_unproved_receive_does_not_assert_bytes(mult):
     ref = circuit(buses=[{"id": 1, "mult": mult, "args": [1, 8, "x", "y", 12]}])
     assert byte_ranges(ref) == []
+
+
+def test_one_bit_reference_lookup_implies_booleanity_of_an_affine_expression():
+    expression = [[7, "*", "x"], "-", [13, "*", "y"]]
+    ref = circuit(buses=[{"id": 3, "mult": 1, "args": [expression, 1]}])
+    s = reference_solver(VarTable(), ref)
+    proof = s.implies([expression, "*", [expression, "-", 1]])
+    assert isinstance(proof, Implied)
+    assert any("lookup-range:b0:boolean" in t for t in proof.premises)
+
+
+def test_inactive_one_bit_lookup_gives_no_booleanity_premise():
+    expression = [[7, "*", "x"], "-", [13, "*", "y"]]
+    ref = circuit(buses=[{"id": 3, "mult": "gate", "args": [expression, 1]}])
+    s = reference_solver(VarTable(), ref)
+    assert isinstance(s.implies([expression, "*", [expression, "-", 1]]), Unknown)

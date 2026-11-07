@@ -80,3 +80,17 @@ def test_unknown_opcode_and_program_rows_are_not_decided():
     _, rows = reference([range_check("x")])
     assert rows.prove({"id": 6, "mult": 1, "args": ["x", 0, "x", 2]}) is None
     assert rows.prove({"id": 2, "mult": 1, "args": [1, 0, 0]}) is None
+
+
+def test_boolean_affine_expression_satisfies_a_one_bit_lookup():
+    expression = [[7, "*", "x"], "-", [13, "*", "y"]]
+    _, rows = reference([], [[expression, "*", [expression, "-", 1]]])
+    proof = rows.prove(range_check(expression, 1))
+    assert proof is not None and "ref:c0" in proof.support
+    assert rows.prove(range_check(expression, 0)) is None
+
+
+def test_two_bit_expression_is_not_mistaken_for_a_boolean():
+    expression = [[7, "*", "x"], "-", [13, "*", "y"]]
+    _, rows = reference([], [[expression, "*", [expression, "-", 2]]])
+    assert rows.prove(range_check(expression, 1)) is None
