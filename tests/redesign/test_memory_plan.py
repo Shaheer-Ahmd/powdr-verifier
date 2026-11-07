@@ -1,6 +1,7 @@
 """M5 removal certificates recheck facts instead of trusting the matcher."""
 
 from copy import deepcopy
+from types import SimpleNamespace
 
 from src.redesign.circuit import Circuit
 from src.redesign.memory_interface import plan_memory
@@ -136,3 +137,19 @@ def test_wrong_memory_arity_fails_closed():
     before.bus_interactions[1]["args"].pop(2)
     plan = plan_memory(before, after)
     assert not plan.supported and plan.issues[0].code == "memory-arity"
+
+
+def test_extracted_roles_cannot_grant_timestamp_assumptions_without_checking(
+    monkeypatch,
+):
+    import src.redesign.memory_interface as module
+
+    before, after = fixture()
+    # The generic checker proves rows1/3 are sends; a faulty extractor calls
+    # them receives. No timestamp seed from that extractor may be granted.
+    faulty = SimpleNamespace(kinds={i: SimpleNamespace(kind="recv") for i in range(4)})
+    monkeypatch.setattr(module, "Analysis", lambda *args, **kwargs: faulty)
+    plan = plan_memory(before, after)
+    assert not plan.supported
+    assert plan.issues[0].code == "kind-extraction-mismatch"
+    assert not plan.assumptions

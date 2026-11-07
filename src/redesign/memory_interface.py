@@ -377,6 +377,18 @@ def plan_memory(
         )
         return plan
     analysis = Analysis(_raw(before), assume_is_valid=False)
+    expected_kind = {0: "disabled", 1: "send", solver.p - 1: "recv"}
+    if any(
+        analysis.kinds.get(i) is None or analysis.kinds[i].kind != expected_kind[kind]
+        for i, kind in enumerate(before_kinds)
+    ):
+        plan.issues.append(
+            MemoryIssue(
+                "kind-extraction-mismatch",
+                "timestamp seed roles disagree with independently checked memory multiplicities",
+            )
+        )
+        return plan
     # Grant only the exact named seed/backward ranges in the recognized
     # timestamp web. Forward bounds remain generic derived consequences.
     for name, bound in analysis.ts_domain[2].items():
