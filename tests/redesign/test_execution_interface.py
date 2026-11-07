@@ -66,7 +66,11 @@ def test_checked_aliases_normalize_without_counting_as_powdr_hints():
     aliases = checked_execution_aliases(s, c)
     assert len(aliases) == 1 and isinstance(aliases[0].verdict, Implied)
     assert s.normal_form("t1") == s.normal_form(["t0", "+", 3])
-    assert s.solved_accepted == s.solved_rejected == 0 and not s.solved_log
+    assert s.solved_accepted == s.solved_rejected == 0
+    assert s.solved_log and all(
+        not tag.startswith("hint:") for tag, _, _ in s.solved_log
+    )
+    assert any("CONTRACT:EXEC_ORDERED:" in p for p in aliases[0].verdict.premises)
 
 
 def test_aliases_without_contract_are_rejected_without_assumption_leakage():

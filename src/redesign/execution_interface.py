@@ -222,12 +222,13 @@ def checked_execution_aliases(
         "solved_on_retry",
     )
     old = {name: getattr(solver, name) for name in counters}
-    log_size = len(solver.solved_log)
     verdicts = solver.add_solved_all(proposals)
     if preserve_hint_counters:
         for name, value in old.items():
             setattr(solver, name, value)
-        del solver.solved_log[log_size:]
+        # Keep auxiliary proof records: their non-HINT tags are filtered out
+        # by the reporting client, and later solved tags can be traced back
+        # through these Implied verdicts to the actual contract premises.
     return tuple(
         ExecutionAlias(x, value, tag, verdict)
         for (x, value, tag), verdict in zip(proposals, verdicts, strict=True)
