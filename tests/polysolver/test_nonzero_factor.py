@@ -38,6 +38,18 @@ def test_factor_expression_crossing_a_multiple_of_p_is_not_nonzero():
     assert 1 * (6 + 1) % 7 == 0
 
 
+def test_inverse_radix_factor_normalization_retains_small_integer_intervals():
+    solver = make()
+    coefficient = pow(4, -1, solver.p)
+    difference = ["a", "-", "x"]
+    factor = [coefficient, "*", difference]
+    solver.add_premise([factor, "*", [factor, "-", 1]], "boolean-carry")
+    solver.add_range("a", 0, 3, "a-range")
+    solver.add_range("x", 0, 3, "x-range")
+    proof = solver.implies(difference)
+    assert isinstance(proof, Implied) and proof.rule == "nonzero-factor"
+
+
 def test_multiple_cancelled_factors_and_caps():
     solver = make()
     solver.add_premise([["a", "*", "x"], "*", "y"], "product-zero")

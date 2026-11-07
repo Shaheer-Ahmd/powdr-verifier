@@ -45,6 +45,7 @@ class ReferenceReads:
     assumptions: set[str] = field(default_factory=set)
     normalizations: list[SourceNormalization] = field(default_factory=list)
     solved_equations: list[tuple[Expr, tuple[str, ...]]] = field(default_factory=list)
+    range_changes: int = 0
 
 
 def _source_constant(solver, expression, location, evidence, candidates=()):
@@ -134,6 +135,8 @@ def compile_reference_reads(
     reference: Circuit,
     *,
     allow_timestamp_bounds: bool = True,
+    use_ranges: bool = True,
+    max_symbolic_rows: int = 128,
 ) -> ReferenceReads:
     """Return all certified source interior tuples, retaining independent groups.
 
@@ -145,9 +148,43 @@ def compile_reference_reads(
     if not memory_rows(reference):
         return ReferenceReads()
     view, normalizations, equations = _source_view(solver, reference)
+    byte_ranges, byte_changes = False, 0
+    if use_ranges:
+        # The same explicit MEMORY_RECV_BYTES contract used by byte_ranges
+        # in the adapter, now after proving a formerly gated receive active.
+        # This requires its original source multiplicity, never its data.
+        for ordinal, (original, row) in enumerate(
+            zip(memory_rows(reference), memory_rows(view), strict=True)
+        ):
+            if row["mult"] != solver.p - 1 or len(row["args"]) != 7:
+                continue
+            role = solver.implies_equal(original["mult"], solver.p - 1)
+            if not isinstance(role, Implied):
+                continue
+            support = tuple(
+                sorted(
+                    {*role.premises, *role.solved, *(f"range {r}" for r in role.ranges)}
+                )
+            )
+            for slot, expression in enumerate(original["args"][2:6], 2):
+                if not isinstance(expression, str):
+                    continue
+                variable = solver.table.var(expression)
+                old = solver._domains.get(variable)
+                before = (old.lo, old.hi) if old is not None else None
+                tag = f"{reference.label}:MEMORY_RECV_BYTES:m{ordinal}:a{slot}"
+                if support:
+                    tag += " under " + ",".join(support)
+                solver.add_range(expression, 0, 255, tag)
+                now = solver._domains.get(variable)
+                byte_changes += (now.lo, now.hi) != before
+                byte_ranges = True
+        if byte_changes:
+            solver.propagate()
     empty = Circuit(reference.label + ":no-target", [], [])
     groups, unknown_space = defaultdict(list), []
-    for ordinal, row in enumerate(memory_rows(view)):
+    view_rows = memory_rows(view)
+    for ordinal, row in enumerate(view_rows):
         if row["mult"] == 0:
             continue
         args = row.get("args", ())
@@ -168,6 +205,16 @@ def compile_reference_reads(
         )
     else:
         for space, ordinals in sorted(groups.items()):
+            symbolic = any(variables(view_rows[o]["args"][1]) for o in ordinals)
+            if symbolic and len(ordinals) > max_symbolic_rows:
+                issues.append(
+                    MemoryIssue(
+                        "reference-alias-budget",
+                        f"AS{space}: {len(ordinals)} active rows exceed the symbolic reference budget {max_symbolic_rows}",
+                        tuple(ordinals),
+                    )
+                )
+                continue
             selected = set(ordinals)
             memory_ordinal, buses = 0, []
             for row in view.bus_interactions:
@@ -257,6 +304,7 @@ def compile_reference_reads(
         assumptions=assumptions,
         normalizations=normalizations,
         solved_equations=equations,
+        range_changes=byte_changes,
     )
     # Emit the ORIGINAL source tuples. Shape normalization cannot turn an
     # address/data/timestamp mismatch into an unchecked polynomial premise.
@@ -274,4 +322,8 @@ def compile_reference_reads(
             )
     if out.facts:
         out.assumptions.add(MEMORY_CHAIN)
+    if byte_ranges:
+        out.assumptions.add(
+            "MEMORY_RECV_BYTES: proved-active reference receive data are bytes"
+        )
     return out

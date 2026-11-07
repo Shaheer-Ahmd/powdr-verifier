@@ -121,3 +121,19 @@ def test_compact_fact_tags_resolve_to_full_checked_source_provenance():
     assert len(evidence) == 1 and evidence[0].support
     assert all(evidence[0].statement in tag for _, tag in result.facts)
     assert any(tag.startswith("source:c") for tag in evidence[0].support)
+
+
+def test_proved_active_gated_receives_gain_explicit_byte_bounds_only_when_enabled():
+    for enabled in (False, True):
+        source, solver = fixture(symbolic=True)
+        variable = solver.table.var("received")
+        assert variable not in solver._domains
+        result = compile_reference_reads(solver, source, use_ranges=enabled)
+        assert bool(result.range_changes) == enabled
+        if enabled:
+            domain = solver._domains[variable]
+            assert (domain.lo, domain.hi) == (0, 255)
+            assert any("MEMORY_RECV_BYTES" in tag for tag in domain.tags)
+            assert any("MEMORY_RECV_BYTES" in tag for tag in result.assumptions)
+        else:
+            assert variable not in solver._domains

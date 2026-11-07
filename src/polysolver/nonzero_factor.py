@@ -45,8 +45,18 @@ def cancel_nonzero_factors(solver, key, *, max_premises=64, max_factors=8):
                 for v in P.variables_of(factor)
                 if v in solver._domains
             }
-            interval = integer_interval(factor, ranges, solver.p)
-            if interval is not None and interval_excludes(*interval, 0, solver.p):
+            # A source factor may use an inverse radix or another large field
+            # coefficient. Nonzero scalar normalization preserves its zeros
+            # while exposing a small integer lift such as a-b+256.
+            scales = {1, *(pow(c, -1, solver.p) for c in factor.values())}
+            nonzero = False
+            for scale in sorted(scales)[:16]:
+                normalized = P.scale(factor, scale, solver.p)
+                interval = integer_interval(normalized, ranges, solver.p)
+                if interval is not None and interval_excludes(*interval, 0, solver.p):
+                    nonzero = True
+                    break
+            if nonzero:
                 cancelled += 1
                 read.update(P.variables_of(factor))
             else:
