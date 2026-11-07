@@ -31,7 +31,7 @@
 #text(size: 13pt)[A circuit-independent entailment engine and its redesign client]
 #v(3mm)
 #text(size: 9pt, fill: rgb("#667085"))[
-  7 November 2026 · implementation checked at #code("1d9249f") \ 
+  7 November 2026 · implementation checked at #code("1d9249f") \
   Branch: #code("experiment/no-smt-overnight-2026-11-07")
 ]
 #v(5mm)
