@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +11,8 @@ from src.lens.loader import load, machine_of
 from src.lens.resolve import group_dir, resolve, substitutions_path
 from src.paths import POWDR_DUMPS_DIR
 from src.polysolver import BABYBEAR, Expr, UnsupportedExpr, poly, variables
+
+from .table_context import TupleTableContext, tuple_table_context
 
 MEMORY_BUS = 1
 # Lookups into fixed tables: PcLookup, VariableRangeChecker, BitwiseLookup,
@@ -26,9 +29,13 @@ class Circuit:
     bus_interactions: list[dict]
     derived: dict[str, list[dict]] = field(default_factory=dict)  # name -> recipes
     columns: frozenset[str] = frozenset()
+    tuple_tables: dict[int, tuple[int, int]] = field(default_factory=dict)
+    tuple_table_errors: tuple[str, ...] = ()
 
     @classmethod
-    def from_machine(cls, label: str, machine: dict) -> Circuit:
+    def from_machine(
+        cls, label: str, machine: dict, tuple_context: TupleTableContext | None = None
+    ) -> Circuit:
         derived: dict[str, list[dict]] = {}
         for entry in machine.get("derived_columns", []):
             name, recipe = entry[-2], entry[-1]  # [is_new?, name, recipe]
@@ -43,18 +50,53 @@ class Circuit:
         for bi in buses:
             for e in [bi["mult"], *bi["args"]]:
                 cols |= variables(e)
-        return cls(label, cons, buses, derived, frozenset(cols))
+        context = tuple_context or TupleTableContext()
+        return cls(
+            label,
+            cons,
+            buses,
+            derived,
+            frozenset(cols),
+            dict(context.tables),
+            context.errors,
+        )
+
+    @classmethod
+    def from_dump(
+        cls, label: str, dump: dict, base_context: TupleTableContext | None = None
+    ) -> Circuit:
+        context = tuple_table_context(dump, base_context)
+        return cls.from_machine(label, machine_of(dump), context)
 
     @property
     def stateless(self) -> list[dict]:
         """Stateless bus interactions: each one is a fact "mult != 0 => args in table"."""
-        return [bi for bi in self.bus_interactions if bi["id"] in STATELESS_BUSES]
+        return [
+            bi
+            for bi in self.bus_interactions
+            if bi["id"] in STATELESS_BUSES or bi["id"] in self.tuple_tables
+        ]
 
 
 def load_step(group: str, block: str, step: str, root: Path | None = None) -> Circuit:
     """Load ``apc_candidate_<block>_<step>`` from the group's dump directory."""
     entry = resolve(group, block, step, root or POWDR_DUMPS_DIR)
-    return Circuit.from_machine(entry.label, machine_of(load(entry.path)))
+    context = load_tuple_table_context(group, block, root)
+    return Circuit.from_dump(entry.label, load(entry.path), context)
+
+
+def load_tuple_table_context(
+    group: str, block: str, root: Path | None = None
+) -> TupleTableContext:
+    """The base dump's explicit configuration, cached by file identity/version."""
+    entry = resolve(group, block, "000", root or POWDR_DUMPS_DIR)
+    stat = entry.path.stat()
+    return _base_tuple_context(entry.path.resolve(), stat.st_mtime_ns, stat.st_size)
+
+
+@lru_cache(maxsize=256)
+def _base_tuple_context(path: Path, modified_ns: int, size: int) -> TupleTableContext:
+    return tuple_table_context(load(path))
 
 
 def load_substitutions(

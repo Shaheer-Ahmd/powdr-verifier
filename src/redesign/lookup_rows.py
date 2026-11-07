@@ -16,6 +16,7 @@ from functools import reduce
 from src.polysolver import NO_DEFS, Defs, Implied, product_factors
 
 from .circuit import Circuit
+from .table_context import RESERVED_BUSES, valid_tuple_sizes
 from .tables import BITWISE_LOOKUP, MAX_BITS, VARIABLE_RANGE_CHECKER
 
 
@@ -49,14 +50,31 @@ def _support(verdict: Implied) -> set[str]:
 class LookupRows:
     """A reference-range index; every hit remains a proposal until checked."""
 
-    def __init__(self, solver, reference: Circuit):
+    def __init__(self, solver, reference: Circuit, tuple_tables=None):
         self.solver = solver
+        # The caller supplies only an agreed reference/candidate environment.
+        # Merely seeing a tuple lookup never selects any default bounds.
+        self.tuple_tables = {
+            bus: sizes
+            for bus, raw in (tuple_tables or {}).items()
+            if type(bus) is int
+            and bus >= 0
+            and bus not in RESERVED_BUSES
+            and (sizes := valid_tuple_sizes(raw)) is not None
+        }
         self.facts = defaultdict(list)
         self.activity_cache = {}
         for i, bi in enumerate(reference.stateless):
             args = bi["args"]
             forms = []
-            if bi["id"] == VARIABLE_RANGE_CHECKER and len(args) == 2:
+            if bi["id"] in self.tuple_tables:
+                sizes = self.tuple_tables[bi["id"]]
+                if len(args) == len(sizes):
+                    source = self._tuple_source(bi["id"], sizes)
+                    forms = [
+                        (arg, size - 1, {source}) for arg, size in zip(args, sizes)
+                    ]
+            elif bi["id"] == VARIABLE_RANGE_CHECKER and len(args) == 2:
                 bits = self._value(args[1])
                 if bits is not None and bits[0] <= MAX_BITS:
                     forms = [(args[0], 2 ** bits[0] - 1, bits[1])]
@@ -162,6 +180,17 @@ class LookupRows:
     def prove(self, bi: dict, defs: Defs = NO_DEFS) -> LookupProof | None:
         """Prove this candidate lookup from indexed reference facts/intervals."""
         args, mult = bi["args"], bi["mult"]
+        if bi["id"] in self.tuple_tables:
+            sizes = self.tuple_tables[bi["id"]]
+            if len(args) != len(sizes):
+                return None
+            used = {self._tuple_source(bi["id"], sizes)}
+            for arg, size in zip(args, sizes):
+                bound = self._bounded(arg, size - 1, mult, defs)
+                if bound is None:
+                    return None
+                used.update(bound)
+            return LookupProof("configured-tuple", tuple(sorted(used)))
         if bi["id"] == VARIABLE_RANGE_CHECKER and len(args) == 2:
             bits = self._value(args[1], defs)
             if bits is None or bits[0] > MAX_BITS:
@@ -218,3 +247,7 @@ class LookupRows:
                         tuple(sorted(used | bits_x | bits_y | _support(equal))),
                     )
         return None
+
+    @staticmethod
+    def _tuple_source(bus, sizes):
+        return f"configured tuple table {bus} sizes {list(sizes)}"
