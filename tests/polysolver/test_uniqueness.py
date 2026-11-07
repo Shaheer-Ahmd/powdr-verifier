@@ -132,7 +132,85 @@ def test_integer_interval_preserves_all_small_field_values():
         assert interval is not None
         lo, hi = interval
         for x, y in itertools.product(range(a, b + 1), range(c, d + 1)):
-            value = poly.substitute(q, lambda v: poly.const({0: x, 1: y}[v], p), p).get(
-                (), 0
-            )
+            value = poly.substitute(
+                q, lambda v, x=x, y=y, p=p: poly.const({0: x, 1: y}[v], p), p
+            ).get((), 0)
             assert not interval_excludes(lo, hi, value, p)
+
+
+def hierarchical(p=17, radix=4, high_width=None):
+    names = ["low_x", "low_y", "high_x", "high_y", "base_low", "base_full"]
+    s = PolySolver(
+        VarTable(),
+        names,
+        p=p,
+        max_terms=p - 1,
+        constants=False,
+        case_split=False,
+        linear_combinations=False,
+    )
+    for suffix in ("x", "y"):
+        low, high = f"low_{suffix}", f"high_{suffix}"
+        lower = sub(low, "base_low")
+        whole = sub(add(low, mul(radix, high)), "base_full")
+        s.add_premise(mul(lower, sub(lower, radix)), f"low-{suffix}")
+        s.add_premise(mul(whole, sub(whole, radix * radix)), f"full-{suffix}")
+        s.add_range(low, 0, radix - 1, f"low-range-{suffix}")
+        s.add_range(
+            high,
+            0,
+            radix - 1 if high_width is None else high_width,
+            f"high-range-{suffix}",
+        )
+    query = add(sub("low_x", "low_y"), mul(radix, sub("high_x", "high_y")))
+    return s, query
+
+
+def test_hierarchical_roots_use_a_proved_alias_without_mutating_the_source():
+    s, query = hierarchical()
+    before_solved = dict(s._solved)
+    before_domains = {v: (d.lo, d.hi, d.values) for v, d in s._domains.items()}
+    proof = s.implies(query)
+    assert isinstance(proof, Implied) and proof.rule == "affine-uniqueness"
+    assert {"low-x", "low-y", "full-x", "full-y"} <= set(proof.premises)
+    assert before_solved == s._solved
+    assert before_domains == {v: (d.lo, d.hi, d.values) for v, d in s._domains.items()}
+
+
+def test_hierarchical_wide_high_limb_has_a_real_countermodel():
+    s, query = hierarchical(high_width=4)
+    assert isinstance(s.implies(query), Unknown)
+    model = {
+        "base_low": 0,
+        "base_full": 0,
+        "low_x": 0,
+        "low_y": 0,
+        "high_x": 0,
+        "high_y": 4,
+    }
+    evaluate = lambda expression: poly.expand(
+        expression, lambda n: poly.const(model[n], s.p), s.p
+    )
+    assert all(not evaluate(p.expr) for p in s._premises)
+    assert evaluate(query)
+
+
+def test_hierarchical_certificates_hold_for_all_small_field_reference_models():
+    for p, radix in ((5, 2), (7, 2), (11, 3)):
+        s, query = hierarchical(p, radix)
+        assert isinstance(s.implies(query), Implied)
+        models = 0
+        for low_x, low_y, high_x, high_y in itertools.product(range(radix), repeat=4):
+            for base_low, base_full in itertools.product(range(p), repeat=2):
+                lower = [low_x - base_low, low_y - base_low]
+                whole = [
+                    low_x + radix * high_x - base_full,
+                    low_y + radix * high_y - base_full,
+                ]
+                if any(d * (d - radix) % p for d in lower):
+                    continue
+                if any(d * (d - radix * radix) % p for d in whole):
+                    continue
+                models += 1
+                assert (low_x - low_y + radix * (high_x - high_y)) % p == 0
+        assert models

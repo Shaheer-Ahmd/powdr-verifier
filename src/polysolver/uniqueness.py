@@ -84,6 +84,9 @@ def _root_form(solver, i):
 def _linear_rewrites(solver, variable, query_variables):
     mono = ((variable, 1),)
     options = []
+    if variable in solver._domains:
+        # An already bounded variable needs no defining equation to rewrite it.
+        options.append((0, 1, -1, 1, P.var_poly(variable)))
     for i in solver._coi_premise_ids(variable):
         key = solver._premise_key(i)
         if not key:
@@ -102,7 +105,7 @@ def _linear_rewrites(solver, variable, query_variables):
     return sorted(options, key=lambda item: item[:3])[:16]
 
 
-def bounded_uniqueness(
+def _two_variable_uniqueness(
     solver, key: P.Key, *, max_pairs=128, max_rewrites=128, max_interval_terms=100_000
 ) -> UniquenessProof | None:
     """Try a tightly bounded exact-identity/interval proof of a two-variable q."""
@@ -174,12 +177,12 @@ def bounded_uniqueness(
                     difference = P.add(q, rewritten, solver.p, -1)
                     certificate = P.add(
                         P.scale(
-                            dict(solver._premise_key(xi)),
+                            dict(solver._premise_key(xi)) if xi >= 0 else {},
                             q[((x, 1),)] * pow(xa, -1, solver.p),
                             solver.p,
                         ),
                         P.scale(
-                            dict(solver._premise_key(yi)),
+                            dict(solver._premise_key(yi)) if yi >= 0 else {},
                             q[((y, 1),)] * pow(ya, -1, solver.p),
                             solver.p,
                         ),
@@ -217,7 +220,8 @@ def bounded_uniqueness(
                             valid = False
                             break
                     if valid and zero_possible:
-                        used = {i, j, xi, yi, *coupling}
+                        used = {i, j, *coupling}
+                        used.update(index for index in (xi, yi) if index >= 0)
                         read = P.variables_of(rewritten) | domains.keys()
                         return UniquenessProof(
                             tuple(sorted(used)),
@@ -225,4 +229,103 @@ def bounded_uniqueness(
                             values,
                             len(fits.values),
                         )
+    return None
+
+
+class _AliasView:
+    """Read-only source view under an independently proved affine alias.
+
+    The underlying solver, domains, caches, and solved store are untouched.
+    Every transformed source row follows by substitution of the proved alias;
+    the wrapper's caller includes that theorem's complete provenance.
+    """
+
+    def __init__(self, solver, variable, replacement):
+        self._base = solver
+        self._alias_variable = variable
+        self._replacement = replacement
+
+    def __getattr__(self, name):
+        return getattr(self._base, name)
+
+    def _rewrite(self, polynomial):
+        return P.substitute(
+            polynomial,
+            lambda v: self._replacement if v == self._alias_variable else None,
+            self.p,
+            self.max_terms,
+        )
+
+    def _premise_key(self, index):
+        key = self._base._premise_key(index)
+        return None if key is None else P.zkey(self._rewrite(dict(key)), self.p)
+
+    def _factor_poly(self, premise, index):
+        return self._rewrite(self._base._factor_poly(premise, index))
+
+    def _vars_now(self, index):
+        key = self._premise_key(index)
+        return P.key_vars(key) if key is not None else set()
+
+    def _coi_premise_ids(self, variable):
+        indices = set(self._base._coi_premise_ids(variable))
+        if variable in P.variables_of(self._replacement):
+            indices.update(self._base._coi_premise_ids(self._alias_variable))
+        return sorted(indices)
+
+
+def bounded_uniqueness(
+    solver, key: P.Key, *, max_pairs=128, max_rewrites=128, max_interval_terms=100_000
+) -> UniquenessProof | None:
+    """Two-variable uniqueness, or two checked levels of an affine definition.
+
+    For a four-term affine query, at most six partial two-term equations are
+    proposed. If one is proved, its alias is substituted into a read-only
+    source view and the remaining two terms are checked independently. This
+    handles hierarchical finite-root decompositions without mutating Sol or
+    losing the integer range information by bounding a large radix product.
+    """
+    limits = {
+        "max_pairs": max_pairs,
+        "max_rewrites": max_rewrites,
+        "max_interval_terms": max_interval_terms,
+    }
+    direct = _two_variable_uniqueness(solver, key, **limits)
+    if direct is not None:
+        return direct
+    q = dict(key)
+    if () in q or len(q) != 4 or any(len(m) != 1 or m[0][1] != 1 for m in q):
+        return None
+    monomials = sorted(q)
+    for offset, first in enumerate(monomials):
+        for second in monomials[offset + 1 :]:
+            partial = {first: q[first], second: q[second]}
+            lower = _two_variable_uniqueness(
+                solver, P.zkey(partial, solver.p), **limits
+            )
+            if lower is None:
+                continue
+            x, y = first[0][0], second[0][0]
+            replacement = P.scale(
+                P.var_poly(x), -q[first] * pow(q[second], -1, solver.p), solver.p
+            )
+            view = _AliasView(solver, y, replacement)
+            remaining = view._rewrite(q)
+            # This identity is the exact decomposition q=partial+remaining.
+            if P.add(partial, remaining, solver.p) != q:
+                continue
+            upper = _two_variable_uniqueness(
+                view, P.zkey(remaining, solver.p), **limits
+            )
+            if upper is not None:
+                return UniquenessProof(
+                    tuple(sorted(set(lower.premises) | set(upper.premises))),
+                    tuple(
+                        sorted(
+                            set(lower.domain_variables) | set(upper.domain_variables)
+                        )
+                    ),
+                    (0,),
+                    lower.fits + upper.fits,
+                )
     return None
