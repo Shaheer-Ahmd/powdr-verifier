@@ -1,0 +1,116 @@
+Independent final algebraic review
+==================================
+
+Reviewed read-only on the throwaway experimental branch after the source
+freeze reported as be772db. The module hashes emitted by the oracle identify
+the exact reviewed source, independently of later experiment/document commits.
+
+Scope
+-----
+
+* src/polysolver/root_cases.py and its solver verdict/provenance hook.
+* src/redesign/source_definitions.py and its checked-alias interface.
+* src/redesign/affine.py::close_factor_equalities, including the generic
+  src/polysolver/nonzero_factor.py certificate it uses as a proposal screen.
+* Supporting finite-fit reduction, interval exclusion, solved-expression
+  handling, resource caps, and retained source proof tags.
+
+Conclusion
+----------
+
+No soundness defect found in the reviewed paths. No src files were changed
+by this independent review.
+
+Root cases cover every assignment in the proved finite parameter domains
+that satisfies the selected finite-only source premises. Ignoring other
+premises enlarges that set and can only lose proofs. For each fit, every
+linear factor root is considered as a canonical field element and filtered
+only through proved domains. A zero factor creates an unrestricted data
+branch; that branch is accepted only if the query is identically zero.
+Unsupported factors, capped enumerations, and globally empty support decline.
+The final verdict includes both the source product/coupling premises and
+the domains used to filter roots.
+
+Source definitions and affine-factor orientations are proposals. They enter
+the solved store only through the ordinary checked add_solved_all interface.
+Candidate equations are never installed as source premises. Cycles,
+ambiguous output orientations, failed factor cancellation and budget exits
+can therefore reduce proof coverage without proving an invalid relation.
+Checked alias logs and source tags remain available even when powdr-specific
+hint counters are restored.
+
+The generic factor cancellation independently excludes every zero residue
+from a normalized factor's integer interval, then checks that the goal is
+an exact polynomial multiple of the remaining source product. A product
+whose every factor is nonzero is deliberately unused as a contradiction.
+
+Independent finite-model oracle
+-------------------------------
+
+Reproducer: experiments/no_smt/independent_final_oracle.py
+Seed: 1931702
+
+Results:
+
+  root families                         240
+  root queries                          703
+  accepted root certificates             31
+  enumerated root assignments         9,436
+  nonlinear output-alias families         20
+  enumerated alias models             6,860
+  forbidden SMT/subprocess attempts        0
+
+For the root oracle, each family has two Boolean parameters, optionally
+coupled by b+c=1, one bounded data variable over F_17, and two or three
+written factors. Leading coefficients may depend on the parameters and may
+vanish. Some families share one root; others have unrelated factors.
+Queries include constant targets and arbitrary affine parameter targets.
+The oracle evaluates the written source polynomial on every allowed data
+value and Boolean parameter assignment, rather than using the production
+root enumerator to decide model membership. Every accepted certificate must
+have a nonempty model set and make its query zero in every model.
+The 9,436 count includes assignments subsequently excluded by b+c=1.
+
+For the alias oracle, twenty independently generated source definitions over
+F_7 have the form o = alpha*a*b + beta*c*c. After checked alias installation,
+the installed normal form is evaluated on all 7^3 input assignments and
+compared with the written source expression: 6,860 model comparisons total.
+
+The experiment uses NoSMT to reject SMT-package imports and non-Git
+subprocesses. It invokes no subprocess itself. A separate python -S run
+imports all three reviewed paths without site packages and proves a bounded
+affine carry equality using the checked factor-alias path.
+
+Reproduction from the experimental checkout
+------------------------------------------
+
+  /Users/shaheer/powdr-verifier/verifier/.venv/bin/python \
+    experiments/no_smt/independent_final_oracle.py \
+    --output reports/independent-final-oracle.json
+
+  /Users/shaheer/powdr-verifier/verifier/.venv/bin/python -S \
+    experiments/no_smt/independent_final_oracle.py --stdlib-only
+
+Saved run output:
+
+  reports/independent-final-oracle.json
+  reports/independent-final-oracle.log
+
+The JSON includes SHA-256 hashes of all four reviewed source modules.
+
+Limits and performance observation
+---------------------------------
+
+This review combines the mathematical argument above with finite tests;
+the oracle does not enumerate arbitrary circuits or all prime fields.
+Existing production tests additionally cover untrusted definitions, cycles,
+empty root sets, unrestricted zero-factor cases and resource refusal.
+
+Root-case enumeration limits source products, factor counts and finite
+parameter fits; queries are affine with at most three variables and exactly
+one non-finite data variable after identifying the finite parameters.
+Source-definition and factor-alias proposal limits bound emitted proposals.
+They do not bound every failed shape inspection: those clients can still
+scan the full supplied source-premise list. Factor rounds are capped, and
+every cap/refusal preserves soundness. This is a nonblocking performance
+limitation, not an unchecked inference.
