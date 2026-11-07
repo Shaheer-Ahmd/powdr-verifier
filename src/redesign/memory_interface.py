@@ -77,9 +77,16 @@ class MemoryPlan:
     def supported(self) -> bool:
         return not self.issues
 
-    def interior_equalities(self, before: Circuit) -> list[tuple[Expr, str]]:
-        """Reference-only consequences for certified removed interior pairs."""
-        if not self.supported:
+    def interior_equalities(
+        self, before: Circuit, *, partial: bool = False
+    ) -> list[tuple[Expr, str]]:
+        """Reference tuple consequences of independently certified interior pairs.
+
+        ``partial`` exposes already certified cells despite an unsupported
+        different cell, only in the explicit reference-read compilation mode.
+        Removal plans remain all-or-nothing.
+        """
+        if not self.supported and not (partial and self.mode == "reference-read-facts"):
             return []
         rows = memory_rows(before)
         out = []
@@ -273,6 +280,7 @@ def plan_memory(
     solver: PolySolver | None = None,
     *,
     allow_timestamp_bounds: bool = True,
+    certify_all: bool = False,
 ) -> MemoryPlan:
     """Prepare the M5 memory interface, without invoking any SMT solver.
 
@@ -281,6 +289,12 @@ def plan_memory(
     but never the interior equalities themselves. The caller adds those only
     after checking ``plan.supported``. Soundness uses this same Before plan
     in reverse; it does not invent After-side read-from assumptions.
+
+    ``certify_all`` is the reference-read kernel API: pass an empty After
+    circuit, and inspect every active source cell. Boundary rows are retained
+    semantically, while every forced interior tuple equality is returned.
+    Other cells may decline without invalidating the returned certificates;
+    use ``interior_equalities(before, partial=True)`` explicitly for those.
     """
     plan = MemoryPlan()
     left, right = memory_rows(before), memory_rows(after)
@@ -289,10 +303,10 @@ def plan_memory(
             MemoryIssue("memory-arity", "only four-byte memory rows are supported")
         )
         return plan
-    if len(left) == len(right):
+    if len(left) == len(right) and not certify_all:
         plan.kept_pairs = list(zip(range(len(left)), range(len(right)), strict=True))
         return plan
-    plan.mode = "certified-removal"
+    plan.mode = "reference-read-facts" if certify_all else "certified-removal"
     solver = solver or reference_solver(VarTable(), before, constants=True)
     after_solver = reference_solver(VarTable(), after, constants=True)
     kinds = []
@@ -328,10 +342,15 @@ def plan_memory(
     plan.inert_before = [i for i, k in enumerate(before_kinds) if k == 0]
     plan.inert_after = [i for i, k in enumerate(after_kinds) if k == 0]
     indexes = []
-    for label, rows, ks, store in (
-        (before.label, left, before_kinds, solver),
-        (after.label, right, after_kinds, after_solver),
-    ):
+    matching_inputs = (
+        ()
+        if certify_all
+        else (
+            (before.label, left, before_kinds, solver),
+            (after.label, right, after_kinds, after_solver),
+        )
+    )
+    for label, rows, ks, store in matching_inputs:
         index = {}
         for i, (row, kind) in enumerate(zip(rows, ks, strict=True)):
             if not kind:
@@ -350,7 +369,7 @@ def plan_memory(
         indexes.append(index)
     if plan.issues:
         return plan
-    before_index, after_index = indexes
+    before_index, after_index = ({}, {}) if certify_all else indexes
     for key, ordinal in after_index.items():
         if key not in before_index:
             plan.issues.append(
@@ -593,6 +612,9 @@ def plan_memory(
             continue
         pairs = [(sends[c - 1][1], recv) for c, recv in cutoffs if c]
         for send, recv in pairs:
+            if certify_all:
+                plan.interior_pairs.append(InteriorPair(send, recv, space, key))
+                continue
             if send in removed or recv in removed:
                 if send not in removed or recv not in removed:
                     plan.issues.append(
@@ -606,7 +628,7 @@ def plan_memory(
                     plan.interior_pairs.append(InteriorPair(send, recv, space, key))
         covered = {i for pair in pairs for i in pair}
         missing = removed.intersection(ordinals) - covered
-        if missing:
+        if missing and not certify_all:
             plan.issues.append(
                 MemoryIssue(
                     "removed-boundary",
@@ -639,12 +661,13 @@ def plan_memory(
             upper,
             space,
             before.label,
+            certify_all=certify_all,
         )
         plan.interior_pairs.extend(pairs)
         plan.proofs.extend(proofs)
         plan.issues.extend(issues)
     covered = {i for pair in plan.interior_pairs for i in (pair.send, pair.recv)}
-    if removed - covered and not plan.issues:
+    if removed - covered and not plan.issues and not certify_all:
         plan.issues.append(
             MemoryIssue(
                 "unclassified-removal",

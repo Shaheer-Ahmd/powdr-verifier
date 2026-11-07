@@ -161,7 +161,7 @@ def test_self_referential_proposed_base_is_not_trusted():
     assert pointer_descriptor(solver, analysis, pointer) is None
 
 
-def alias_forcing_fixture(monkeypatch, b_before):
+def alias_forcing_fixture(monkeypatch, b_before, certify_all=False):
     import src.redesign.memory_alias as module
 
     def proposed(solver, analysis, pointer, label):
@@ -203,6 +203,7 @@ def alias_forcing_fixture(monkeypatch, b_before):
         uppers,
         2,
         "fixture",
+        certify_all=certify_all,
     )
 
 
@@ -217,6 +218,17 @@ def test_indirect_alias_before_local_pair_preserves_the_forced_edge(monkeypatch)
     assert not issues
     assert [(pair.send, pair.recv) for pair in pairs] == [(1, 2)]
     assert proofs and "2 partitions" in proofs[0].statement
+
+
+def test_reference_alias_mode_keeps_only_universally_forced_interior_edges(monkeypatch):
+    pairs, proofs, issues = alias_forcing_fixture(
+        monkeypatch, b_before=False, certify_all=True
+    )
+    assert not pairs and proofs and not issues
+    pairs, proofs, issues = alias_forcing_fixture(
+        monkeypatch, b_before=True, certify_all=True
+    )
+    assert not issues and [(pair.send, pair.recv) for pair in pairs] == [(1, 2)]
 
 
 def test_real_indirect_alias_case_forces_every_removed_pair_without_smt():

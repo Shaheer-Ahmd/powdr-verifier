@@ -237,8 +237,15 @@ def symbolic_space_plan(
     uppers,
     space,
     label,
+    *,
+    certify_all=False,
 ):
-    """Return universally forced removed pairs under every covered alias world."""
+    """Return universally forced pairs under every covered alias world.
+
+    Removal mode requires every requested row to belong to a forced pair.
+    Reference mode instead intersects forced interior edges across worlds,
+    leaving unforced and boundary rows in the source interface.
+    """
     from .memory_interface import (
         InteriorPair,
         MemoryIssue,
@@ -247,6 +254,8 @@ def symbolic_space_plan(
         _timestamp_slot,
     )
 
+    if certify_all:
+        removed = set(ordinals)
     groups = defaultdict(list)
     for ordinal in ordinals:
         lf = linform(rows[ordinal]["args"][1])
@@ -407,7 +416,11 @@ def symbolic_space_plan(
             targets = {
                 recv: matching[recv] for recv in removed if kinds[recv] == solver.p - 1
             }
-            if any(send == -1 or send not in removed for send in targets.values()):
+            if certify_all:
+                targets = {recv: send for recv, send in targets.items() if send != -1}
+            if not certify_all and any(
+                send == -1 or send not in removed for send in targets.values()
+            ):
                 return (
                     [],
                     [],
@@ -418,7 +431,9 @@ def symbolic_space_plan(
                         )
                     ],
                 )
-            if set(targets.values()) != {o for o in removed if kinds[o] == 1}:
+            if not certify_all and set(targets.values()) != {
+                o for o in removed if kinds[o] == 1
+            }:
                 return (
                     [],
                     [],
@@ -429,8 +444,11 @@ def symbolic_space_plan(
                         )
                     ],
                 )
-        for recv, send in targets.items():
+        for recv, send in list(targets.items()):
             if matching[recv] != send:
+                if certify_all:
+                    targets.pop(recv)
+                    continue
                 return (
                     [],
                     [],
@@ -456,6 +474,9 @@ def symbolic_space_plan(
                     ],
                 )
             if perfect_cell_matching(sends, recvs, forbidden=(recv, send)) is not None:
+                if certify_all:
+                    targets.pop(recv)
+                    continue
                 return (
                     [],
                     [],

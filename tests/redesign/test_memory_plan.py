@@ -154,3 +154,28 @@ def test_extracted_roles_cannot_grant_timestamp_assumptions_without_checking(
     assert not plan.supported
     assert plan.issues[0].code == "kind-extraction-mismatch"
     assert not plan.assumptions
+
+
+def test_reference_reads_certify_kept_pairs_without_an_optimizer_removal():
+    before, _ = fixture()
+    empty = Circuit.from_machine("empty", {"constraints": [], "bus_interactions": []})
+    plan = plan_memory(before, empty, certify_all=True)
+    assert plan.supported and plan.mode == "reference-read-facts"
+    assert [(pair.send, pair.recv) for pair in plan.interior_pairs] == [(1, 2)]
+    assert len(plan.interior_equalities(before)) == 7
+    assert not plan.kept_pairs
+
+
+def test_partial_reference_read_facts_survive_an_unproved_other_cell():
+    before, _ = fixture()
+    before.bus_interactions += [
+        row(-1, 9, [0, 0, 0, 0], "unknown_previous"),
+        row(1, 9, [0, 0, 0, 0], "t1"),
+    ]
+    before.columns |= frozenset({"unknown_previous"})
+    empty = Circuit.from_machine("empty", {"constraints": [], "bus_interactions": []})
+    plan = plan_memory(before, empty, certify_all=True)
+    assert not plan.supported
+    assert [(pair.send, pair.recv) for pair in plan.interior_pairs] == [(1, 2)]
+    assert not plan.interior_equalities(before)
+    assert len(plan.interior_equalities(before, partial=True)) == 7
