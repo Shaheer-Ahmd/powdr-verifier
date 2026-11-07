@@ -1,0 +1,2584 @@
+{
+  "default": {
+    "scope": "both directions, algebraic constraints, stateless lookups and stateful traffic",
+    "program": null,
+    "total": 2451,
+    "before": 1969,
+    "after": 2203,
+    "gained": 234,
+    "regressed": 0,
+    "by_pass": {
+      "exec_bus": {
+        "total": 61,
+        "before": 0,
+        "after": 0
+      },
+      "final": {
+        "total": 61,
+        "before": 0,
+        "after": 61
+      },
+      "inlining": {
+        "total": 61,
+        "before": 61,
+        "after": 61
+      },
+      "loop_iteration": {
+        "total": 184,
+        "before": 184,
+        "after": 184
+      },
+      "low_degree_bus": {
+        "total": 184,
+        "before": 172,
+        "after": 184
+      },
+      "memory": {
+        "total": 184,
+        "before": 125,
+        "after": 125
+      },
+      "range_constraints": {
+        "total": 61,
+        "before": 6,
+        "after": 61
+      },
+      "remove_disconnected": {
+        "total": 245,
+        "before": 125,
+        "after": 184
+      },
+      "remove_free": {
+        "total": 184,
+        "before": 182,
+        "after": 184
+      },
+      "remove_trivial": {
+        "total": 184,
+        "before": 184,
+        "after": 184
+      },
+      "rule_based": {
+        "total": 245,
+        "before": 227,
+        "after": 239
+      },
+      "simplify_exhaustive": {
+        "total": 184,
+        "before": 184,
+        "after": 184
+      },
+      "solver": {
+        "total": 184,
+        "before": 101,
+        "after": 123
+      },
+      "substitute_bus_interactio_fields": {
+        "total": 184,
+        "before": 184,
+        "after": 184
+      },
+      "trivial_simp": {
+        "total": 245,
+        "before": 234,
+        "after": 245
+      }
+    },
+    "newly_discharged": [
+      {
+        "block": "2099512",
+        "pair": "002->003",
+        "pass": "solver"
+      },
+      {
+        "block": "2099512",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2099512",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2099512",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2099532",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2099532",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2099532",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2099544",
+        "pair": "026->027",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2099544",
+        "pair": "028->029",
+        "pass": "final"
+      },
+      {
+        "block": "2099556",
+        "pair": "008->009",
+        "pass": "rule_based"
+      },
+      {
+        "block": "2099556",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2099556",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2099556",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2099600",
+        "pair": "002->003",
+        "pass": "solver"
+      },
+      {
+        "block": "2099600",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2099600",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2099600",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2099612",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2099612",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2099612",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2099632",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2099632",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2099632",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2099652",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2099652",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2099652",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2099672",
+        "pair": "008->009",
+        "pass": "rule_based"
+      },
+      {
+        "block": "2099672",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2099672",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2099672",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2099680",
+        "pair": "007->008",
+        "pass": "trivial_simp"
+      },
+      {
+        "block": "2099680",
+        "pair": "013->014",
+        "pass": "solver"
+      },
+      {
+        "block": "2099680",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2099680",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2099680",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2099764",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2099764",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2099764",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2099796",
+        "pair": "007->008",
+        "pass": "trivial_simp"
+      },
+      {
+        "block": "2099796",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2099796",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2099796",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2099828",
+        "pair": "002->003",
+        "pass": "solver"
+      },
+      {
+        "block": "2099828",
+        "pair": "013->014",
+        "pass": "solver"
+      },
+      {
+        "block": "2099828",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2099828",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2099828",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2100224",
+        "pair": "011->012",
+        "pass": "low_degree_bus"
+      },
+      {
+        "block": "2100224",
+        "pair": "013->014",
+        "pass": "solver"
+      },
+      {
+        "block": "2100224",
+        "pair": "022->023",
+        "pass": "low_degree_bus"
+      },
+      {
+        "block": "2100224",
+        "pair": "046->047",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2100224",
+        "pair": "047->048",
+        "pass": "rule_based"
+      },
+      {
+        "block": "2100224",
+        "pair": "048->049",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2100224",
+        "pair": "050->051",
+        "pass": "final"
+      },
+      {
+        "block": "2102932",
+        "pair": "002->003",
+        "pass": "solver"
+      },
+      {
+        "block": "2102932",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2102932",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2102932",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2103324",
+        "pair": "007->008",
+        "pass": "trivial_simp"
+      },
+      {
+        "block": "2103324",
+        "pair": "008->009",
+        "pass": "rule_based"
+      },
+      {
+        "block": "2103324",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2103324",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2103324",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2103416",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2103416",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2103416",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2103432",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2103432",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2103432",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2103440",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2103440",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2103440",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2103464",
+        "pair": "026->027",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2103464",
+        "pair": "028->029",
+        "pass": "final"
+      },
+      {
+        "block": "2103472",
+        "pair": "007->008",
+        "pass": "trivial_simp"
+      },
+      {
+        "block": "2103472",
+        "pair": "013->014",
+        "pass": "solver"
+      },
+      {
+        "block": "2103472",
+        "pair": "046->047",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2103472",
+        "pair": "047->048",
+        "pass": "rule_based"
+      },
+      {
+        "block": "2103472",
+        "pair": "048->049",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2103472",
+        "pair": "050->051",
+        "pass": "final"
+      },
+      {
+        "block": "2103500",
+        "pair": "002->003",
+        "pass": "solver"
+      },
+      {
+        "block": "2103500",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2103500",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2103500",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2103824",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2103824",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2103824",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2103880",
+        "pair": "007->008",
+        "pass": "trivial_simp"
+      },
+      {
+        "block": "2103880",
+        "pair": "008->009",
+        "pass": "rule_based"
+      },
+      {
+        "block": "2103880",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2103880",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2103924",
+        "pair": "007->008",
+        "pass": "trivial_simp"
+      },
+      {
+        "block": "2103924",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2103924",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2103924",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2103948",
+        "pair": "007->008",
+        "pass": "trivial_simp"
+      },
+      {
+        "block": "2103948",
+        "pair": "013->014",
+        "pass": "solver"
+      },
+      {
+        "block": "2103948",
+        "pair": "046->047",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2103948",
+        "pair": "048->049",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2103948",
+        "pair": "050->051",
+        "pass": "final"
+      },
+      {
+        "block": "2103992",
+        "pair": "007->008",
+        "pass": "trivial_simp"
+      },
+      {
+        "block": "2103992",
+        "pair": "011->012",
+        "pass": "low_degree_bus"
+      },
+      {
+        "block": "2103992",
+        "pair": "046->047",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2103992",
+        "pair": "048->049",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2103992",
+        "pair": "050->051",
+        "pass": "final"
+      },
+      {
+        "block": "2104024",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2104024",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2104024",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2104040",
+        "pair": "026->027",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2104040",
+        "pair": "028->029",
+        "pass": "final"
+      },
+      {
+        "block": "2104200",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2104200",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2104200",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2104216",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2104216",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2104216",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2104244",
+        "pair": "002->003",
+        "pass": "solver"
+      },
+      {
+        "block": "2104244",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2104244",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2104244",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2104492",
+        "pair": "007->008",
+        "pass": "trivial_simp"
+      },
+      {
+        "block": "2104492",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2104492",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2104492",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2104512",
+        "pair": "007->008",
+        "pass": "trivial_simp"
+      },
+      {
+        "block": "2104512",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2104512",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2104512",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2104536",
+        "pair": "007->008",
+        "pass": "trivial_simp"
+      },
+      {
+        "block": "2104536",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2104536",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2104536",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2104552",
+        "pair": "011->012",
+        "pass": "low_degree_bus"
+      },
+      {
+        "block": "2104552",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2104552",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2104552",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2104604",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2104604",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2104604",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2104628",
+        "pair": "011->012",
+        "pass": "low_degree_bus"
+      },
+      {
+        "block": "2104628",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2104628",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2104628",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2104680",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2104680",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2104688",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2104688",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2104688",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2104736",
+        "pair": "011->012",
+        "pass": "low_degree_bus"
+      },
+      {
+        "block": "2104736",
+        "pair": "013->014",
+        "pass": "solver"
+      },
+      {
+        "block": "2104736",
+        "pair": "015->016",
+        "pass": "remove_free"
+      },
+      {
+        "block": "2104736",
+        "pair": "016->017",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2104736",
+        "pair": "022->023",
+        "pass": "low_degree_bus"
+      },
+      {
+        "block": "2104736",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2104736",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2104736",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2105000",
+        "pair": "008->009",
+        "pass": "rule_based"
+      },
+      {
+        "block": "2105000",
+        "pair": "011->012",
+        "pass": "low_degree_bus"
+      },
+      {
+        "block": "2105000",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2105000",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2105000",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2105016",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2105016",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2105016",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2105028",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2105028",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2105028",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2105076",
+        "pair": "008->009",
+        "pass": "rule_based"
+      },
+      {
+        "block": "2105076",
+        "pair": "011->012",
+        "pass": "low_degree_bus"
+      },
+      {
+        "block": "2105076",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2105076",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2105076",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2105084",
+        "pair": "002->003",
+        "pass": "solver"
+      },
+      {
+        "block": "2105084",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2105084",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2105084",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2105108",
+        "pair": "008->009",
+        "pass": "rule_based"
+      },
+      {
+        "block": "2105108",
+        "pair": "011->012",
+        "pass": "low_degree_bus"
+      },
+      {
+        "block": "2105108",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2105108",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2105108",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2105468",
+        "pair": "008->009",
+        "pass": "rule_based"
+      },
+      {
+        "block": "2105468",
+        "pair": "011->012",
+        "pass": "low_degree_bus"
+      },
+      {
+        "block": "2105468",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2105468",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2105468",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2105476",
+        "pair": "008->009",
+        "pass": "rule_based"
+      },
+      {
+        "block": "2105476",
+        "pair": "011->012",
+        "pass": "low_degree_bus"
+      },
+      {
+        "block": "2105476",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2105476",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2105476",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2105772",
+        "pair": "002->003",
+        "pass": "solver"
+      },
+      {
+        "block": "2105772",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2105772",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2105880",
+        "pair": "002->003",
+        "pass": "solver"
+      },
+      {
+        "block": "2105880",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2105880",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2105880",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2105892",
+        "pair": "002->003",
+        "pass": "solver"
+      },
+      {
+        "block": "2105892",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2105892",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2105900",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2105900",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2105920",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2105920",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2105920",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2106284",
+        "pair": "002->003",
+        "pass": "solver"
+      },
+      {
+        "block": "2106284",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2106284",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2106284",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2106332",
+        "pair": "008->009",
+        "pass": "rule_based"
+      },
+      {
+        "block": "2106332",
+        "pair": "013->014",
+        "pass": "solver"
+      },
+      {
+        "block": "2106332",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2106332",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2106332",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2106348",
+        "pair": "002->003",
+        "pass": "solver"
+      },
+      {
+        "block": "2106348",
+        "pair": "013->014",
+        "pass": "solver"
+      },
+      {
+        "block": "2106348",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2106348",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2106356",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2106356",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2106356",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2106368",
+        "pair": "015->016",
+        "pass": "remove_free"
+      },
+      {
+        "block": "2106368",
+        "pair": "016->017",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2106368",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2106368",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2106368",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2106404",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2106404",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2106404",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2106412",
+        "pair": "002->003",
+        "pass": "solver"
+      },
+      {
+        "block": "2106412",
+        "pair": "013->014",
+        "pass": "solver"
+      },
+      {
+        "block": "2106412",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2106412",
+        "pair": "039->040",
+        "pass": "final"
+      }
+    ],
+    "no_longer_discharged": []
+  },
+  "explicit_program": {
+    "scope": "both directions, algebraic constraints, stateless lookups and stateful traffic",
+    "program": "6e71a26695939ff9634cced16010086ade7fa437f7c860ca83d1edf7f68c5290",
+    "total": 2451,
+    "before": 2030,
+    "after": 2264,
+    "gained": 234,
+    "regressed": 0,
+    "by_pass": {
+      "exec_bus": {
+        "total": 61,
+        "before": 0,
+        "after": 0
+      },
+      "final": {
+        "total": 61,
+        "before": 0,
+        "after": 61
+      },
+      "inlining": {
+        "total": 61,
+        "before": 61,
+        "after": 61
+      },
+      "loop_iteration": {
+        "total": 184,
+        "before": 184,
+        "after": 184
+      },
+      "low_degree_bus": {
+        "total": 184,
+        "before": 172,
+        "after": 184
+      },
+      "memory": {
+        "total": 184,
+        "before": 125,
+        "after": 125
+      },
+      "range_constraints": {
+        "total": 61,
+        "before": 6,
+        "after": 61
+      },
+      "remove_disconnected": {
+        "total": 245,
+        "before": 186,
+        "after": 245
+      },
+      "remove_free": {
+        "total": 184,
+        "before": 182,
+        "after": 184
+      },
+      "remove_trivial": {
+        "total": 184,
+        "before": 184,
+        "after": 184
+      },
+      "rule_based": {
+        "total": 245,
+        "before": 227,
+        "after": 239
+      },
+      "simplify_exhaustive": {
+        "total": 184,
+        "before": 184,
+        "after": 184
+      },
+      "solver": {
+        "total": 184,
+        "before": 101,
+        "after": 123
+      },
+      "substitute_bus_interactio_fields": {
+        "total": 184,
+        "before": 184,
+        "after": 184
+      },
+      "trivial_simp": {
+        "total": 245,
+        "before": 234,
+        "after": 245
+      }
+    },
+    "newly_discharged": [
+      {
+        "block": "2099512",
+        "pair": "002->003",
+        "pass": "solver"
+      },
+      {
+        "block": "2099512",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2099512",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2099512",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2099532",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2099532",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2099532",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2099544",
+        "pair": "026->027",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2099544",
+        "pair": "028->029",
+        "pass": "final"
+      },
+      {
+        "block": "2099556",
+        "pair": "008->009",
+        "pass": "rule_based"
+      },
+      {
+        "block": "2099556",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2099556",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2099556",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2099600",
+        "pair": "002->003",
+        "pass": "solver"
+      },
+      {
+        "block": "2099600",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2099600",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2099600",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2099612",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2099612",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2099612",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2099632",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2099632",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2099632",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2099652",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2099652",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2099652",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2099672",
+        "pair": "008->009",
+        "pass": "rule_based"
+      },
+      {
+        "block": "2099672",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2099672",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2099672",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2099680",
+        "pair": "007->008",
+        "pass": "trivial_simp"
+      },
+      {
+        "block": "2099680",
+        "pair": "013->014",
+        "pass": "solver"
+      },
+      {
+        "block": "2099680",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2099680",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2099680",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2099764",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2099764",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2099764",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2099796",
+        "pair": "007->008",
+        "pass": "trivial_simp"
+      },
+      {
+        "block": "2099796",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2099796",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2099796",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2099828",
+        "pair": "002->003",
+        "pass": "solver"
+      },
+      {
+        "block": "2099828",
+        "pair": "013->014",
+        "pass": "solver"
+      },
+      {
+        "block": "2099828",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2099828",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2099828",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2100224",
+        "pair": "011->012",
+        "pass": "low_degree_bus"
+      },
+      {
+        "block": "2100224",
+        "pair": "013->014",
+        "pass": "solver"
+      },
+      {
+        "block": "2100224",
+        "pair": "022->023",
+        "pass": "low_degree_bus"
+      },
+      {
+        "block": "2100224",
+        "pair": "046->047",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2100224",
+        "pair": "047->048",
+        "pass": "rule_based"
+      },
+      {
+        "block": "2100224",
+        "pair": "048->049",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2100224",
+        "pair": "050->051",
+        "pass": "final"
+      },
+      {
+        "block": "2102932",
+        "pair": "002->003",
+        "pass": "solver"
+      },
+      {
+        "block": "2102932",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2102932",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2102932",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2103324",
+        "pair": "007->008",
+        "pass": "trivial_simp"
+      },
+      {
+        "block": "2103324",
+        "pair": "008->009",
+        "pass": "rule_based"
+      },
+      {
+        "block": "2103324",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2103324",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2103324",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2103416",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2103416",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2103416",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2103432",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2103432",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2103432",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2103440",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2103440",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2103440",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2103464",
+        "pair": "026->027",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2103464",
+        "pair": "028->029",
+        "pass": "final"
+      },
+      {
+        "block": "2103472",
+        "pair": "007->008",
+        "pass": "trivial_simp"
+      },
+      {
+        "block": "2103472",
+        "pair": "013->014",
+        "pass": "solver"
+      },
+      {
+        "block": "2103472",
+        "pair": "046->047",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2103472",
+        "pair": "047->048",
+        "pass": "rule_based"
+      },
+      {
+        "block": "2103472",
+        "pair": "048->049",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2103472",
+        "pair": "050->051",
+        "pass": "final"
+      },
+      {
+        "block": "2103500",
+        "pair": "002->003",
+        "pass": "solver"
+      },
+      {
+        "block": "2103500",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2103500",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2103500",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2103824",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2103824",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2103824",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2103880",
+        "pair": "007->008",
+        "pass": "trivial_simp"
+      },
+      {
+        "block": "2103880",
+        "pair": "008->009",
+        "pass": "rule_based"
+      },
+      {
+        "block": "2103880",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2103880",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2103924",
+        "pair": "007->008",
+        "pass": "trivial_simp"
+      },
+      {
+        "block": "2103924",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2103924",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2103924",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2103948",
+        "pair": "007->008",
+        "pass": "trivial_simp"
+      },
+      {
+        "block": "2103948",
+        "pair": "013->014",
+        "pass": "solver"
+      },
+      {
+        "block": "2103948",
+        "pair": "046->047",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2103948",
+        "pair": "048->049",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2103948",
+        "pair": "050->051",
+        "pass": "final"
+      },
+      {
+        "block": "2103992",
+        "pair": "007->008",
+        "pass": "trivial_simp"
+      },
+      {
+        "block": "2103992",
+        "pair": "011->012",
+        "pass": "low_degree_bus"
+      },
+      {
+        "block": "2103992",
+        "pair": "046->047",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2103992",
+        "pair": "048->049",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2103992",
+        "pair": "050->051",
+        "pass": "final"
+      },
+      {
+        "block": "2104024",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2104024",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2104024",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2104040",
+        "pair": "026->027",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2104040",
+        "pair": "028->029",
+        "pass": "final"
+      },
+      {
+        "block": "2104200",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2104200",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2104200",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2104216",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2104216",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2104216",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2104244",
+        "pair": "002->003",
+        "pass": "solver"
+      },
+      {
+        "block": "2104244",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2104244",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2104244",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2104492",
+        "pair": "007->008",
+        "pass": "trivial_simp"
+      },
+      {
+        "block": "2104492",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2104492",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2104492",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2104512",
+        "pair": "007->008",
+        "pass": "trivial_simp"
+      },
+      {
+        "block": "2104512",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2104512",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2104512",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2104536",
+        "pair": "007->008",
+        "pass": "trivial_simp"
+      },
+      {
+        "block": "2104536",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2104536",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2104536",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2104552",
+        "pair": "011->012",
+        "pass": "low_degree_bus"
+      },
+      {
+        "block": "2104552",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2104552",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2104552",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2104604",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2104604",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2104604",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2104628",
+        "pair": "011->012",
+        "pass": "low_degree_bus"
+      },
+      {
+        "block": "2104628",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2104628",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2104628",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2104680",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2104680",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2104688",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2104688",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2104688",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2104736",
+        "pair": "011->012",
+        "pass": "low_degree_bus"
+      },
+      {
+        "block": "2104736",
+        "pair": "013->014",
+        "pass": "solver"
+      },
+      {
+        "block": "2104736",
+        "pair": "015->016",
+        "pass": "remove_free"
+      },
+      {
+        "block": "2104736",
+        "pair": "016->017",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2104736",
+        "pair": "022->023",
+        "pass": "low_degree_bus"
+      },
+      {
+        "block": "2104736",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2104736",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2104736",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2105000",
+        "pair": "008->009",
+        "pass": "rule_based"
+      },
+      {
+        "block": "2105000",
+        "pair": "011->012",
+        "pass": "low_degree_bus"
+      },
+      {
+        "block": "2105000",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2105000",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2105000",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2105016",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2105016",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2105016",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2105028",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2105028",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2105028",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2105076",
+        "pair": "008->009",
+        "pass": "rule_based"
+      },
+      {
+        "block": "2105076",
+        "pair": "011->012",
+        "pass": "low_degree_bus"
+      },
+      {
+        "block": "2105076",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2105076",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2105076",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2105084",
+        "pair": "002->003",
+        "pass": "solver"
+      },
+      {
+        "block": "2105084",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2105084",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2105084",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2105108",
+        "pair": "008->009",
+        "pass": "rule_based"
+      },
+      {
+        "block": "2105108",
+        "pair": "011->012",
+        "pass": "low_degree_bus"
+      },
+      {
+        "block": "2105108",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2105108",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2105108",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2105468",
+        "pair": "008->009",
+        "pass": "rule_based"
+      },
+      {
+        "block": "2105468",
+        "pair": "011->012",
+        "pass": "low_degree_bus"
+      },
+      {
+        "block": "2105468",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2105468",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2105468",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2105476",
+        "pair": "008->009",
+        "pass": "rule_based"
+      },
+      {
+        "block": "2105476",
+        "pair": "011->012",
+        "pass": "low_degree_bus"
+      },
+      {
+        "block": "2105476",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2105476",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2105476",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2105772",
+        "pair": "002->003",
+        "pass": "solver"
+      },
+      {
+        "block": "2105772",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2105772",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2105880",
+        "pair": "002->003",
+        "pass": "solver"
+      },
+      {
+        "block": "2105880",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2105880",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2105880",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2105892",
+        "pair": "002->003",
+        "pass": "solver"
+      },
+      {
+        "block": "2105892",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2105892",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2105900",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2105900",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2105920",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2105920",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2105920",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2106284",
+        "pair": "002->003",
+        "pass": "solver"
+      },
+      {
+        "block": "2106284",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2106284",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2106284",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2106332",
+        "pair": "008->009",
+        "pass": "rule_based"
+      },
+      {
+        "block": "2106332",
+        "pair": "013->014",
+        "pass": "solver"
+      },
+      {
+        "block": "2106332",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2106332",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2106332",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2106348",
+        "pair": "002->003",
+        "pass": "solver"
+      },
+      {
+        "block": "2106348",
+        "pair": "013->014",
+        "pass": "solver"
+      },
+      {
+        "block": "2106348",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2106348",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2106356",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2106356",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2106356",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2106368",
+        "pair": "015->016",
+        "pass": "remove_free"
+      },
+      {
+        "block": "2106368",
+        "pair": "016->017",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2106368",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2106368",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2106368",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2106404",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2106404",
+        "pair": "037->038",
+        "pass": "range_constraints"
+      },
+      {
+        "block": "2106404",
+        "pair": "039->040",
+        "pass": "final"
+      },
+      {
+        "block": "2106412",
+        "pair": "002->003",
+        "pass": "solver"
+      },
+      {
+        "block": "2106412",
+        "pair": "013->014",
+        "pass": "solver"
+      },
+      {
+        "block": "2106412",
+        "pair": "035->036",
+        "pass": "remove_disconnected"
+      },
+      {
+        "block": "2106412",
+        "pair": "039->040",
+        "pass": "final"
+      }
+    ],
+    "no_longer_discharged": []
+  },
+  "measurements": {
+    "baseline": {
+      "format": 2,
+      "group": "keccak",
+      "blocks": 61,
+      "passes": [],
+      "directions": [
+        "completeness",
+        "soundness"
+      ],
+      "byte_ranges": true,
+      "hints": true,
+      "constants": true,
+      "one_hot": true,
+      "case_split": true,
+      "seconds": 129.6,
+      "created": "2026-11-07T01:30:48-05:00",
+      "verifier_commit": "8333e6c",
+      "stateful_traffic": true,
+      "smt_calls": 0,
+      "forbidden_attempts": 0,
+      "solver_imports_blocked": true,
+      "non_git_subprocesses_blocked": true,
+      "baseline": true,
+      "program_elf": "/Users/shaheer/powdr-verifier/powdr/openvm-riscv/guest-keccak/target/riscv32im-risc0-zkvm-elf/release/guest-keccak-stdin",
+      "program_sha256": "6e71a26695939ff9634cced16010086ade7fa437f7c860ca83d1edf7f68c5290",
+      "python": "3.14.8",
+      "audit_sha256": "16ce34a405122cf05a6bc0543f5664b8bd721d274e82672b5079fd9666c0bdbf",
+      "source_sha256": "81a63f89a35113a56d32467e932650b019521759e5b48734a90b15c07db8bafd",
+      "inputs_sha256": "55077f28a2deb9c4f3536ec2f047a475726ecae1c6bb66d89fd42f3eb0a101a4"
+    },
+    "experiment": {
+      "format": 2,
+      "group": "keccak",
+      "blocks": 61,
+      "passes": [],
+      "directions": [
+        "completeness",
+        "soundness"
+      ],
+      "byte_ranges": true,
+      "hints": true,
+      "constants": true,
+      "one_hot": true,
+      "case_split": true,
+      "stateful_traffic": true,
+      "active_selector_checks": true,
+      "tuple_environment_from_dump": true,
+      "program_elf": "/Users/shaheer/powdr-verifier/powdr/openvm-riscv/guest-keccak/target/riscv32im-risc0-zkvm-elf/release/guest-keccak-stdin",
+      "program_sha256": "6e71a26695939ff9634cced16010086ade7fa437f7c860ca83d1edf7f68c5290",
+      "seconds": 157.8,
+      "created": "2026-11-07T01:31:17-05:00",
+      "verifier_commit": "c0d1f50",
+      "smt_calls": 0,
+      "forbidden_attempts": 0,
+      "solver_imports_blocked": true,
+      "non_git_subprocesses_blocked": true,
+      "baseline": false,
+      "python": "3.14.8",
+      "audit_sha256": "16ce34a405122cf05a6bc0543f5664b8bd721d274e82672b5079fd9666c0bdbf",
+      "source_sha256": "4a927b696c6ca1f9f2cc6fecbff356da3023b87188fa59f386bf83e43aa32ee5",
+      "inputs_sha256": "55077f28a2deb9c4f3536ec2f047a475726ecae1c6bb66d89fd42f3eb0a101a4"
+    }
+  }
+}

@@ -1,119 +1,93 @@
-No-SMT verifier experiment
+No-SMT verifier: completed M5 frontier
 
-Branch: experiment/no-smt-overnight-2026-11-07
+Throwaway branch: experiment/no-smt-overnight-2026-11-07
 Checkout: /Users/shaheer/powdr-verifier/verifier-no-smt-overnight
-Baseline: 8333e6c, in a separate detached checkout.
-The original verifier checkout remains on polysolver/rules-interface at 8333e6c.
+Original checkout: clean, polysolver/rules-interface at 8333e6c.
 
-Final guarded result (see RESULTS.json for every newly discharged instance):
-  Default PC policy:           1,969 -> 2,203 / 2,451  (+234; zero regressions)
-  Explicit independent ELF:   2,030 -> 2,264 / 2,451  (+234; zero regressions)
-  SMT calls / forbidden attempts: 0 / 0 in both guarded runs.
+Per-pass results (your run-3 table -> final fully discharged / steps):
 
-A pass instance is one adjacent pair of optimizer dumps. Both completeness
-and soundness must discharge every algebraic, stateless-lookup and net
-stateful-traffic obligation. This uses the redesign's admissible-run contract
-and field-valued net traffic observable. VM legality transport and agreement
-with the full powdr witness generator remain separate obligations; see
-arie-btf/durable/what-equivalence-can-transport-to-the-spec.md. This experiment
-does not silently add memory forwarding or execution-consecutiveness axioms.
+pass                               completeness           soundness
+exec_bus                           0 -> 61/61             61 -> 61/61
+loop_iteration                     184 -> 184/184         184 -> 184/184
+solver                             146 -> 184/184         173 -> 184/184
+remove_trivial                     184 -> 184/184         184 -> 184/184
+remove_free                        184 -> 184/184         184 -> 184/184
+remove_disconnected                245 -> 245/245         184 -> 245/245
+simplify_exhaustive                184 -> 184/184         184 -> 184/184
+trivial_simp                       245 -> 245/245         245 -> 245/245
+rule_based                         240 -> 245/245         243 -> 245/245
+substitute_bus_interactio_fields   184 -> 184/184         184 -> 184/184
+memory                             125 -> 184/184         184 -> 184/184
+low_degree_bus                     184 -> 184/184         184 -> 184/184
+inlining                           61 -> 61/61            61 -> 61/61
+range_constraints                  61 -> 61/61            61 -> 61/61
+final                              61 -> 61/61            61 -> 61/61
 
-The program option is explicit. Its table comes from independently decoding
-ELF bytes, never dump.block. Selecting the intended executable is the caller's
-input. The local guest ELF has SHA-256:
-  6e71a26695939ff9634cced16010086ade7fa437f7c860ca83d1edf7f68c5290
-All 1,190 block instructions and all 3,570 constant PC interactions matched.
-Without this input, unmatched PC lookups remain undecided.
+Every final direction has zero errors, unmapped columns and undecided goals.
+SMT calls / forbidden attempts: 0 / 0. Source stayed unchanged during the run.
+The baseline was the constraints/stateless run at 6acbc07.
+The final run additionally checks M5 paired interface fields under the explicit
+contracts below. See RESULTS.json for metadata and per-pass machine-readable data.
 
-Implemented proof steps:
-* Checked constant witnesses for dropped lookup-only and opaque columns.
-* Reference lookup bounds, generic integer interval propagation and one-hot
-  group bounds, with strict modular no-wrap checks.
-* Exact, independently rechecked constant-coefficient polynomial combinations.
-* Total quotient witnesses, with separate zero/nonzero denominator proofs and
-  range-certified splitting of bounded sums (including squared differences).
-* Exact polynomial multiples, rechecked by multiplication.
-* Symbolic byte/range/XOR rows, conditional gate transfer and affine Booleanity.
-* Field normalization of memory-receive multiplicities, including unary -1.
-* Checked active-row side conditions before using the final global selector.
-* Conservative stateful traffic equality and optional independent PC rows.
-* Tuple-table rows under explicit base bus_map descriptors, with changed or
-  malformed environments rejected; no universal tuple sizes are assumed.
-PolySolver stays stdlib-only and circuit-agnostic; table and circuit facts stay
-in redesign clients. Resource caps return Unknown and never manufacture a proof.
+Decision: implement the measured cases in the redesign and generic PolySolver;
+none of these cases needs an SMT fallback under the selected profiles. All
+14,625 original undecided obligations have an entry in CASE_DECISIONS.jsonl,
+each linked to its verified complete candidate direction. The exact 332-case
+solver replay and 596-case profile comparison are retained in reports/.
 
-Primary local guidance:
-  powdr-btf/durable/redesign-scope-mapping-polysolver.md
-  powdr-btf/durable/polysolver-rules-d-o-c-soundness-argument.md
-  powdr-btf/loose-ends/parked.md
-  powdr-btf/journal/2026-10/2026-10-14-free-var-merge-witness-and-nonlinear-nowrap.md
-  powdr-btf/journal/2026-10/2026-10-28-constant-hint-rejects-lookup-ranges-and-group-bounds.md
-  powdr-btf/journal/2026-11/2026-11-05-lookup-only-witness-closed-part-and-narrowest-width-rule.md
-  powdr-btf/journal/2026-11/2026-11-05-pc-lookups-are-a-trust-decision-not-algebra.md
+Required profile for this full result:
+* --interface: documented M5 ordered execution and deterministic memory chains,
+  certified source read-from facts and existing receive-byte/clock contracts.
+* --program-elf / --program-sha256: independently selected and decoded program.
+  Program rows never come from dump.block.
+* --rv32-zero-register: explicitly selected standard RV32 AS1 cell-zero invariant.
+  It is not silently enabled or inferred from an ELF. Without it, the frozen
+  solver-only run discharges completeness 148/184 and soundness 184/184.
+  Enabling only this flag proves all 596 remaining exact queries. This is a
+  sufficient-profile comparison, not a claim of minimal logical necessity.
 
-Reproduce from this checkout (reuse the existing environment without reinstall):
+This is local equivalence under the declared admissible-run interface model.
+The separate global VM legality/witness-generator transport theorem is outside
+this measurement. See ../../FRONTIER_NOTES.txt for decisions and boundaries,
+including incomplete transitive alias attribution in 40 profile proof traces.
+
+Implemented:
+* Explicit legacy ordered execution contracts; candidate links/roles are goals.
+* All 59 changed-memory alignments, 2,416 certified interior pairs; active
+  unresolved address spaces block potentially invalid partial read facts.
+* Source-only read facts and configured tuple/conditional lookup ranges.
+* Generic finite identities, conditional ranges, affine uniqueness, exact
+  cancellation and bounded root cases; PolySolver stays circuit-oblivious.
+* Checked source definition/factor aliases and partial inverse witnesses.
+* Candidate-only renaming with exhaustive piecewise witnesses; every original
+  constraint, lookup and interface goal is replayed in every branch.
+
+Reproduce from this checkout without reinstalling the shared environment:
+
   ../verifier/.venv/bin/python -m pytest tests/polysolver tests/redesign -q
-  ../verifier/.venv/bin/python experiments/no_smt/benchmark.py \
-    --output reports/recheck.json
-  ../verifier/.venv/bin/python experiments/no_smt/benchmark.py \
+  ../verifier/.venv/bin/python experiments/no_smt/frontier_benchmark.py \
+    --output reports/recheck-frontier.json --rv32-zero-register \
     --program-elf ../powdr/openvm-riscv/guest-keccak/target/riscv32im-risc0-zkvm-elf/release/guest-keccak-stdin \
-    --program-sha256 6e71a26695939ff9634cced16010086ade7fa437f7c860ca83d1edf7f68c5290 \
-    --output reports/recheck-program.json
-  ../verifier/.venv/bin/python -m src.redesign.cli check keccak 2099512 039 040 --stateful
-The benchmark blocks SMT imports and all subprocesses except Git metadata.
-Its JSON records source, corpus, audit and ELF hashes. Program-backed rows run
-after ordinary congruence, so verified_without_program gives the exact default
-policy shadow without rerunning the solver.
+    --program-sha256 6e71a26695939ff9634cced16010086ade7fa437f7c860ca83d1edf7f68c5290
 
-Baseline reproduction: run the same benchmark script by absolute path from the
-detached verifier-no-smt-baseline checkout with --baseline and identical program
-arguments. That mode imports the original solver/mapping plus only the shared
-traffic audit and optional independent PC row checker. compare.py rejects
-mismatched corpora, audits and program inputs before comparing full passes.
+The runner blocks solver imports and all non-Git subprocesses. It journals
+completed directions and retains exhaustive residual queries and witness
+certificates. Omit --rv32-zero-register and add --passes solver for the exact
+profile boundary measurement. CLI checks also support --interface and
+--rv32-zero-register; --json includes the piecewise certificate when used.
 
-Evidence in this checkout:
-  experiments/no_smt/RESULTS.json           per-pass totals and all gains
-  reports/overnight-baseline.json          guarded baseline, complete records
-  reports/overnight-final.json             guarded experimental records
-  reports/overnight-final-tests.log        targeted full suite
-  experiments/no_smt/inv_of_sum_residual.py remaining local-fragment countermodels
-Reports are ignored by Git but retained in the throwaway checkout.
+Validation: 621 tests passed; JSON export regression passed; Ruff passed.
+Independent finite-field/alias oracles and a python -S stdlib check also passed;
+see independent_final_review.txt and independent_final_oracle.py.
 
-The next proof frontier
-
-The remaining execution-bridge completeness obligations need a precise local
-consecutive-window contract. Translating one instruction instance's clock and
-previous timestamps preserves every algebraic/stateless polynomial but breaks
-the optimizer's added chain. See exec_obstruction.py and traffic_match_results.txt.
-A checked tuple-equality closure and checked alias proposals discharge 60/61 or
-61/61 execution soundness directions, respectively, but add zero complete pass
-pairs; they remain experiments and do not increase the reported metric.
-
-Memory/solver residuals require reference memory-state facts, including x0 reads
-and certified write/read forwarding. The old SMT encoder asserts x0 reads are
-zero, but that is a program/configuration invariant, not generic memory-table
-semantics. Any experiment using it is labelled separately and leaves the default
-model unchanged. The inverse-of-sum residuals also need conditional lookup facts
-and witnesses that may rename shared internal columns; simply adding stronger
-polynomial rules cannot reconstruct information absent from the reference model.
-
-Final validation: 438 PolySolver/redesign and experiment tests passed; Ruff lint passed.
-Baseline time: 129.6 s; experimental time: 157.8 s.
-Proof source SHA-256: 4a927b696c6ca1f9f2cc6fecbff356da3023b87188fa59f386bf83e43aa32ee5
+Source SHA-256: bd700469a61d739437366d925f89ffb4c362f1b3ebea0961d62d72ed3d89bb4b
 Corpus SHA-256: 55077f28a2deb9c4f3536ec2f047a475726ecae1c6bb66d89fd42f3eb0a101a4
-Shared audit SHA-256: 16ce34a405122cf05a6bc0543f5664b8bd721d274e82672b5079fd9666c0bdbf
+ELF SHA-256: 6e71a26695939ff9634cced16010086ade7fa437f7c860ca83d1edf7f68c5290
+Full guarded sweep: 1058.4 seconds.
 
-Conditional architectural experiment (excluded from the default totals)
-
-On all 368 solver/memory pass instances, explicitly granting the standard RV32
-x0 initialization/no-write contract increases full discharge from 248 to 257
-(+9, zero pass regressions). All gains are solver passes: 123 to 132; memory
-remains 125. Fifty proved four-byte reference receives provide 200 zero
-polynomials, closing 335 completeness obligations. The guarded experiment used
-zero SMT calls. This is a model assumption beyond generic OpenVM memory, and
-the default adapter is unchanged. See zero_register_results.txt for primary
-source evidence, exact commands and the initialization/configuration boundary.
-
-With an explicit ELF, the remaining 187 default-model pass instances are
-61 exec_bus, 59 memory, 61 solver and 6 rule_based. Without that program input,
-61 further remove_disconnected instances retain unmatched PC lookup obligations.
+Full evidence: reports/frontier-final.json, its .steps.jsonl/.witnesses.json,
+reports/frontier-solver-final-ledger.json, reports/frontier-profile-boundary.json,
+reports/frontier-exec.json, reports/memory-interface-plans-final.json.
+Reports are ignored by Git and retained in this checkout; RESULTS.json hashes
+the important evidence. NET_TRAFFIC_CHECKPOINT.txt/NET_TRAFFIC_RESULTS.json are
+the earlier historical net-traffic checkpoint, superseded by this report.

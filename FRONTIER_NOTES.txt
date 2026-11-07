@@ -1,0 +1,111 @@
+No-SMT interface frontier: implementation and proof decisions
+
+Work is isolated on experiment/no-smt-overnight-2026-11-07 in
+/Users/shaheer/powdr-verifier/verifier-no-smt-overnight.
+The original verifier checkout remains clean at 8333e6c on
+polysolver/rules-interface.
+
+The result table and exact reproduction command are in
+experiments/no_smt/README.txt. Reports live in this checkout's ignored
+reports/ directory. NET_TRAFFIC_CHECKPOINT.txt preserves the earlier,
+weaker net-traffic checkpoint; its totals are historical.
+
+Decision by remaining case family
+
+exec_bus completeness: implement in the redesign interface.
+All 1,129 added clock links are exact consequences of the explicitly named
+legacy ordered local-execution contract. That contract is already used by
+src/bus_interactions/openvm_execution_bridge.py. The circuit client emits
+its reference-side polynomial premises; PolySolver does not recognize bus
+IDs. Candidate interior links, roles, activation and entry/exit fields are
+goals. A prior obstruction experiment omitted this intended contract; it
+does not establish that SMT is necessary. See frontier-exec.json for the
+complete case inventory and 3,997 model prerequisite checks.
+
+remove_disconnected soundness: implement a checked external program table.
+All 1,190 dropped PC lookups are checked against independently decoded ELF
+bytes. The executable is an explicit caller input, pinned by SHA-256; dump
+block contents are not trusted as the program. A different or missing
+program is a missing input, not an algebraic problem for SMT to repair.
+
+memory completeness: implement M5 from verifier-redesign.typ, Step C.
+All 59 changed-memory plans have certified alignments. Together they remove
+2,416 forced interior send/receive pairs (4,832 rows). Constant register
+cells use exact clock ordering and prefix matching. The large symbolic
+address case uses an exhaustive, conservative alias partition cover and
+exact bipartite matching/edge deletion. An unresolved address space blocks
+facts that could be invalidated by aliasing. Resource caps decline proofs.
+Before-side interior tuple equalities are premises only for completeness;
+soundness reconstructs them as candidate goals. Kept receive data and prior
+timestamps can define fresh read witnesses, while address, multiplicity and
+computed write fields remain equality goals. Tests include independent
+finite oracles and adversarial alias interleavings.
+
+solver: implement reference facts and small generic polynomial rules.
+Certified source read-from facts are useful even when no memory row was
+removed. Only source-proved activity/address normalizations reach the
+memory kernel, and returned facts retain their original source tuples and
+certificate provenance. Reference lookup semantics contribute active or
+conditional ranges, including configuration-driven tuple tables. No bus ID,
+memory rule, byte convention or program table enters PolySolver.
+
+The generic additions are finite-parameter identities, conditional-range
+cases, bounded affine uniqueness, exact nonzero-factor cancellation, and
+bounded linear-root cases. Only small proved parameter domains are
+enumerated; large data ranges remain symbolic. Source definitions and
+linear factors are untrusted proposals checked by add_solved_all. They
+expose facts for existing proof rules and retain proof provenance while
+keeping powdr's hint counters separate. See the final solver case ledger
+for every earlier residual ID and its actual discharge result.
+
+rule_based: implement the intended existential witnesses.
+Conditional reference ranges close the comparator and total-quotient
+completeness goals; bounded affine uniqueness closes pointer lookups. Some
+shared internal marker/data columns cannot retain their original values
+under the identity witness. Candidate-only renaming gives them fresh names
+without violating Defs D1-D3. Recorded IfEqZero recipes compile to a checked,
+exhaustive interval partition. Every candidate constraint, lookup, interface
+field and selector side check is replayed in every leaf; all verdicts are
+joined under the same piecewise witness. This preserves the original
+obligation count. The earlier local countermodels explain the bad identity
+witness; they are explicitly not claimed as complete VM counterexamples.
+
+Explicit contract boundary
+
+The final full profile uses the M5 ordered execution/memory contracts, the
+existing receive-byte and clock bounds, and the independently selected ELF.
+The optional --rv32-zero-register flag additionally selects the standard
+RV32 invariant that AS1 cell zero contains zero. The old SMT encoder asserts
+the corresponding read condition, but the ELF alone does not establish a
+generic OpenVM configuration invariant. The flag is explicit and its facts
+are tagged ASSUMPTION:RV32_ZERO_REGISTER; it is never silently enabled by
+--interface or --program-elf.
+
+Without that flag, the frozen M5 solver-only run proves completeness
+148/184 and soundness 184/184, with 596 completeness goals left. Its exact
+queries and differential profile ledger make this boundary reviewable.
+An SMT call cannot supply an absent architectural contract. This comparison
+does not claim that every residual individually needs that extra premise.
+The differential ledger proves all 596 exact goals after changing only that
+flag. It is not a minimal-assumption or necessity proof: 556 proof traces
+name the RV32 premise, while 40 lack its transitive alias attribution. Those
+40 are marked untraced in the ledger; the selected profile and successful
+direct replays remain explicit for all cases.
+
+This measures local equivalence under the stated admissible-run interface
+model. It does not establish the separate global VM legality-transport or
+witness-generator-agreement theorem. Unknown layouts, unproved aliases,
+unsupported witnesses and budget failures remain undecided. No claim is
+made that all future circuits can avoid SMT; the decision here concerns the
+measured 61-block keccak corpus and every residual family encountered there.
+
+Primary guidance
+
+/Users/shaheer/powdr-verifier/arie-btf/verifier-redesign/verifier-redesign.typ
+  Step C / M5, particularly reference premises versus candidate goals,
+  forced interior memory pairs, conditional field equality and read witnesses.
+/Users/shaheer/powdr-verifier/powdr-btf/durable/redesign-scope-mapping-polysolver.md
+/Users/shaheer/powdr-verifier/powdr-btf/durable/polysolver-rules-d-o-c-soundness-argument.md
+/Users/shaheer/powdr-verifier/powdr-btf/journal/2026-11/2026-11-05-pc-lookups-are-a-trust-decision-not-algebra.md
+
+No BTF notes or files in the original working checkout were edited.
