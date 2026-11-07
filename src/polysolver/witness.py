@@ -15,9 +15,31 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from . import poly as P
-from .defs import InvalidDefs, Opaque
+from .defs import NO_DEFS, Defs, InvalidDefs, Opaque
 from .expr import Expr, product_factors, sum_terms, variables
 from .solver import Implied, PolySolver
+
+
+def linear_root(
+    solver: PolySolver, e: Expr, name: str, defs: Defs = NO_DEFS
+) -> int | None:
+    """The root of ``a*name + b`` with constant a != 0, or None.
+
+    This only proposes a witness. The caller must check its obligations with
+    that witness. Expansion, rather than evaluation at a few sample points,
+    establishes that the expression really is affine in ``name``.
+    """
+    nf = solver.normal_form(e, defs, free=(name,))
+    if nf is None:
+        return None
+    term = ((solver.table.var(name), 1),)
+    coefficients = dict(nf)
+    if any(m not in ((), term) for m in coefficients):
+        return None
+    a = coefficients.get(term, 0)
+    if not a:
+        return None
+    return -coefficients.get((), 0) * pow(a, -1, solver.p) % solver.p
 
 
 def find_witness(
@@ -189,7 +211,9 @@ def _expr(a: P.Poly, table) -> Expr:
     """A polynomial written back as an expression, e.g. {a: 1, b: -1} -> a + (-1)*b."""
     # Order by column name, constant last. Var ids depend on the order names were
     # first seen, which varies between runs (set order), so they would not do.
-    named = [(sorted(table.name(v) for v, e in m for _ in range(e)), k) for m, k in a.items()]
+    named = [
+        (sorted(table.name(v) for v, e in m for _ in range(e)), k) for m, k in a.items()
+    ]
     terms = []
     for names, k in sorted(named, key=lambda nk: (not nk[0], nk[0])):
         if not names:

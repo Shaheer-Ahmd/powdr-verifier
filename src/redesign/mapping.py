@@ -18,20 +18,25 @@ from dataclasses import dataclass, field
 
 from src.polysolver import (
     Expr,
+    Implied,
+    InvalidDefs,
     Opaque,
     PolySolver,
+    UndefinedVariable,
     find_uniform_witness,
     find_witness,
     variables,
 )
+from src.polysolver.witness import linear_root
 
 from .circuit import (
+    STATELESS_BUSES,
     Circuit,
     interaction_columns,
     recipe_columns,
     substitute,
 )
-from .tables import VARIABLE_RANGE_CHECKER
+from .tables import VARIABLE_RANGE_CHECKER, is_row
 
 
 class MissingDefinition(Exception):
@@ -83,21 +88,33 @@ def soundness_mapping(
         for col in _needed(before, after)
         if not _from_derived(m, col, before) and not _from_subs(m, col, subs, after)
     ]
-    # A column used only by lookups (no constraint mentions it) has nothing for
-    # the witness search to check against. Typically it is a free column whose
-    # range check the pass dropped. Its value is ours to choose: if every
-    # interaction that mentions it is a range check [col, bits] of the bare
-    # column with a constant width, pick 0, a row of every width, and the sweep
-    # evaluates those lookups. Otherwise (an expression argument, another bus,
-    # a stateful interaction) 0 may be wrong, so leave it unmapped as before.
-    in_constraints = _constraint_columns(before) # all candidate columns in algebraic constraints
+    # A dropped column's recipe is one possible witness, not a premise. When
+    # an opaque recipe blocks its obligations, a checked constant can serve
+    # instead. This is soundness-only: completeness still uses every recipe.
+    opaque = [col for col, rhs in m.defs.items() if isinstance(rhs, Opaque)]
+    incidents = _interactions_by_column(before, opaque)
+    for col in opaque:
+        targets = [c for c in before.constraints if col in variables(c)]
+        value = _constant_witness(solver, m.defs, col, incidents[col], targets)
+        if value is not None:
+            m.defs[col], m.source[col] = value, "constant witness"
+            m.witnesses.append(([col], value))
+
+    # Lookup-only columns have no algebraic target for find_witness. Try 0,
+    # then roots of affine arguments, narrowest range first. Keep a candidate
+    # only if every incident lookup holds; the sweep checks them again.
+    in_constraints = _constraint_columns(
+        before
+    )  # all candidate columns in algebraic constraints
     lookup_only = [col for col in left if col not in in_constraints]
     interactions = _interactions_by_column(before, lookup_only)
     for col in left:
         if col in in_constraints:
             continue
-        if _only_range_checked(col, interactions[col]):
-            m.defs[col], m.source[col] = 0, "lookup-only zero"
+        value = _constant_witness(solver, m.defs, col, interactions[col])
+        if value is not None:
+            m.defs[col] = value
+            m.source[col] = "lookup-only zero" if value == 0 else "lookup-only root"
         else:
             m.unmapped.add(col)
             m.unmapped_reason[col] = "lookup-only"
@@ -106,13 +123,15 @@ def soundness_mapping(
     # markers). Each group of such columns gets its own witness.
     for group in _groups(left, before.constraints):
         targets = [c for c in before.constraints if variables(c) & group]
-        shortlist = _shortlist(after, before, targets)  # After-only columns, e.g. free_var
+        shortlist = _shortlist(
+            after, before, targets
+        )  # After-only columns, e.g. free_var
         # First: read inv_i := f or f * x_i off After's f * (x_1' + ... + x_n') + c.
         w = find_witness(solver, m.defs, group, targets, shortlist)
-        # if w is None: # we don't need the fallback - `find_witness` covers `find_uniform_witness``
-        #     # Fallback: one After column for all of them (e.g. a renamed column).
-        #     r = find_uniform_witness(solver, m.defs, group, targets, shortlist)
-        #     w = None if r is None else dict.fromkeys(group, r)
+        if w is None:
+            # A renamed column need not have the merged sum's shape.
+            r = find_uniform_witness(solver, m.defs, group, targets, shortlist)
+            w = None if r is None else dict.fromkeys(group, r)
         if w is None:
             m.unmapped |= group  # reported, never guessed
             for col in group:
@@ -141,21 +160,71 @@ def _interactions_by_column(c: Circuit, cols: list[str]) -> dict[str, list[dict]
     return out
 
 
-def _only_range_checked(col: str, interactions: list[dict]) -> bool:
-    """Every interaction that mentions ``col`` is [col, constant] on the range checker."""
-    seen = False
-    for bi in interactions:
+def _constant_witness(
+    solver: PolySolver,
+    base: dict[str, Expr | Opaque],
+    col: str,
+    interactions: list[dict],
+    targets: list[Expr] = (),
+) -> int | None:
+    """Try constants, checking all incident obligations against the reference.
+
+    A stateful interaction needs the Step C witness contract, so decline it.
+    No unknown table is trusted: is_row must decide every nonzero lookup.
+    """
+    if any(bi["id"] not in STATELESS_BUSES for bi in interactions):
+        return None
+    try:
+        defs = solver.make_defs({k: v for k, v in base.items() if k != col})
+    except InvalidDefs:
+        return None
+
+    def width(bi):
         args = bi["args"]
-        if not (
-            bi["id"] == VARIABLE_RANGE_CHECKER
-            and len(args) == 2
-            and args[0] == col
-            and isinstance(args[1], int)
-            and col not in variables(bi["mult"])
-        ):
-            return False
-        seen = True
-    return seen
+        if bi["id"] == VARIABLE_RANGE_CHECKER and len(args) == 2:
+            bits = _constant(solver.normal_form(args[1], defs, free=(col,)))
+            if bits is not None:
+                return bits
+        return solver.p
+
+    candidates = [0]
+    # 1 also covers booleanity-only opaque recipes. Every constraint remains
+    # checked; choosing a value does not assume the recipe's meaning.
+    if targets:
+        candidates.append(1)
+    exprs = [arg for bi in sorted(interactions, key=width) for arg in bi["args"]]
+    exprs += list(targets)
+    for e in exprs:
+        value = linear_root(solver, e, col, defs)
+        if value is not None:
+            candidates.append(value)
+    for value in dict.fromkeys(candidates):
+        candidate = solver.make_defs({**base, col: value})
+        try:
+            if not all(
+                isinstance(solver.implies(c, candidate), Implied) for c in targets
+            ):
+                continue
+        except UndefinedVariable:
+            continue  # another column still has no witness
+        for bi in interactions:
+            if _constant(solver.normal_form(bi["mult"], candidate)) == 0:
+                continue
+            args = [_constant(solver.normal_form(arg, candidate)) for arg in bi["args"]]
+            if any(a is None for a in args) or is_row(bi["id"], args) is not True:
+                break
+        else:
+            return value
+    return None
+
+
+def _constant(nf: tuple | None) -> int | None:
+    """A constant normal form's value; None for an unknown or a polynomial."""
+    if nf == ():
+        return 0
+    if nf is not None and len(nf) == 1 and nf[0][0] == ():
+        return nf[0][1]
+    return None
 
 
 def _needed(cand: Circuit, ref: Circuit) -> list[str]:
