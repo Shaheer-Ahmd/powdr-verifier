@@ -539,6 +539,14 @@ def plan_memory(
         # One symbolic pointer could alias a constant cell, so this first
         # fast path is limited to spaces in which every active key is constant.
         cells[space, key].append(i)
+    # An unresolved space may be any of the known spaces. Dropping that row
+    # from the grouping could falsely make a cell's local matching unique;
+    # partial source facts therefore cannot survive this global ambiguity.
+    if any(
+        issue.code in {"symbolic-address-space", "address-space-proof"}
+        for issue in plan.issues
+    ):
+        return plan
     symbolic_spaces = {
         _constant(solver, row["args"][0])
         for row, kind in zip(left, before_kinds, strict=True)

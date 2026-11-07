@@ -143,3 +143,22 @@ def test_a_proposed_recipe_does_not_prove_candidate_constraints():
     assert not isinstance(
         solver.implies([fresh, "*", "b"], solver.make_defs(positive.flat_defs)), Implied
     )
+
+
+def test_join_rejects_a_truncated_or_overlapping_partition():
+    from dataclasses import replace
+
+    from src.redesign.witness_view import check_witness_cover
+
+    before, after, solver = fixture()
+    plan = plan_shared_recipe_witness(after, before, solver)
+    assert check_witness_cover(plan)
+    missing = deepcopy(plan)
+    missing.leaves.pop()
+    assert not check_witness_cover(missing)
+    overlapping = deepcopy(plan)
+    split = overlapping.coverage_proofs[0]
+    overlapping.coverage_proofs[0] = replace(
+        split, children=((split.children[0][0], 0, 0), (split.children[1][0], 0, 3))
+    )
+    assert not check_witness_cover(overlapping)

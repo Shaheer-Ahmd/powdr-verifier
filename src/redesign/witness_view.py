@@ -55,6 +55,55 @@ class WitnessViewPlan:
         return not self.issues and bool(self.renames) and bool(self.leaves)
 
 
+def check_witness_cover(plan):
+    """Check the emitted interval tree is disjoint, complete and untruncated.
+
+    Split source bounds and affine equalities were independently checked
+    during compilation. This checks their finite tree join and the exact
+    branch ranges the replay will install, including repeated-column splits.
+    """
+    if not plan.supported:
+        return False
+    splits = {split.node: split for split in plan.coverage_proofs}
+    leaves = {leaf.node: leaf for leaf in plan.leaves}
+    if len(splits) != len(plan.coverage_proofs) or len(leaves) != len(plan.leaves):
+        return False
+    if splits.keys() & leaves.keys():
+        return False
+    seen = set()
+
+    def visit(node, parent, ranges):
+        if node in seen:
+            return False
+        seen.add(node)
+        if node in leaves:
+            leaf = leaves[node]
+            return (
+                {name: (lo, hi) for name, lo, hi in leaf.reference_ranges} == ranges
+                and len(leaf.reference_ranges) == len(ranges)
+                and set(leaf.flat_defs) == set(plan.renames.values())
+            )
+        split = splits.get(node)
+        if split is None or split.parent != parent:
+            return False
+        if not 0 <= split.lo <= split.root <= split.hi <= 255 or not split.source:
+            return False
+        expected = [
+            (split.lo, split.root - 1),
+            (split.root, split.root),
+            (split.root + 1, split.hi),
+        ]
+        expected = [(lo, hi) for lo, hi in expected if lo <= hi]
+        if [child[1:] for child in split.children] != expected:
+            return False
+        return all(
+            visit(child, node, {**ranges, split.column: (lo, hi)})
+            for child, lo, hi in split.children
+        )
+
+    return visit(0, None, {}) and seen == splits.keys() | leaves.keys()
+
+
 class _NeedSplit(Exception):
     def __init__(self, column, lo, hi, root, source):
         self.column, self.lo, self.hi, self.root, self.source = (

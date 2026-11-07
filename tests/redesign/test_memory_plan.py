@@ -179,3 +179,18 @@ def test_partial_reference_read_facts_survive_an_unproved_other_cell():
     assert [(pair.send, pair.recv) for pair in plan.interior_pairs] == [(1, 2)]
     assert not plan.interior_equalities(before)
     assert len(plan.interior_equalities(before, partial=True)) == 7
+
+
+def test_unknown_address_space_blocks_all_partial_reference_read_facts():
+    before, _ = fixture()
+    before.bus_interactions += [
+        row(-1, 4, [0, 0, 0, 0], "unknown_previous", space="unknown_space"),
+        row(1, 4, [0, 0, 0, 0], "t1", space="unknown_space"),
+    ]
+    before.columns |= frozenset({"unknown_previous", "unknown_space"})
+    empty = Circuit.from_machine("empty", {"constraints": [], "bus_interactions": []})
+    plan = plan_memory(before, empty, certify_all=True)
+    assert not plan.supported
+    assert any(issue.code == "symbolic-address-space" for issue in plan.issues)
+    assert not plan.interior_pairs
+    assert not plan.interior_equalities(before, partial=True)
