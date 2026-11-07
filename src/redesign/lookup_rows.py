@@ -184,13 +184,6 @@ class LookupRows:
                 if zero is None
                 else LookupProof("lookup-range", tuple(sorted(used | zero)))
             )
-        equal = self.solver.implies_equal(x, y, defs)
-        if isinstance(equal, Implied):
-            zero = self._zero(z, mult, defs)
-            if zero is not None:
-                return LookupProof(
-                    "lookup-identity", tuple(sorted(used | zero | _support(equal)))
-                )
         for constant, other in ((x, y), (y, x)):
             value = self._value(constant, defs)
             if value is None or value[0] not in (0, 255):
@@ -200,5 +193,12 @@ class LookupRows:
             if isinstance(equal, Implied):
                 return LookupProof(
                     "lookup-identity", tuple(sorted(used | value[1] | _support(equal)))
+                )
+        equal = self.solver.implies_equal(x, y, defs)
+        if isinstance(equal, Implied):
+            zero = self._zero(z, mult, defs)
+            if zero is not None:
+                return LookupProof(
+                    "lookup-identity", tuple(sorted(used | zero | _support(equal)))
                 )
         return None
