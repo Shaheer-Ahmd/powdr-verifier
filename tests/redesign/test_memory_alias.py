@@ -137,6 +137,14 @@ def test_pointer_gadget_with_admitted_nonmultiple_root_is_rejected():
     assert pointer_descriptor(solver, analysis, pointer) is None
 
 
+def test_proposed_pointer_source_must_follow_from_reference_premises():
+    _, analysis, pointer = pointer_fixture()
+    solver = BoundPolySolver(VarTable(), ["low", "base", "high"], p=257, max_terms=128)
+    for name, hi in (("low", 15), ("base", 15), ("high", 7)):
+        solver.add_range(name, 0, hi, name + "-range")
+    assert pointer_descriptor(solver, analysis, pointer) is None
+
+
 def test_pointer_integer_wrap_or_missing_base_range_is_rejected():
     solver, analysis, pointer = pointer_fixture(high=31)
     assert pointer_descriptor(solver, analysis, pointer) is None

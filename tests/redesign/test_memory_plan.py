@@ -45,6 +45,7 @@ def test_two_access_chain_compiles_only_the_forced_interior_pair():
     assert (["a0", "-", "b0"], "before:memory-interior:s1:r2:a2") in equations
     assert plan.assumptions
     assert any(p.kind == "recv-upper" and p.integer_window for p in plan.proofs)
+    assert any(p.kind == "timestamp-lift" and p.support for p in plan.proofs)
 
 
 def test_removing_boundary_rows_is_rejected():

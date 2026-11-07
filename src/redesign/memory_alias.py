@@ -49,7 +49,7 @@ def pointer_descriptor(solver, analysis, pointer, label="reference"):
     independently checked integer window must be divisible by the address
     modulus. Analysis.affine is only a source/shape proposal.
     """
-    from .memory_interface import _integer_window
+    from .memory_interface import _integer_window, _support
 
     lf = linform(pointer)
     if lf is None:
@@ -80,7 +80,11 @@ def pointer_descriptor(solver, analysis, pointer, label="reference"):
         for source in fact.sources:
             if source.kind != "constraint":
                 continue
-            shape = product(analysis.machine["constraints"][source.index])
+            expression = analysis.machine["constraints"][source.index]
+            source_proof = solver.implies(expression)
+            if not isinstance(source_proof, Implied):
+                continue
+            shape = product(expression)
             if shape is None:
                 continue
             roots = []
@@ -105,6 +109,7 @@ def pointer_descriptor(solver, analysis, pointer, label="reference"):
             if not valid or not roots or any(root % modulus for root in roots):
                 continue
             support = set(full_window[2]) | set(window[2])
+            support.update(_support(source_proof))
             support.add(f"{label}:c{source.index}")
             base = tuple(
                 sorted(
@@ -333,6 +338,7 @@ def symbolic_space_plan(
                     )
                 ],
             )
+        used.update(bound.support)
         if kinds[ordinal] == 1:
             if name not in times or components[name] != component:
                 return (

@@ -477,6 +477,21 @@ def plan_memory(
                 )
             )
             continue
+        space_proof = solver.implies_equal(row["args"][0], space)
+        if not isinstance(space_proof, Implied):
+            plan.issues.append(
+                MemoryIssue(
+                    "address-space-proof",
+                    "constant address space proposal failed polynomial checking",
+                    (i,),
+                )
+            )
+            continue
+        plan.proofs.append(
+            MemoryProof(
+                "constant-address-space", f"m{i}:AS{space}", _support(space_proof)
+            )
+        )
         space_rows[space].append(i)
         if key is None:
             continue
@@ -527,6 +542,14 @@ def plan_memory(
             if bound is None or bound.lo + offset < 0 or bound.hi + offset >= solver.p:
                 valid = False
                 break
+            plan.proofs.append(
+                MemoryProof(
+                    "timestamp-lift",
+                    f"m{i}:{name}+{offset} is its nonwrapping field value",
+                    tuple(sorted(bound.support)),
+                    (bound.lo + offset, bound.hi + offset),
+                )
+            )
             if before_kinds[i] == 1:
                 if name not in times or components[name] != component:
                     valid = False
