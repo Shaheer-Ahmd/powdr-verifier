@@ -10,6 +10,7 @@ import time
 from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
+from types import SimpleNamespace
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -124,7 +125,10 @@ def run(output):
         from src.redesign import interface
         from src.redesign.circuit import load_step, load_substitutions
         from src.redesign.program import ProgramTable
-        from src.redesign.witness_view import plan_shared_recipe_witness
+        from src.redesign.witness_view import (
+            check_witness_cover,
+            plan_shared_recipe_witness,
+        )
 
         frontier = json.loads(Path("reports/frontier-phase1.json").read_text())
         meta = frontier["meta"]
@@ -138,13 +142,19 @@ def run(output):
             )
             subs = load_substitutions("keccak", block)
             (baseline,) = interface.check_with_interface(
-                before, after, subs, ["soundness"], program_table=program
+                before,
+                after,
+                subs,
+                ["soundness"],
+                program_table=program,
+                witness_fallback=False,
             )
             plan = plan_shared_recipe_witness(after, before, baseline._reference_solver)
             record = {
                 "block": block,
                 "pair": "008->009",
                 "supported": plan.supported,
+                "cover_checked": check_witness_cover(plan),
                 "issues": plan.issues,
                 "renames": plan.renames,
                 "coverage_proofs": [asdict(p) for p in plan.coverage_proofs],
@@ -158,78 +168,56 @@ def run(output):
                 after,
                 block,
                 [
-                    o
-                    for o in baseline.obligations
-                    if o.rung == "undecided" and o.kind == "constraint"
+                    SimpleNamespace(query=row["query"], name=row["name"])
+                    for row in frontier["residuals"]
+                    if row["block"] == block
+                    and row["pair"] == "008->009"
+                    and row["direction"] == "soundness"
+                    and row["kind"] == "constraint"
                 ],
             )
-            original_reference = interface._reference
-            try:
-                for leaf in plan.leaves:
-
-                    def branch_reference(
-                        *args,
-                        original_reference=original_reference,
-                        after=after,
-                        leaf=leaf,
-                        **kwargs,
-                    ):
-                        prepared = original_reference(*args, **kwargs)
-                        if args[1] is after:
-                            for name, lo, hi in leaf.reference_ranges:
-                                prepared.solver.add_range(
-                                    name,
-                                    lo,
-                                    hi,
-                                    f"recipe-witness:branch{leaf.node}:{name}",
-                                )
-                            prepared.solver.propagate()
-                        return prepared
-
-                    interface._reference = branch_reference
-                    (report,) = interface.check_with_interface(
-                        plan.renamed_candidate,
-                        after,
-                        {**subs, **leaf.flat_defs},
-                        ["soundness"],
-                        program_table=program,
-                    )
-                    unresolved = [
-                        o for o in report.obligations if o.rung == "undecided"
-                    ]
-                    record["leaves"].append(
-                        {
-                            **asdict(leaf),
-                            "obligations": len(report.obligations),
-                            "kinds": dict(Counter(o.kind for o in report.obligations)),
-                            "unmapped": sorted(report.mapping.unmapped),
-                            "undecided": [
-                                {
-                                    "name": o.name,
-                                    "kind": o.kind,
-                                    "reason": o.reason,
-                                    "detail": o.detail,
-                                    "query": o.query,
-                                }
-                                for o in unresolved
-                            ],
-                            "verified": report.verified,
-                        }
-                    )
-                    print(
-                        block,
-                        "leaf",
-                        leaf.node,
-                        len(report.obligations),
-                        "verified",
-                        report.verified,
-                        "undecided",
-                        len(unresolved),
-                        flush=True,
-                    )
-            finally:
-                interface._reference = original_reference
-            record["verified"] = plan.supported and all(
+            for leaf in plan.leaves:
+                (report,) = interface.check_with_interface(
+                    plan.renamed_candidate,
+                    after,
+                    {**subs, **leaf.flat_defs},
+                    ["soundness"],
+                    program_table=program,
+                    reference_ranges=leaf.reference_ranges,
+                    witness_fallback=False,
+                )
+                unresolved = [o for o in report.obligations if o.rung == "undecided"]
+                record["leaves"].append(
+                    {
+                        **asdict(leaf),
+                        "obligations": len(report.obligations),
+                        "kinds": dict(Counter(o.kind for o in report.obligations)),
+                        "unmapped": sorted(report.mapping.unmapped),
+                        "undecided": [
+                            {
+                                "name": o.name,
+                                "kind": o.kind,
+                                "reason": o.reason,
+                                "detail": o.detail,
+                                "query": o.query,
+                            }
+                            for o in unresolved
+                        ],
+                        "verified": report.verified,
+                    }
+                )
+                print(
+                    block,
+                    "leaf",
+                    leaf.node,
+                    len(report.obligations),
+                    "verified",
+                    report.verified,
+                    "undecided",
+                    len(unresolved),
+                    flush=True,
+                )
+            record["verified"] = record["cover_checked"] and all(
                 r["verified"] for r in record["leaves"]
             )
             results.append(record)
