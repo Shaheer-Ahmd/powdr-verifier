@@ -40,6 +40,9 @@ Rules that add to the store, each a local implication:
   over those sets, so x = v holds if every solution has x = v
   (enumeration.fixed_values). Leaving premises out of Q loses completeness
   only.
+- S' (no-wrap pins): a premise c_1*a_1 + ... + c_n*a_n (no constant) with
+  ranged a_i whose weighted sum cannot reach p: the integer sum is 0, so
+  every a_i is 0. The argument of rule S, used to narrow domains.
 - Collapse: a domain with one value v gives x = v, which goes into Sol.
 - Checked equation: x = t (add_solved) goes into Sol only once rule N or S
   proves x - t.
@@ -52,6 +55,13 @@ Rules that answer a query, q rewritten under Sol and Defs, cheapest first:
   nonzero factor.
 - S (no-wrap split): a premise G * (c1*a1 + ... + cn*an) with ranged a_i
   whose weighted sum cannot reach p implies G * a_j = 0 for every j.
+- Q (quotient split): q = q1*f + q0 with f := Quotient(n, d), q1 and q0
+  free of f. Where d != 0, f*d = n, so d*q = q1*n + q0*d =: r; r implied
+  gives d*q = 0, hence q = 0 (no zero divisors). Where d = 0, f = 0 and q =
+  q0; q0 implied in a fork that also assumes d = 0 gives q = 0. Every model
+  is in one case. The fork holds a slice of P, R, Dom and Sol, all of which
+  hold in every model (I), plus d = 0; leaving facts out loses completeness
+  only. Its verdicts are used for this query only.
 
 The contract that keeps each rule local:
 - D, O and C change the store only through _narrow_domain, with tags
@@ -95,7 +105,7 @@ from dataclasses import dataclass, field, replace
 from typing import NamedTuple
 
 from . import poly as P
-from .defs import NO_DEFS, Defs, InvalidDefs, Opaque
+from .defs import NO_DEFS, Defs, InvalidDefs, Opaque, Quotient
 from .enumeration import GaveUp, NoSolution, fixed_values
 from .expr import Expr, product_factors, variables
 from .table import Var, VarTable
@@ -105,6 +115,10 @@ BABYBEAR = 2013265921
 # more values. keccak's largest group has 243 cases (five variables).
 CASE_SPLIT_GROUP_CAP = 4096
 CASE_SPLIT_NODE_CAP = 100_000
+# Rule Q's fork for "d = 0" takes the premises within this many hops of the
+# query and of d, and gives up past this many (completeness only).
+FORK_HOPS = 1
+FORK_PREMISE_CAP = 200
 
 
 class UndefinedVariable(LookupError):
@@ -113,7 +127,7 @@ class UndefinedVariable(LookupError):
 
 @dataclass(frozen=True)
 class Implied:
-    rule: str  # "trivial" | "normalize" | "nowrap-split"
+    rule: str  # "trivial" | "normalize" | "nowrap-split" | "quotient-split"
     premises: tuple[str, ...] = ()  # tags of the premises used
     ranges: tuple[str, ...] = ()  # variables whose ranges were used
     defs: tuple[str, ...] = ()  # defined variables that occur in q
@@ -196,6 +210,7 @@ class PolySolver:
         one_hot: bool = True,
         case_split: bool = True,
         case_split_trigger: int = 3,
+        nowrap_pins: bool = True,
     ):
         # Rule O's group part needs n < p for a sum of n variables. A key has
         # at most max_terms terms, so this makes it hold.
@@ -210,6 +225,7 @@ class PolySolver:
         # several values and rule O (one_hot), add_solved's rule C (case_split).
         self._use_constants, self._use_one_hot = constants, one_hot
         self._use_case_split = case_split
+        self._use_nowrap_pins = nowrap_pins  # rule S'
         # Rule C's policy: which equations start a search (x has a set of
         # this many values). The search itself takes any finite sets.
         self.case_split_trigger = case_split_trigger
@@ -266,6 +282,8 @@ class PolySolver:
         self.case_split_seconds = 0.0  # its own time
         # (tag, last verdict, agreed with x's value) per equation, in call order
         self.solved_log: list[tuple[str, Verdict, bool]] = []
+        # Rule Q's forks, by what they were built from (see _assuming).
+        self._forks: dict[tuple, PolySolver | None] = {}
 
     # ------------------------------------------------------------ inputs
 
@@ -575,25 +593,37 @@ class PolySolver:
         if defs is not NO_DEFS and defs.owner != id(self.table):
             raise ValueError("defs were made by a solver with another table")
         polys, opaque = dict(defs.polys), set(defs.opaque)
+        quotients = dict(defs.quotients)
         for name, rhs in mapping.items():
             v = self._var(name)
             if v in self.declared:
                 raise InvalidDefs(f"D1: {name} is declared, it cannot be defined")
             polys.pop(v, None)
             opaque.discard(v)
+            quotients.pop(v, None)
             if isinstance(rhs, Opaque):
                 opaque.add(v)
                 continue
-            for n in variables(rhs):  # raises UnsupportedExpr outside the grammar
-                if self._var(n) not in self.declared:  # also rules out chains
-                    raise InvalidDefs(f"D2: {name} := ... mentions undeclared {n}")
+            parts = [rhs.n, rhs.d] if isinstance(rhs, Quotient) else [rhs]
+            for e in parts:
+                for n in variables(e):  # raises UnsupportedExpr outside the grammar
+                    if self._var(n) not in self.declared:  # also rules out chains
+                        raise InvalidDefs(f"D2: {name} := ... mentions undeclared {n}")
             # Stored as written: implies applies the solved equations on use,
             # so the Defs stay valid when more equations are solved later.
-            try:
-                polys[v] = P.expand(rhs, self._as_written, self.p, self.max_terms)
-            except P.ExpansionLimit:
-                polys[v] = None  # queries through v report the limit
-        return Defs(polys, frozenset(opaque), id(self.table))
+            expanded = [self._expand_written(e) for e in parts]
+            if isinstance(rhs, Quotient):
+                quotients[v] = (*expanded, rhs.d)
+            else:
+                polys[v] = expanded[0]  # None: queries through v report the limit
+        return Defs(polys, frozenset(opaque), id(self.table), quotients)
+
+    def _expand_written(self, e: Expr) -> P.Poly | None:
+        """``e`` expanded as written (no solved equations); None if too big."""
+        try:
+            return P.expand(e, self._as_written, self.p, self.max_terms)
+        except P.ExpansionLimit:
+            return None
 
     # ------------------------------------------------------------ query
 
@@ -602,31 +632,32 @@ class PolySolver:
         if defs is not NO_DEFS and defs.owner != id(self.table):
             raise ValueError("defs were made by a solver with another table")
         names = variables(q)
-        # Sort q's non-declared variables into defined (used) and opaque ones;
-        # anything else is a caller error.
-        used, opaque = [], []
+        # Sort q's non-declared variables into defined (used), quotient and
+        # opaque ones; anything else is a caller error.
+        used, quot, opaque = [], [], []
         for n in sorted(names):
             v = self._var(n)
             if v in self.declared:
                 continue
             if not defs.defines(v):
                 raise UndefinedVariable(f"{n} is neither declared nor defined")
-            (opaque if v in defs.opaque else used).append(n)
+            if v in defs.opaque:
+                opaque.append(n)
+            elif v in defs.quotients:
+                quot.append(n)
+            else:
+                used.append(n)
         if opaque:
             return Unknown(f"opaque: {', '.join(opaque)}", "opaque")
+        if quot:
+            return self._rule_q(q, names, used, quot, defs)
 
         try:
             k = P.zkey(P.expand(q, self._expander(defs), self.p, self.max_terms), self.p)
         except P.ExpansionLimit:
             return Unknown("expansion limit", "expansion-limit")
 
-        # Queries with the same key are the same question; answer once.
-        verdict = self._implied.get(k) or self._unknown.get(k)
-        if verdict is None:
-            verdict = self._decide(k)
-            (self._implied if isinstance(verdict, Implied) else self._unknown)[k] = (
-                verdict
-            )
+        verdict = self._decide_cached(k)
         if isinstance(verdict, Implied):
             # The cached verdict is shared; report this query's own definitions
             # and the solved equations that rewrote q (directly or via a Def).
@@ -717,6 +748,16 @@ class PolySolver:
             elif defs.polys.get(v):
                 out |= P.variables_of(defs.polys[v])
         return out
+
+    def _decide_cached(self, k: P.Key) -> Verdict:
+        """_decide, answered once per key: queries with the same key are the same question."""
+        verdict = self._implied.get(k) or self._unknown.get(k)
+        if verdict is None:
+            verdict = self._decide(k)
+            (self._implied if isinstance(verdict, Implied) else self._unknown)[k] = (
+                verdict
+            )
+        return verdict
 
     def _decide(self, k: P.Key) -> Verdict:
         """Try the rules in order, cheapest first; the first Implied wins."""
@@ -921,15 +962,145 @@ class PolySolver:
             return "nowrap-bound", f"sum of c_i * hi_i is {bound} >= p"
         return None
 
-    # ------------------------------------------------------------ rules D and O
+    # ------------------------------------------------------------ rule Q
+
+    def _rule_q(
+        self, q: Expr, names: set[str], used: list[str], quot: list[str], defs: Defs
+    ) -> Verdict:
+        """Rule Q: q = q1*f + q0 with f := Quotient(n, d); one case for d != 0, one for d = 0.
+
+        d != 0: f*d = n, so d*q = q1*n + q0*d =: r. r implied gives d*q = 0 in
+        every model, hence q = 0 where d != 0 (F_p has no zero divisors).
+        d = 0: f = 0, so q = q0. q0 implied in a fork that also assumes d = 0
+        (_assuming) gives q = 0 in every model where d = 0.
+        Tags: both verdicts' premises, ranges and solved equations, and the
+        assumption. Declines (Unknown) if q has several quotients or is not
+        linear in f.
+        """
+        if len(quot) > 1:
+            return Unknown(f"Q: several quotients: {', '.join(quot)}", "opaque")
+        (name,) = quot
+        f = self._var(name)
+        n, d, d_expr = defs.quotients[f]
+        if n is None or d is None:
+            return Unknown("expansion limit", "expansion-limit")
+        try:
+            # f has no value of its own (not in defs.polys, never solved): it stays f.
+            split = P.split_linear(P.expand(q, self._expander(defs), self.p, self.max_terms), f)
+            if split is None:
+                return Unknown(f"Q: not linear in {name}", "opaque")
+            q1, q0 = split
+            n, d = self._apply_solved(n), self._apply_solved(d)
+            r = P.add(
+                P.mul(q1, n, self.p, self.max_terms), P.mul(q0, d, self.p, self.max_terms), self.p
+            )
+        except P.ExpansionLimit:
+            return Unknown("expansion limit", "expansion-limit")
+        ne = self._decide_cached(P.zkey(r, self.p))
+        if not isinstance(ne, Implied):
+            return Unknown(f"Q, {name}'s denominator != 0: {ne.note}", "opaque")
+        assumption = f"assume {name}'s denominator = 0"
+        fork = self._assuming(d_expr, P.variables_of(q0) | P.variables_of(d), assumption)
+        if fork is None:
+            return Unknown(f"Q, {name}'s denominator = 0: slice over the cap", "opaque")
+        eq = fork._decide_cached(P.zkey(fork._apply_solved(q0), self.p))
+        if not isinstance(eq, Implied):
+            return Unknown(f"Q, {name}'s denominator = 0: {eq.note}", "opaque")
+        # What rewrote q, n and d here, and what the fork solved in q0.
+        mine = self._solved_tags(
+            self._q_vars(names, defs) | P.variables_of(n) | P.variables_of(d)
+        )
+        forked = fork._solved_tags(P.variables_of(q0))
+        return Implied(
+            "quotient-split",
+            tuple(dict.fromkeys(ne.premises + eq.premises + (assumption,))),
+            tuple(dict.fromkeys(ne.ranges + eq.ranges)),
+            (*used, name),
+            tuple(sorted(set(ne.solved) | set(eq.solved) | set(mine) | set(forked))),
+        )
+
+    def _assuming(self, e: Expr, seeds: set[Var], tag: str) -> PolySolver | None:
+        """A fork for P and R and {e = 0}, from the premises near ``seeds`` and e.
+
+        It gets the premises within FORK_HOPS of them (as written, with their
+        tags), the solved equations those premises mention, and the domains
+        of every variable involved; then e = 0, and its work list runs. All
+        of it holds in every model of P and R (invariant I), so every verdict
+        of the fork holds in every model where e = 0. Facts left out cost
+        completeness only. None if the slice is over FORK_PREMISE_CAP.
+        """
+        vs = set(seeds) | set(self._declared_vars(e, "assumption"))
+        ids: set[int] = set()
+        for _ in range(FORK_HOPS):
+            new = {i for v in vs for i in self._coi_premise_ids(v)} - ids
+            ids |= new
+            vs |= {v for i in new for v in self._premises[i].vars}
+        if len(ids) > FORK_PREMISE_CAP:
+            return None
+        # The fork reads these premises under the same solved equations.
+        solved = {v for v in vs if v in self._solved}
+        vs |= {u for v in solved for u in P.variables_of(self._solved[v])}
+        key = (tag, P.zkey(self._expand_written(e) or {}, self.p), frozenset(ids),
+               self._solved_version, len(self._domains))
+        if key in self._forks:
+            return self._forks[key]
+        fork = PolySolver(
+            self.table,
+            (),
+            self.p,
+            self.max_terms,
+            constants=self._use_constants,
+            one_hot=self._use_one_hot,
+            case_split=False,  # it checks no equations
+            nowrap_pins=self._use_nowrap_pins,
+        )
+        fork.declared = self.declared
+        for v in solved:
+            fork._solved[v] = self._solved[v]
+            fork._solved_tag[v] = self._solved_tag[v]
+            for u in P.variables_of(self._solved[v]):
+                fork._occurs_in[u].add(v)
+        for v in vs:
+            dom = self._domains.get(v)
+            if dom is not None and v not in solved:
+                fork._narrow_domain(v, dom.lo, dom.hi, list(dom.tags), dom.values)
+        for i in sorted(ids):
+            fork.add_premise(self._premises[i].expr, self._premises[i].tag)
+        fork.add_premise(e, tag)
+        fork.propagate()
+        self._forks[key] = fork
+        return fork
+
+    # ------------------------------------------------------------ rules D, O and S'
 
     def _propagate_premise(self, i: int) -> None:
-        """Read premise i under the solved equations, and apply rule D or rule O."""
+        """Read premise i under the solved equations, and apply rule D, O or S'."""
         vs = self._vars_now(i)
         if len(vs) == 1:
             self._rule_d(i, *vs)
-        elif vs and self._use_one_hot and all(self._in_01(v) for v in vs):
+            return
+        if vs and self._use_one_hot and all(self._in_01(v) for v in vs):
             self._rule_o(i)
+        if vs and self._use_nowrap_pins and all(v in self._domains for v in vs):
+            self._rule_s_pins(i)
+
+    def _rule_s_pins(self, i: int) -> None:
+        """Rule S': premise i reads c_1*a_1 + ... + c_n*a_n, with no constant term.
+
+        Premise: every a_i is ranged and the weighted sum cannot reach p
+        (_no_wrap). Conclusion: the integer sum is 0, so every a_i is 0. Side
+        condition: the bound, as in rule S. Tags: the premise and the
+        summands' domains.
+        """
+        lin = self._linear(self._premise_key(i))
+        if lin is None or not lin[0] or lin[1] != 0:
+            return
+        w = lin[0]
+        if self._no_wrap({((v, 1),): c for v, c in w.items()}) is not None:
+            return
+        tags = self._premise_tags(i) + self._domain_tags(w)
+        for x in w:
+            self._narrow_domain(x, 0, 0, tags)
 
     def _rule_o(self, i: int) -> None:
         """Rule O on premise i, whose variables are all in [0, 1]: group part, then selector part.

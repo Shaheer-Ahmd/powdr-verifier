@@ -42,10 +42,11 @@ def test_is_zero_soundness_without_ranges(block):
 @pytest.mark.parametrize("block", IS_ZERO)
 def test_is_zero_completeness_by_design(block):
     cmp, _ = check("keccak", block, "008", "009")
-    undecided = _by_rung(cmp, "undecided")
-    assert len(undecided) == 2  # needs SMT: a sum of premises, and opaque QuotientOrZero
-    assert any("opaque" in o.detail for o in undecided)
-    assert all(o.rung in ("identical", "undecided") for o in cmp.obligations)
+    # (1 - cmp) * sum a needs a sum of premises (SMT); f * sum a - cmp, with f
+    # the QuotientOrZero column, goes by rule Q.
+    assert len(_by_rung(cmp, "undecided")) == 1
+    assert len(_by_rung(cmp, "quotient-split")) == 1
+    assert all(o.rung in ("identical", "undecided", "quotient-split") for o in cmp.obligations)
 
 
 def test_noop_step_both_directions():

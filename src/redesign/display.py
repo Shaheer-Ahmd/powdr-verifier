@@ -54,12 +54,18 @@ DISCHARGED_ROWS = [
         "split of a reference sum constraint, using byte ranges",
     ),
     ("nowrap-split", "via mapping", "same, after substituting mapped columns"),
+    (
+        "quotient-split",
+        "via mapping",
+        "a QuotientOrZero column: proved for d != 0 and, in a fork, for d = 0",
+    ),
 ]
 RUNG_NOTE = {
     "trivial": "rung 1",
     "identical": "rung 2, lens canon_zero",
     "normalize": "PolySolver rule N",
     "nowrap-split": "PolySolver rule S",
+    "quotient-split": "PolySolver rule Q",
 }
 # The same for stateless bus interactions.
 BUS_ROWS = [

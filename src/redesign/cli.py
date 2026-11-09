@@ -60,6 +60,11 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="do not evaluate PcLookup rows against the block's own instructions",
     )
+    c.add_argument(
+        "--no-nowrap-pins",
+        action="store_true",
+        help="skip rule S' (a no-wrap sum of ranged variables pins each to 0)",
+    )
     c.add_argument("--root", type=Path, help="dump root (default: powdr-dumps)")
     c.add_argument("--json", action="store_true", help="machine-readable output")
     c.add_argument("-v", "--verbose", action="store_true", help="list every obligation")
@@ -93,6 +98,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--no-trust-program",
         action="store_true",
         help="do not evaluate PcLookup rows against each block's own instructions",
+    )
+    s.add_argument(
+        "--no-nowrap-pins",
+        action="store_true",
+        help="skip rule S' (a no-wrap sum of ranged variables pins each to 0)",
     )
     s.add_argument(
         "--pass",
@@ -270,6 +280,7 @@ def _sweep(args, directions) -> int:
                 use_case_split=not args.no_case_split,
                 passes=args.passes,
                 trust_program=not args.no_trust_program,
+                use_nowrap_pins=not args.no_nowrap_pins,
                 on_pair=record if db else None,
             )
         except (ResolveError, FileNotFoundError):
@@ -358,6 +369,7 @@ def main(argv: list[str] | None = None) -> int:
             not args.no_one_hot,
             not args.no_case_split,
             not args.no_trust_program,
+            not args.no_nowrap_pins,
         )
     except (ResolveError, FileNotFoundError, MissingDefinition) as exc:
         print(f"redesign: {type(exc).__name__}: {exc}", file=sys.stderr)

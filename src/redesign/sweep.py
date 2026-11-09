@@ -43,6 +43,7 @@ from src.polysolver import (
     Implied,
     Opaque,
     PolySolver,
+    Quotient,
     UndefinedVariable,
     VarTable,
     poly,
@@ -60,6 +61,7 @@ DISCHARGED = (
     "identical",
     "normalize",
     "nowrap-split",
+    "quotient-split",
     "evaluated",
     "evaluated-program",
     "congruence",
@@ -188,10 +190,13 @@ def sweep(
     report = Report(direction, mapping)
     defs = solver.make_defs(mapping.defs)
     # Polynomial definitions can be written into c to get c[w] for the
-    # canonical rungs. Opaque or unmapped columns cannot, so they skip to PolySolver.
-    poly_defs = {c: d for c, d in mapping.defs.items() if not isinstance(d, Opaque)}
+    # canonical rungs. Quotient, opaque or unmapped columns cannot, so they
+    # skip to PolySolver (which reads a Quotient by rule Q).
+    poly_defs = {
+        c: d for c, d in mapping.defs.items() if not isinstance(d, (Opaque, Quotient))
+    }
     blocked = mapping.unmapped | {
-        c for c, d in mapping.defs.items() if isinstance(d, Opaque)
+        c for c, d in mapping.defs.items() if isinstance(d, (Opaque, Quotient))
     }
     # Canonical keys of the reference constraints, for the "identical" rung.
     ref_keys = {_key(c) for c in ref.constraints} - {None}
@@ -463,6 +468,8 @@ def _reason(kind: str, cols: set[str], mapping: Mapping) -> str:
         d = mapping.defs.get(c)
         if isinstance(d, Opaque) and isinstance(d.content, dict):
             kinds |= set(d.content)
+        elif isinstance(d, Quotient):
+            kinds.add("QuotientOrZero")  # rule Q declined
     if kinds == {"QuotientOrZero"}:
         return "opaque QuotientOrZero"
     if kinds == {"IfEqZero"}:

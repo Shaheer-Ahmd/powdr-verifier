@@ -1,7 +1,7 @@
 """Soundness: an opaque recipe is only a suggestion; the column gets a value of our own."""
 import pytest
 
-from src.polysolver import Opaque
+from src.polysolver import Quotient
 from src.redesign.check import check
 
 
@@ -29,7 +29,8 @@ def test_dropped_diff_val_gets_the_root(block):
     assert snd.verified
 
 
-def test_opaque_recipes_stay_in_completeness():
+def test_recipes_stay_in_completeness():
     # In completeness the recipe is what After's prover runs, so it is kept.
     cmp, _ = check("keccak", "2105468", "008", "009")
-    assert any(isinstance(d, Opaque) for d in cmp.mapping.defs.values())
+    assert cmp.mapping.source["free_var_64@64"] == "derived"
+    assert isinstance(cmp.mapping.defs["free_var_64@64"], Quotient)

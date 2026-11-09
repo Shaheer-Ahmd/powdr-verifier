@@ -57,7 +57,9 @@ def undecided(report):
 
 def test_baseline(dumps):
     cmp, snd = run(dumps)
-    assert undecided(cmp) == {"c14", "c15"}  # the gadget, by design (needs SMT)
+    assert undecided(cmp) == {"c14"}  # a sum of premises, by design (needs SMT)
+    # c15 = f * sum a - cmp, f := QuotientOrZero(cmp, sum a): rule Q.
+    assert cmp.counts()["quotient-split"] == 1
     assert snd.verified
     assert snd.mapping.witnesses == [(sorted(MARKERS), "free_var_123@123")]
 
@@ -91,8 +93,22 @@ def test_c_break_the_witness(dumps):
     assert not snd.verified
     assert snd.mapping.unmapped == MARKERS  # no witness exists now
     assert undecided(snd) == {"c13"}  # the gadget sum, which mentions them
-    # Completeness cannot see this edit: f is opaque, so c15 was undecided anyway.
+    # Completeness sees it too: rule Q's d != 0 case leaves sum a, which nothing implies.
     assert undecided(cmp) == {"c14", "c15"}
+
+
+def test_f_break_the_quotient_recipe(dumps):
+    def edit(after):
+        # f := cmp / (a0 + a1 + a2): the recipe drops a limb, so f no longer
+        # inverts the sum c15 multiplies it by.
+        (entry,) = [e for e in after["derived_columns"] if e[1] == "free_var_123@123"]
+        n, d = entry[2]["QuotientOrZero"]
+        entry[2]["QuotientOrZero"] = [n, d[0]]
+
+    cmp, _ = run(dumps, after_edit=edit)
+    assert not cmp.verified
+    assert undecided(cmp) == {"c14", "c15"}
+    assert not cmp.counts()["quotient-split"]
 
 
 def test_d_remove_the_byte_ranges(dumps):

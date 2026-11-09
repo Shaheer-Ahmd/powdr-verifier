@@ -42,8 +42,9 @@ def test_is_zero_reasons():
     cmp, snd = check("keccak", "2106332", "008", "009")
     assert sorted(o.reason for o in cmp.obligations if o.rung == "undecided") == [
         "nonlinear, no match",  # (1 - cmp) * sum a: a sum of four premises
-        "opaque QuotientOrZero",  # f * sum a - cmp
     ]
+    # f * sum a - cmp, with f the QuotientOrZero column: rule Q.
+    assert cmp.categories()[("constraint", "quotient-split", "via mapping")] == 1
     assert snd.categories()[("constraint", "normalize", "via mapping")] == 1  # witness
 
 

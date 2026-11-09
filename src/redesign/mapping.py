@@ -25,6 +25,7 @@ from src.polysolver import (
     Implied,
     Opaque,
     PolySolver,
+    Quotient,
     find_uniform_witness,
     find_witness,
     variables,
@@ -49,7 +50,7 @@ class Mapping:
     """The witness w for one direction, plus what we learned building it."""
 
     # Candidate-only column -> its term over reference columns.
-    defs: dict[str, Expr | Opaque] = field(default_factory=dict)
+    defs: dict[str, Expr | Quotient | Opaque] = field(default_factory=dict)
     # Column -> which source defined it ("derived", "substitution", "witness").
     source: dict[str, str] = field(default_factory=dict)
     # Columns no source could define; their obligations stay undecided.
@@ -69,7 +70,7 @@ def completeness_mapping(
     m = Mapping()
     # Only After-only columns need a definition; shared ones map to themselves.
     for col in _needed(after, before):
-        if not _from_derived(m, col, after) and not _from_subs(m, col, subs, before):
+        if not _from_derived(m, col, after, before) and not _from_subs(m, col, subs, before):
             m.unmapped.add(col)
     # powdr exports a definition for every column it adds, so a gap here is a
     # broken dump, not something to search for.
@@ -89,7 +90,7 @@ def soundness_mapping(
     left = [
         col
         for col in _needed(before, after)
-        if not _from_derived(m, col, before, skip_opaque=True)
+        if not _from_derived(m, col, before, after, skip_opaque=True)
         and not _from_subs(m, col, subs, after)
     ]
     # A column used only by lookups (no constraint mentions it) has nothing for
@@ -210,13 +211,15 @@ def _constraint_columns(c: Circuit) -> set[str]:
     )
 
 
-def _from_derived(m: Mapping, col: str, cand: Circuit, skip_opaque: bool = False) -> bool:
+def _from_derived(
+    m: Mapping, col: str, cand: Circuit, ref: Circuit, skip_opaque: bool = False
+) -> bool:
     """Define ``col`` by its ``derived_columns`` recipe, if it has one.
 
     With ``skip_opaque`` (soundness), recipes PolySolver can't look into are
     ignored, so a column with only those is left for the other sources.
     """
-    defs = [_recipe_def(r) for r in cand.derived.get(col, [])]
+    defs = [_recipe_def(r, ref.columns) for r in cand.derived.get(col, [])]
     if skip_opaque:
         defs = [d for d in defs if not isinstance(d, Opaque)]
     if not defs:
@@ -226,14 +229,20 @@ def _from_derived(m: Mapping, col: str, cand: Circuit, skip_opaque: bool = False
     return True
 
 
-def _recipe_def(recipe: dict) -> Expr | Opaque:
-    """A recipe as a definition PolySolver accepts.
+def _recipe_def(recipe: dict, ref_columns: frozenset[str]) -> Expr | Quotient | Opaque:
+    """A recipe as a definition PolySolver accepts (a translation of syntax only).
 
-    Constants are polynomials. QuotientOrZero and IfEqZero are not, so they
-    become Opaque: still a valid witness, but PolySolver never looks inside.
+    Constants are polynomials. QuotientOrZero(n, d) is PolySolver's Quotient,
+    if n and d mention only reference columns (D2); rule Q reads it. IfEqZero
+    and anything else become Opaque: still a valid witness, but PolySolver
+    never looks inside.
     """
     if set(recipe) == {"Constant"}:
         return recipe["Constant"]
+    if set(recipe) == {"QuotientOrZero"}:
+        n, d = recipe["QuotientOrZero"]
+        if variables(n) | variables(d) <= ref_columns:
+            return Quotient(n, d)
     return Opaque(recipe)
 
 

@@ -17,6 +17,7 @@ def reference_solver(
     constants: bool = False,
     one_hot: bool = True,
     case_split: bool = True,
+    nowrap_pins: bool = True,
 ) -> PolySolver:
     """Premises and ranges from the reference side only (the polarity rule).
 
@@ -38,6 +39,7 @@ def reference_solver(
         constants=constants,
         one_hot=one_hot,
         case_split=case_split,
+        nowrap_pins=nowrap_pins,
     )
     for i, c in enumerate(ref.constraints):
         s.add_premise(c, tag=f"{ref.label}:c{i}")
