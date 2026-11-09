@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from src.polysolver import (
     Defs,
     Expr,
+    Implied,
     Opaque,
     PolySolver,
     find_uniform_witness,
@@ -82,11 +83,14 @@ def soundness_mapping(
 ) -> Mapping:
     """w': Before columns -> terms over After columns. ``solver`` holds After's premises."""
     m = Mapping()
-    # Before-only columns: try the recorded sources first.
+    # Before-only columns: try the recorded sources first. A recipe is only a
+    # suggestion here (any value is sound), and an opaque one is a value
+    # PolySolver can't look into, so those columns get a value of our own below.
     left = [
         col
         for col in _needed(before, after)
-        if not _from_derived(m, col, before) and not _from_subs(m, col, subs, after)
+        if not _from_derived(m, col, before, skip_opaque=True)
+        and not _from_subs(m, col, subs, after)
     ]
     # A column used only by lookups (no constraint mentions it) has nothing for
     # the witness search to check against. Typically it is a free column whose
@@ -118,6 +122,11 @@ def soundness_mapping(
         #     # Fallback: one After column for all of them (e.g. a renamed column).
         #     r = find_uniform_witness(solver, m.defs, group, targets, shortlist)
         #     w = None if r is None else dict.fromkeys(group, r)
+        source = "witness"
+        if w is None:
+            # E.g. the markers of a gadget a pass dropped: only their own
+            # booleanity is left, which 0 satisfies.
+            w, source = _zero_witness(solver, m.defs, group, targets), "witness zero"
         if w is None:
             m.unmapped |= group  # reported, never guessed
             for col in group:
@@ -125,7 +134,7 @@ def soundness_mapping(
             continue
         m.defs.update(w)
         for col in group:
-            m.source[col] = "witness"
+            m.source[col] = source
         # Report one entry per distinct term: in the linear case all inv_i share
         # f (one entry), in the squared case each has its own f * x_i.
         shared: dict[str, tuple[list[str], Expr]] = {}  # repr(term) -> (columns, term)
@@ -144,6 +153,17 @@ def _interactions_by_column(c: Circuit, cols: list[str]) -> dict[str, list[dict]
         for col in interaction_columns(bi) & out.keys():
             out[col].append(bi)
     return out
+
+
+def _zero_witness(
+    solver: PolySolver, defs: dict[str, Expr | Opaque], group: set[str], targets: list[Expr]
+) -> dict[str, int] | None:
+    """Every column of ``group`` at 0, if PolySolver then proves every target."""
+    zeros = dict.fromkeys(group, 0)
+    with_zeros = solver.make_defs({**defs, **zeros})
+    if all(isinstance(solver.implies(t, with_zeros), Implied) for t in targets):
+        return zeros
+    return None
 
 
 def _lookup_only_value(
@@ -190,12 +210,17 @@ def _constraint_columns(c: Circuit) -> set[str]:
     )
 
 
-def _from_derived(m: Mapping, col: str, cand: Circuit) -> bool:
-    """Define ``col`` by its ``derived_columns`` recipe, if it has one."""
-    recipes = cand.derived.get(col)
-    if not recipes:
+def _from_derived(m: Mapping, col: str, cand: Circuit, skip_opaque: bool = False) -> bool:
+    """Define ``col`` by its ``derived_columns`` recipe, if it has one.
+
+    With ``skip_opaque`` (soundness), recipes PolySolver can't look into are
+    ignored, so a column with only those is left for the other sources.
+    """
+    defs = [_recipe_def(r) for r in cand.derived.get(col, [])]
+    if skip_opaque:
+        defs = [d for d in defs if not isinstance(d, Opaque)]
+    if not defs:
         return False
-    defs = [_recipe_def(r) for r in recipes]
     m.defs[col], m.source[col] = defs[0], "derived"
     m.extra += [(col, d) for d in defs[1:]]  # pick one; the rest become obligations
     return True
