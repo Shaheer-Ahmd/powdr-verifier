@@ -40,9 +40,9 @@ def test_bus_only_reason_on_memory_pass():
 
 def test_is_zero_reasons():
     cmp, snd = check("keccak", "2106332", "008", "009")
-    assert sorted(o.reason for o in cmp.obligations if o.rung == "undecided") == [
-        "nonlinear, no match",  # (1 - cmp) * sum a: a sum of four premises
-    ]
+    assert not [o for o in cmp.obligations if o.rung == "undecided"]
+    # (1 - cmp) * sum a: a sum of four premises (rule L).
+    assert cmp.categories()[("constraint", "sum-split", "direct")] == 1
     # f * sum a - cmp, with f the QuotientOrZero column: rule Q.
     assert cmp.categories()[("constraint", "quotient-split", "via mapping")] == 1
     assert snd.categories()[("constraint", "normalize", "via mapping")] == 1  # witness

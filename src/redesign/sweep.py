@@ -5,7 +5,7 @@ reference side's constraints and byte ranges. The rungs, cheapest first:
 
   trivial    - c[w] is identically zero (canonical key is empty)
   identical  - c[w] has the same canonical key as a reference constraint
-  normalize / nowrap-split - PolySolver proves it
+  normalize / nowrap-split / quotient-split / sum-split - PolySolver proves it
   undecided  - nothing applied; left for the SMT rungs (not built yet)
 
 A stateless bus interaction (a lookup) is the fact "mult != 0 => args in
@@ -62,6 +62,7 @@ DISCHARGED = (
     "normalize",
     "nowrap-split",
     "quotient-split",
+    "sum-split",
     "evaluated",
     "evaluated-program",
     "congruence",

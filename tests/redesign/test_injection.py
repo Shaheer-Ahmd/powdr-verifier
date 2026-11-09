@@ -57,9 +57,10 @@ def undecided(report):
 
 def test_baseline(dumps):
     cmp, snd = run(dumps)
-    assert undecided(cmp) == {"c14"}  # a sum of premises, by design (needs SMT)
+    assert cmp.verified
+    # c14 = (1 - cmp) * sum a: the sum of Before's (1 - cmp) * a_i (rule L).
     # c15 = f * sum a - cmp, f := QuotientOrZero(cmp, sum a): rule Q.
-    assert cmp.counts()["quotient-split"] == 1
+    assert cmp.counts()["sum-split"] == 1 and cmp.counts()["quotient-split"] == 1
     assert snd.verified
     assert snd.mapping.witnesses == [(sorted(MARKERS), "free_var_123@123")]
 
@@ -94,7 +95,7 @@ def test_c_break_the_witness(dumps):
     assert snd.mapping.unmapped == MARKERS  # no witness exists now
     assert undecided(snd) == {"c13"}  # the gadget sum, which mentions them
     # Completeness sees it too: rule Q's d != 0 case leaves sum a, which nothing implies.
-    assert undecided(cmp) == {"c14", "c15"}
+    assert undecided(cmp) == {"c15"}
 
 
 def test_f_break_the_quotient_recipe(dumps):
@@ -107,7 +108,7 @@ def test_f_break_the_quotient_recipe(dumps):
 
     cmp, _ = run(dumps, after_edit=edit)
     assert not cmp.verified
-    assert undecided(cmp) == {"c14", "c15"}
+    assert undecided(cmp) == {"c15"}
     assert not cmp.counts()["quotient-split"]
 
 
@@ -137,6 +138,6 @@ def test_e_weaken_before(dumps):
     cmp, snd = run(dumps, before_edit=edit)
     # A weaker Before is still implied by After, so soundness rightly passes.
     assert snd.verified and snd.counts()["nowrap-split"] == 3
-    # The bug is in completeness: (1 - cmp) * sum a no longer follows. It was
-    # already undecided, so the step stays not verified, never passed.
+    # The bug is in completeness: (1 - cmp) * sum a no longer follows. Rule L
+    # needs every (1 - cmp) * a_i, so with one gone c14 stays undecided.
     assert not cmp.verified and "c14" in undecided(cmp)

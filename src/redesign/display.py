@@ -59,6 +59,8 @@ DISCHARGED_ROWS = [
         "via mapping",
         "a QuotientOrZero column: proved for d != 0 and, in a fork, for d = 0",
     ),
+    ("sum-split", "direct", "G * (sum t_j), each G * t_j proved: a sum of premises"),
+    ("sum-split", "via mapping", "same, after substituting mapped columns"),
 ]
 RUNG_NOTE = {
     "trivial": "rung 1",
@@ -66,6 +68,7 @@ RUNG_NOTE = {
     "normalize": "PolySolver rule N",
     "nowrap-split": "PolySolver rule S",
     "quotient-split": "PolySolver rule Q",
+    "sum-split": "PolySolver rule L",
 }
 # The same for stateless bus interactions.
 BUS_ROWS = [

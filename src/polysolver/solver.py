@@ -55,6 +55,11 @@ Rules that answer a query, q rewritten under Sol and Defs, cheapest first:
   nonzero factor.
 - S (no-wrap split): a premise G * (c1*a1 + ... + cn*an) with ranged a_i
   whose weighted sum cannot reach p implies G * a_j = 0 for every j.
+- L (linear split): q written as G * (c_1*t_1 + ... + c_n*t_n) with every
+  G * t_j implied (by any rule, on the same solver and Defs). G * sum c_j t_j
+  = sum c_j (G * t_j), a sum of zeros. No side condition: summing zeros
+  never wraps (splitting a zero sum into zero terms, rule S, is what needs
+  the bound). Read off the written q, so tried in implies, after N and S.
 - Q (quotient split): q = q1*f + q0 with f := Quotient(n, d), q1 and q0
   free of f. Where d != 0, f*d = n, so d*q = q1*n + q0*d =: r; r implied
   gives d*q = 0, hence q = 0 (no zero divisors). Where d = 0, f = 0 and q =
@@ -107,7 +112,7 @@ from typing import NamedTuple
 from . import poly as P
 from .defs import NO_DEFS, Defs, InvalidDefs, Opaque, Quotient
 from .enumeration import GaveUp, NoSolution, fixed_values
-from .expr import Expr, product_factors, variables
+from .expr import Expr, product_factors, sum_terms, variables
 from .table import Var, VarTable
 
 BABYBEAR = 2013265921
@@ -119,6 +124,8 @@ CASE_SPLIT_NODE_CAP = 100_000
 # query and of d, and gives up past this many (completeness only).
 FORK_HOPS = 1
 FORK_PREMISE_CAP = 200
+# Rule L splits a written sum at most this many levels deep.
+SUM_SPLIT_DEPTH = 2
 
 
 class UndefinedVariable(LookupError):
@@ -127,7 +134,7 @@ class UndefinedVariable(LookupError):
 
 @dataclass(frozen=True)
 class Implied:
-    rule: str  # "trivial" | "normalize" | "nowrap-split" | "quotient-split"
+    rule: str  # "trivial" | "normalize" | "nowrap-split" | "quotient-split" | "sum-split"
     premises: tuple[str, ...] = ()  # tags of the premises used
     ranges: tuple[str, ...] = ()  # variables whose ranges were used
     defs: tuple[str, ...] = ()  # defined variables that occur in q
@@ -629,6 +636,10 @@ class PolySolver:
 
     def implies(self, q: Expr, defs: Defs = NO_DEFS) -> Verdict:
         """Is ``q = 0`` implied? ``q`` itself is never modified."""
+        return self._implies(q, defs, 0)
+
+    def _implies(self, q: Expr, defs: Defs, depth: int) -> Verdict:
+        """implies, with ``depth`` the number of rule L splits above this query."""
         if defs is not NO_DEFS and defs.owner != id(self.table):
             raise ValueError("defs were made by a solver with another table")
         names = variables(q)
@@ -658,6 +669,10 @@ class PolySolver:
             return Unknown("expansion limit", "expansion-limit")
 
         verdict = self._decide_cached(k)
+        if not isinstance(verdict, Implied) and depth < SUM_SPLIT_DEPTH:
+            split = self._rule_l(q, defs, depth)
+            if split is not None:
+                return split
         if isinstance(verdict, Implied):
             # The cached verdict is shared; report this query's own definitions
             # and the solved equations that rewrote q (directly or via a Def).
@@ -960,6 +975,40 @@ class PolySolver:
         )
         if bound >= self.p:
             return "nowrap-bound", f"sum of c_i * hi_i is {bound} >= p"
+        return None
+
+    # ------------------------------------------------------------ rule L
+
+    def _rule_l(self, q: Expr, defs: Defs, depth: int) -> Implied | None:
+        """Rule L: q is written G * (c_1*t_1 + ... + c_n*t_n), and every G * t_j is implied.
+
+        Premise: the written top-level factors of q; one of them a sum (as
+        written, sum_terms); G the product of the others. Conclusion: q = 0,
+        since G * sum c_j t_j = sum c_j (G * t_j) and each G * t_j is 0 in every
+        model. Side condition: none. Each G * t_j goes through implies (any
+        rule, one level deeper). Tags: the union of theirs. None if no sum
+        factor splits.
+        """
+        factors = product_factors(q)
+        for k, f in enumerate(factors):
+            terms = sum_terms(f)
+            if len(terms) < 2:
+                continue
+            others = factors[:k] + factors[k + 1 :]
+            parts = []
+            for _, t in terms:  # a term's sign is a constant factor: same zeros
+                v = self._implies(_times([*others, t]), defs, depth + 1)
+                if not isinstance(v, Implied):
+                    break  # this sum doesn't split; try another factor
+                parts.append(v)
+            else:
+                return Implied(
+                    "sum-split",
+                    tuple(dict.fromkeys(p for v in parts for p in v.premises)),
+                    tuple(dict.fromkeys(r for v in parts for r in v.ranges)),
+                    tuple(dict.fromkeys(d for v in parts for d in v.defs)),
+                    tuple(sorted({t for v in parts for t in v.solved})),
+                )
         return None
 
     # ------------------------------------------------------------ rule Q
@@ -1475,3 +1524,11 @@ class PolySolver:
                 raise UndefinedVariable(f"{what} mentions undeclared {n}")
             out.append(v)
         return out
+
+
+def _times(factors: list[Expr]) -> Expr:
+    """The product of ``factors``, written as a left-nested ``*`` chain."""
+    out = factors[0]
+    for f in factors[1:]:
+        out = [out, "*", f]
+    return out
