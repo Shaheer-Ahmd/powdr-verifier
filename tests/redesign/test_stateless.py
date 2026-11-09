@@ -10,7 +10,14 @@ from src.lens.resolve import resolve
 from src.paths import POWDR_DUMPS_DIR
 from src.redesign import mapping as mapping_module
 from src.redesign.check import check, check_step
-from src.redesign.circuit import STATELESS_BUSES, Circuit, load_step, load_substitutions
+from src.redesign.circuit import (
+    STATELESS_BUSES,
+    Circuit,
+    load_program,
+    load_step,
+    load_substitutions,
+)
+from src.redesign.tables import is_row
 
 
 def bus_obligations(report, rung=None):
@@ -40,23 +47,38 @@ def test_noop_step_verified_with_lookups():
         assert r.verified and r.counts("bus")["identical"] > 0, r.direction
 
 
-def test_removed_constant_lookups_are_evaluated_except_pc_lookup():
+@pytest.mark.parametrize(
+    "trust, pc_outcome",
+    [
+        (True, (2, "evaluated-program", "")),
+        (False, (2, "undecided", "bus: pc_lookup not trusted")),
+    ],
+)
+def test_removed_constant_lookups_are_evaluated(trust, pc_outcome):
     # remove_disconnected drops 14 lookups with constant args: 5 PcLookup,
     # 2 VariableRangeChecker, 7 BitwiseLookup (lens diff: "bus: -14"). The
-    # range and bitwise ones are table rows; PcLookup is not evaluated.
-    cmp, snd = check("keccak", "2099512", "005", "006")
+    # range and bitwise ones are table rows; PcLookup rows are evaluated only
+    # against the block's own instructions, under their own rung.
+    cmp, snd = check("keccak", "2099512", "005", "006", trust_program=trust)
     assert cmp.verified  # every After lookup is still in Before
+    assert snd.verified == trust
     before = load_step("keccak", "2099512", "005")
     outcome = collections.Counter(
         (before.stateless[int(o.name.split(":b")[1])]["id"], o.rung, o.reason)
         for o in bus_obligations(snd)
-        if o.rung in ("undecided", "evaluated")
+        if o.rung in ("undecided", "evaluated", "evaluated-program")
     )
-    assert outcome == {
-        (6, "evaluated", ""): 7,
-        (3, "evaluated", ""): 2,
-        (2, "undecided", "bus: pc_lookup not trusted"): 5,
-    }
+    assert outcome == {(6, "evaluated", ""): 7, (3, "evaluated", ""): 2, pc_outcome: 5}
+
+
+def test_program_rows():
+    program = load_program("keccak", "2099512")
+    assert program[2099512] == (512, 8, 8, 16776736, 1, 0, 0, 0)
+    row = [2099512, 512, 8, 8, 16776736, 1, 0, 0, 0]
+    assert is_row(2, row, program) is True
+    assert is_row(2, [2099512, 513, *row[2:]], program) is False  # another instruction
+    assert is_row(2, [4, *row[1:]], program) is None  # a pc outside the block
+    assert is_row(2, row) is None  # no program: not decided
 
 
 def test_lookup_only_columns_get_witness_zero(monkeypatch):

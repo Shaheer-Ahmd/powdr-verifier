@@ -57,6 +57,25 @@ def load_step(group: str, block: str, step: str, root: Path | None = None) -> Ci
     return Circuit.from_machine(entry.label, machine_of(load(entry.path)))
 
 
+def program_of(data: dict) -> dict[int, tuple[int, ...]]:
+    """pc -> instruction ``(opcode, a, ..., g)`` from a dump's ``block.blocks[]``.
+
+    The instruction at ``start_pc + 4*i`` is ``instructions[i]``. This is the
+    block as powdr read it from the program: trusting it is a policy choice.
+    """
+    program: dict[int, tuple[int, ...]] = {}
+    for blk in data.get("block", {}).get("blocks", []):
+        for i, ins in enumerate(blk["instructions"]):
+            program[blk["start_pc"] + 4 * i] = tuple(ins)
+    return program
+
+
+def load_program(group: str, block: str, root: Path | None = None) -> dict[int, tuple[int, ...]]:
+    """The block's instructions, from its first (unoptimized) dump."""
+    entry = resolve(group, block, "000", root or POWDR_DUMPS_DIR)
+    return program_of(load(entry.path))
+
+
 def load_substitutions(
     group: str, block: str, root: Path | None = None
 ) -> dict[str, Expr]:

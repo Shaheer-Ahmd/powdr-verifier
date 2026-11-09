@@ -16,8 +16,9 @@ table", where the table is an uninterpreted predicate. Its obligation I[w]:
                args (lens's _bus_exact_key), so it already asserts this fact
   evaluated  - every argument is a constant (under the mapping and the solved
                equations) and the tuple is a table row (tables.is_row); the
-               only rung that uses what a table contains. PcLookup is not
-               evaluated (not trusted)
+               only rung that uses what a table contains. A PcLookup row is
+               "evaluated-program": it trusts the dump's block as the program,
+               and only when the caller passes that program
   congruence - a reference interaction J on the same bus with PolySolver
                proving mult_I = mult_J and arg_I,k = arg_J,k for every k: by
                congruence, J's fact gives I's. J is proposed by an index on
@@ -51,9 +52,7 @@ from src.polysolver import (
 from .adapter import HINT_TAG
 from .circuit import Circuit, interaction_columns, substitute, substitute_interaction
 from .mapping import Mapping
-from .tables import constant, is_row, normal_key
-
-PC_LOOKUP = 2  # its table is the program: never evaluated (not trusted)
+from .tables import PC_LOOKUP, constant, is_row, normal_key
 
 # Rungs that prove an obligation; anything else is "undecided".
 DISCHARGED = (
@@ -62,6 +61,7 @@ DISCHARGED = (
     "normalize",
     "nowrap-split",
     "evaluated",
+    "evaluated-program",
     "congruence",
 )
 
@@ -114,7 +114,9 @@ REASONS = {
     "bus: constant args not a row": "every argument is a constant and the tuple is"
     " not a table row: a real failure if the multiplicity can be nonzero",
     "bus: pc_lookup not trusted": "a program-counter lookup with constant"
-    " arguments; its table is the program, which the redesign does not evaluate",
+    " arguments; its table is the program, and none was given (run without it)",
+    "bus: pc_lookup outside the block": "a program-counter lookup with constant"
+    " arguments at a pc the block's program does not cover",
 }
 
 
@@ -175,10 +177,13 @@ def sweep(
     mapping: Mapping,
     solver: PolySolver,
     hints: list[tuple[str, Expr]] = (),
+    program: dict[int, tuple[int, ...]] | None = None,
 ) -> Report:
     """Check every candidate constraint against the reference under ``mapping``.
 
     ``hints`` are the ones the solver was given, for their forms in the report.
+    ``program`` (pc -> instruction) lets PcLookup rows be evaluated; without it
+    they are not (see tables.is_row).
     """
     report = Report(direction, mapping)
     defs = solver.make_defs(mapping.defs)
@@ -296,7 +301,9 @@ def sweep(
             # Rung 2: the reference asserts this very fact (same bus, mult, args).
             ob = Obligation(name, "identical", via_mapping=mapped, kind="bus")
         else:
-            ob = _by_tables_or_congruence(name, bi, defs, solver, ref, ref_index, mapped)
+            ob = _by_tables_or_congruence(
+                name, bi, defs, solver, ref, ref_index, mapped, program
+            )
             if ob is None:
                 same_mult = (bw["id"], mult) in ref_bus_mults
                 reason = (
@@ -382,6 +389,7 @@ def _by_tables_or_congruence(
     ref: Circuit,
     ref_index: dict,
     mapped: bool,
+    program: dict[int, tuple[int, ...]] | None = None,
 ) -> Obligation | None:
     """The evaluated and congruence rungs for one lookup; None if neither applies."""
     key = normal_key(solver, bi, defs)
@@ -390,13 +398,15 @@ def _by_tables_or_congruence(
     bus, _, args = key
     values = [constant(a) for a in args]
     ground = all(v is not None for v in values)
-    if ground and bus != PC_LOOKUP:
+    if ground:
         # Rung 3: constant arguments. Decide by the table, whatever the mult is:
-        # a row makes "mult != 0 => row" true outright. PcLookup is never
-        # evaluated (its table is the program); congruence below needs no table.
-        row = is_row(bus, values)
+        # a row makes "mult != 0 => row" true outright. PcLookup is decided
+        # only with a program, and under its own rung (it trusts the dump);
+        # congruence below needs no table.
+        row = is_row(bus, values, program)
         if row:
-            return Obligation(name, "evaluated", f"bus {bus} row {values}",
+            rung = "evaluated-program" if bus == PC_LOOKUP else "evaluated"
+            return Obligation(name, rung, f"bus {bus} row {values}",
                               via_mapping=mapped, kind="bus")
         if row is False:
             return Obligation(
@@ -406,9 +416,12 @@ def _by_tables_or_congruence(
     # Rung 4: congruence with a reference lookup J proposed by the index.
     ob = _congruence(name, bi, defs, solver, ref, ref_index.get(key), mapped)
     if ob is None and ground and bus == PC_LOOKUP:
+        reason = (
+            "bus: pc_lookup not trusted" if program is None
+            else "bus: pc_lookup outside the block"
+        )
         return Obligation(
-            name, "undecided", "pc_lookup", reason="bus: pc_lookup not trusted",
-            via_mapping=mapped, kind="bus",
+            name, "undecided", "pc_lookup", reason=reason, via_mapping=mapped, kind="bus",
         )
     return ob
 

@@ -109,7 +109,9 @@ def test_opcode_flags_pinned_by_one_hot(one_hot, hints, undecided):
 
 @pytest.mark.parametrize(
     "case_split, hints, undecided",
-    [(True, (1661, 9), (8, 0)), (False, (797, 873), (8, 192))],
+    # Without rule C, 96 lookups have no same-mult reference; the 96 PcLookups
+    # that were undecided too are rows of the block's program now.
+    [(True, (1661, 9), (8, 0)), (False, (797, 873), (8, 96))],
     ids=["rule C", "no rule C"],
 )
 def test_load_store_flags_pinned_by_rule_c(case_split, hints, undecided):
@@ -130,7 +132,8 @@ def test_load_store_flags_two_fits_agree_on():
     # and (1, 1, 0, 0), both with is_load = 0. Rule C pins f0, f3 and is_load,
     # which agree, and not f1 or f2; powdr hints exactly those three.
     (cmp,) = check("keccak", "2099796", "002", "003", ("completeness",))
-    assert (cmp.counts("constraint")["undecided"], cmp.counts("bus")["undecided"]) == (6, 1)
+    # The one undecided lookup was a PcLookup; it is a row of the block's program.
+    assert (cmp.counts("constraint")["undecided"], cmp.counts("bus")["undecided"]) == (6, 0)
     names = {h[0] for h in cmp.hints if h[1]}
     assert {"flags__0_3@136", "flags__3_3@139", "is_load_3@141"} <= names
 
