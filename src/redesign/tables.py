@@ -11,6 +11,8 @@ the redesign does not trust it (yet). Unknown buses are not evaluated either.
 
 from __future__ import annotations
 
+from src.polysolver import Defs, PolySolver
+
 VARIABLE_RANGE_CHECKER = 3  # [x, bits]: x < 2^bits
 BITWISE_LOOKUP = 6  # [x, y, z, op]: op 0 range-checks x, y; op 1 has z = x xor y
 # Widest width the range checker is instantiated for
@@ -33,3 +35,52 @@ def is_row(bus: int, args: list[int]) -> bool | None:
             return x < 256 and y < 256 and z == x ^ y
         return False
     return None
+
+
+def bounds(bi: dict) -> dict[int, int]:
+    """Argument position -> bound, for the arguments a lookup range-checks as written.
+
+    A row needs that argument below the bound: 2^bits on the range checker,
+    2^8 for x and y of a bitwise lookup with a constant op 0 or 1.
+    """
+    args = bi["args"]
+    if bi["id"] == VARIABLE_RANGE_CHECKER and len(args) == 2 and type(args[1]) is int:
+        return {0: 2 ** args[1]}
+    if bi["id"] == BITWISE_LOOKUP and len(args) == 4 and args[3] in (0, 1):
+        return {0: 256, 1: 256}
+    return {}
+
+
+def normal_key(solver: PolySolver, bi: dict, defs: Defs | None = None) -> tuple | None:
+    """(bus, mult, args) in PolySolver's normal form; None if some part has none."""
+    nf = [
+        solver.normal_form(e, defs) if defs is not None else solver.normal_form(e)
+        for e in [bi["mult"], *bi["args"]]
+    ]
+    if any(x is None for x in nf):
+        return None
+    return (bi["id"], nf[0], tuple(nf[1:]))
+
+
+def constant(nf: tuple) -> int | None:
+    """The value of a normal form with no variables, else None."""
+    if not nf:
+        return 0
+    if len(nf) == 1 and nf[0][0] == ():
+        return nf[0][1]
+    return None
+
+
+def lookup_holds(solver: PolySolver, bi: dict, defs: Defs | None = None) -> bool:
+    """Under ``defs``, the lookup is switched off (mult 0) or its args are a row.
+
+    For choosing a value only: the sweep decides the obligation itself.
+    """
+    key = normal_key(solver, bi, defs)
+    if key is None:
+        return False
+    bus, mult, args = key
+    if constant(mult) == 0:
+        return True
+    values = [constant(a) for a in args]
+    return None not in values and is_row(bus, values) is True

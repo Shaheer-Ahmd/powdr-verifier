@@ -141,6 +141,22 @@ def substitute(
     return out
 
 
+def split_linear(a: Poly, v: int) -> tuple[Poly, Poly] | None:
+    """``(c, r)`` with ``a = c*v + r`` and v in neither; None if v occurs squared or higher."""
+    c: Poly = {}
+    r: Poly = {}
+    for m, k in a.items():
+        e = dict(m).get(v, 0)
+        if e == 0:
+            r[m] = k
+        elif e == 1:
+            # Distinct monomials of a stay distinct once v is taken out.
+            c[tuple(ve for ve in m if ve[0] != v)] = k
+        else:
+            return None
+    return c, r
+
+
 def variables_of(a: Poly) -> set[int]:
     """The variables that occur in a polynomial."""
     return {v for m in a for v, _ in m}

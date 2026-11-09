@@ -564,11 +564,23 @@ class PolySolver:
 
     def make_defs(self, mapping: dict[str, Expr | Opaque]) -> Defs:
         """Validate definitions (D1 fresh, D2 flat, D3 polynomial or opaque)."""
-        polys, opaque = {}, set()
+        return self.extend_defs(NO_DEFS, mapping)
+
+    def extend_defs(self, defs: Defs, mapping: dict[str, Expr | Opaque]) -> Defs:
+        """``defs`` plus ``mapping``, each new one checked as make_defs does.
+
+        Only the new definitions are expanded, so adding one to a large set
+        is cheap. A name already in ``defs`` gets the new right-hand side.
+        """
+        if defs is not NO_DEFS and defs.owner != id(self.table):
+            raise ValueError("defs were made by a solver with another table")
+        polys, opaque = dict(defs.polys), set(defs.opaque)
         for name, rhs in mapping.items():
             v = self._var(name)
             if v in self.declared:
                 raise InvalidDefs(f"D1: {name} is declared, it cannot be defined")
+            polys.pop(v, None)
+            opaque.discard(v)
             if isinstance(rhs, Opaque):
                 opaque.add(v)
                 continue
@@ -655,6 +667,24 @@ class PolySolver:
             return tuple(sorted(P.expand(e, self._expander(defs), self.p, self.max_terms).items()))
         except P.ExpansionLimit:
             return None
+
+    def linear_root(self, e: Expr, name: str, defs: Defs = NO_DEFS) -> int | None:
+        """The value of ``name`` that makes ``e`` zero, if ``e`` is ``a*name + c``.
+
+        ``e`` is read in normal form with ``name`` left free; a and c must be
+        constants, a nonzero. For proposing candidates only, like normal_form:
+        a caller that uses the value must still have it checked.
+        """
+        nf = self.normal_form(e, defs, free=[name])
+        if nf is None:
+            return None
+        split = P.split_linear(dict(nf), self._var(name))
+        if split is None:
+            return None
+        a, c = split
+        if a.keys() != {()} or not c.keys() <= {()}:
+            return None  # name cancels out, or another variable is left
+        return -c.get((), 0) * pow(a[()], self.p - 2, self.p) % self.p
 
     def premises_mentioning(self, name: str) -> list[Expr]:
         """The premises, as written, that mention the variable ``name``.

@@ -6,6 +6,8 @@ Sources, in priority order:
   3. substitution  - ``_substitutions.json``, composed down to reference columns
   4. witness       - soundness only: read off a merged constraint, or one shared
                      term found by search
+  5. lookup value  - soundness only: a column only lookups use gets 0, or the
+                     root of one of its lookups' arguments
 
 Any mapping is sound: a poor choice can only make an obligation unprovable,
 never prove a wrong pass (``flip_quant``). So the heuristics here are free to
@@ -14,9 +16,11 @@ be heuristic. Same-name columns are declared in the solver and need no entry.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 from src.polysolver import (
+    Defs,
     Expr,
     Opaque,
     PolySolver,
@@ -26,12 +30,13 @@ from src.polysolver import (
 )
 
 from .circuit import (
+    STATELESS_BUSES,
     Circuit,
     interaction_columns,
     recipe_columns,
     substitute,
 )
-from .tables import VARIABLE_RANGE_CHECKER
+from .tables import bounds, lookup_holds
 
 
 class MissingDefinition(Exception):
@@ -85,22 +90,22 @@ def soundness_mapping(
     ]
     # A column used only by lookups (no constraint mentions it) has nothing for
     # the witness search to check against. Typically it is a free column whose
-    # range check the pass dropped. Its value is ours to choose: if every
-    # interaction that mentions it is a range check [col, bits] of the bare
-    # column with a constant width, pick 0, a row of every width, and the sweep
-    # evaluates those lookups. Otherwise (an expression argument, another bus,
-    # a stateful interaction) 0 may be wrong, so leave it unmapped as before.
-    in_constraints = _constraint_columns(before) # all candidate columns in algebraic constraints
+    # range check the pass dropped. Its value is ours to choose; we pick one
+    # that makes each of its lookups a row (or switches it off), and the sweep
+    # evaluates those lookups.
+    in_constraints = _constraint_columns(before)  # candidate columns in algebraic constraints
     lookup_only = [col for col in left if col not in in_constraints]
     interactions = _interactions_by_column(before, lookup_only)
-    for col in left:
-        if col in in_constraints:
-            continue
-        if _only_range_checked(col, interactions[col]):
-            m.defs[col], m.source[col] = 0, "lookup-only zero"
-        else:
+    defs = solver.make_defs(m.defs) if lookup_only else None
+    for col in lookup_only:
+        v = _lookup_only_value(col, interactions[col], solver, defs)
+        if v is None:
             m.unmapped.add(col)
             m.unmapped_reason[col] = "lookup-only"
+            continue
+        m.defs[col] = v
+        m.source[col] = "lookup-only zero" if v == 0 else "lookup-only root"
+        defs = solver.extend_defs(defs, {col: v})  # later columns may share a lookup
     left = [col for col in left if col in in_constraints]
     # What is left was merged away with no hint (e.g. the is-zero inverse
     # markers). Each group of such columns gets its own witness.
@@ -141,21 +146,31 @@ def _interactions_by_column(c: Circuit, cols: list[str]) -> dict[str, list[dict]
     return out
 
 
-def _only_range_checked(col: str, interactions: list[dict]) -> bool:
-    """Every interaction that mentions ``col`` is [col, constant] on the range checker."""
-    seen = False
-    for bi in interactions:
-        args = bi["args"]
-        if not (
-            bi["id"] == VARIABLE_RANGE_CHECKER
-            and len(args) == 2
-            and args[0] == col
-            and isinstance(args[1], int)
-            and col not in variables(bi["mult"])
-        ):
-            return False
-        seen = True
-    return seen
+def _lookup_only_value(
+    col: str, interactions: list[dict], solver: PolySolver, defs: Defs
+) -> int | None:
+    """A value for a column only lookups use: 0, then the roots of their arguments.
+
+    Any value is sound (``flip_quant``); a useful one makes every lookup a
+    row or switches it off. Roots of the arguments with the tightest bound
+    come first: 0 is a row of every range table, so meeting the tightest
+    check exactly leaves the slack to the wider ones. None if a stateful
+    interaction uses the column (Step C) or no candidate works.
+    """
+    if not interactions or any(bi["id"] not in STATELESS_BUSES for bi in interactions):
+        return None
+    args = [
+        (bounds(bi).get(i, math.inf), arg)
+        for bi in interactions
+        for i, arg in enumerate(bi["args"])
+    ]
+    args.sort(key=lambda t: t[0])  # stable: unbounded ones last, in order
+    roots = (solver.linear_root(arg, col, defs) for _, arg in args)
+    for v in dict.fromkeys([0, *(r for r in roots if r is not None)]):
+        with_v = solver.extend_defs(defs, {col: v})
+        if all(lookup_holds(solver, bi, with_v) for bi in interactions):
+            return v
+    return None
 
 
 def _needed(cand: Circuit, ref: Circuit) -> list[str]:
