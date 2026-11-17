@@ -8,7 +8,7 @@ from src.polysolver import Expr, VarTable, variables
 
 from .adapter import reference_solver
 from .circuit import Circuit, load_entry_pc, load_program, load_step, load_substitutions
-from .mapping import completeness_mapping, soundness_mapping
+from .mapping import completeness_mapping, override_same_name, soundness_mapping
 from .sweep import Report, sweep
 
 DIRECTIONS = ("completeness", "soundness")
@@ -47,6 +47,7 @@ def check_step(
     entry_pc: int | None = None,
     trust_execution: bool = True,
     use_program_facts: bool = True,
+    use_recipe_witness: bool = True,
 ) -> list[Report]:
     """Completeness: Before is the reference. Soundness: After is.
 
@@ -90,7 +91,13 @@ def check_step(
             use_lookup_facts=use_lookup_facts,
             **trusted,
         )
-        m = soundness_mapping(after, before, subs, solver) # <- Polysolver used to find missing witnesses
+        # Before's copy of a shared column that gets its first is_new = false
+        # recipe at this step is renamed and mapped to that recipe, so Before
+        # is checked renamed.
+        before, overrides = (
+            override_same_name(before, after, solver) if use_recipe_witness else (before, {})
+        )
+        m = soundness_mapping(after, before, subs, solver, use_recipe_witness, overrides)
         reports.append(sweep("soundness", after, before, m, solver, program=program, table_rung=use_table_rung))
     return reports
 
@@ -114,6 +121,7 @@ def check(
     use_table_rung: bool = True,
     trust_execution: bool = True,
     use_program_facts: bool = True,
+    use_recipe_witness: bool = True,
 ) -> list[Report]:
     before = load_step(group, block, step_from, root)
     after = load_step(group, block, step_to, root)
@@ -136,4 +144,5 @@ def check(
         load_entry_pc(group, block, root),
         trust_execution,
         use_program_facts,
+        use_recipe_witness,
     )

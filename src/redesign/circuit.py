@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -27,13 +27,18 @@ class Circuit:
     bus_interactions: list[dict]
     derived: dict[str, list[dict]] = field(default_factory=dict)  # name -> recipes
     columns: frozenset[str] = frozenset()
+    # The recipes powdr marks is_new = false. A subset of ``derived``, by name.
+    existing_recipes: dict[str, list[dict]] = field(default_factory=dict)
 
     @classmethod
     def from_machine(cls, label: str, machine: dict) -> Circuit:
         derived: dict[str, list[dict]] = {}
+        existing_recipes: dict[str, list[dict]] = {}
         for entry in machine.get("derived_columns", []):
             name, recipe = entry[-2], entry[-1]  # [is_new?, name, recipe]
             derived.setdefault(name, []).append(recipe)
+            if len(entry) == 3 and entry[0] is False:
+                existing_recipes.setdefault(name, []).append(recipe)
         cons = machine.get("constraints", [])
         buses = machine.get("bus_interactions", [])
         # Columns come from constraints and buses only. Derived recipes can
@@ -44,7 +49,18 @@ class Circuit:
         for bi in buses:
             for e in [bi["mult"], *bi["args"]]:
                 cols |= variables(e)
-        return cls(label, cons, buses, derived, frozenset(cols))
+        return cls(label, cons, buses, derived, frozenset(cols), existing_recipes)
+
+    def renamed(self, names: dict[str, str]) -> Circuit:
+        """This circuit with columns renamed in its constraints and bus interactions."""
+        if not names:
+            return self
+        return replace(
+            self,
+            constraints=[substitute(e, names) for e in self.constraints],
+            bus_interactions=[substitute_interaction(bi, names) for bi in self.bus_interactions],
+            columns=frozenset(names.get(c, c) for c in self.columns),
+        )
 
     @property
     def stateless(self) -> list[dict]:
