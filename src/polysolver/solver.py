@@ -56,6 +56,12 @@ Rules that add to the store, each a local implication:
   hold. A premise over ranged variables that reads as a sum of non-negative
   terms whose integer value cannot reach p gives a_i = 0 for each linear
   term, and x = -t/w for each square (w*x + t)^2 over one variable.
+- IB (integer bounds): a linear premise over ranged variables, times a
+  unit k and read with signed integers t + sum w_x * x, whose integer
+  value stays within (-p, p) over the ranges, is 0 as an integer, as a
+  multiple of p below p in absolute value. Each term w_x * x is then minus
+  the others, which narrows x's range: c0 + 256*c1 + 65536*c2 = K pins
+  the digits of K. 0 outside that integer interval is a contradiction.
 - Collapse: a domain with one value v gives x = v, which goes into Sol.
 - Checked equation: x = t (add_solved) goes into Sol only once rule N or S
   proves x - t.
@@ -129,9 +135,10 @@ Triggers, which are scheduling only:
 - The work list (_run_queue), run by propagate() and add_solved_all. It
   holds premises and equations, and empties the premises before each
   equation check:
-  - premises: D, O and S' on every premise whose reading changed: added,
-    rewritten by a substitution, or with a variable newly ranged, newly in
-    [0, 1] or in a new group.
+  - premises: D, O, S' and IB on every premise whose reading changed:
+    added, rewritten by a substitution, or with a variable newly ranged,
+    newly in [0, 1] or in a new group; with IB on, also with a variable
+    whose domain narrowed in any way.
   - equations: checked by N and S, lowest index first. If x - t is Unknown
     and x is unsolved with a set of case_split_trigger values (a policy:
     the caller's, 3 by default), C searches x's group;
@@ -145,7 +152,9 @@ Termination: domains only shrink and a variable is substituted at most
 once, so there are finitely many changes. Each one puts a waiting
 equation back at most once, and an accepted one is done, so the work list
 runs empty. C runs at most once per check, within CASE_SPLIT_GROUP_CAP
-cases and CASE_SPLIT_NODE_CAP values tried.
+cases and CASE_SPLIT_NODE_CAP values tried. IB narrows from one premise
+at most INTEGER_BOUNDS_CAP times, which bounds the rounds a chain of
+premises can ripple through ranges that are large but finite.
 """
 
 from __future__ import annotations
@@ -176,6 +185,14 @@ FORK_PREMISE_CAP = 200
 QUOTIENT_CAP = 3
 # Rule I splits on each open guard: at most this many forks deep.
 COND_CAP = 6
+# Rule IB narrows domains from one premise at most this many times (each
+# narrowing queues the premise again, so a chain of premises can ripple).
+INTEGER_BOUNDS_CAP = 64
+
+
+def _signed(c: int, p: int) -> int:
+    """The integer in (-p/2, p/2) congruent to the field value ``c``."""
+    return c - p if c > p // 2 else c
 
 
 class UndefinedVariable(LookupError):
@@ -342,6 +359,7 @@ class PolySolver:
         case_split: bool = True,
         case_split_trigger: int = 3,
         nowrap_pins: bool = True,
+        integer_bounds: bool = True,
     ):
         # Rule O's group part needs n < p for a sum of n variables. A key has
         # at most max_terms terms, so this makes it hold.
@@ -357,6 +375,7 @@ class PolySolver:
         self._use_constants, self._use_one_hot = constants, one_hot
         self._use_case_split = case_split
         self._use_nowrap_pins = nowrap_pins  # rule S'
+        self._use_integer_bounds = integer_bounds  # rule IB
         # Rule C's policy: which equations start a search (x has a set of
         # this many values). The search itself takes any finite sets.
         self.case_split_trigger = case_split_trigger
@@ -412,6 +431,9 @@ class PolySolver:
         self.case_split_unsat = 0  # searches with no fit: the premises contradict each other
         self.case_split_seconds = 0.0  # its own time
         self.nowrap_pins = 0  # variables rule S' pinned
+        self.integer_bound_narrowings = 0  # domains rule IB narrowed
+        self.integer_bound_contradictions = 0  # premises IB found to have no model
+        self._integer_bound_rounds: dict[int, int] = defaultdict(int)  # per premise, for the cap
         self.forks = 0  # child solvers made for rules Q and I
         # Inverse atoms (poly.py): I -> the monic polynomial D it is the
         # inverse of, and D's zero key -> I. A definition only: it says
@@ -644,6 +666,8 @@ class PolySolver:
             self._requeue_premises_of([v])  # newly ranged: a sum over v may not wrap now
         elif lo >= 1 and (old is None or old.lo < 1) and self._in_fork():
             self._requeue_premises_of([v])  # newly nonzero: a factor of a premise may drop now
+        elif self._use_integer_bounds:
+            self._requeue_premises_of([v])  # any narrowing: a sum over v may narrow its other terms
         if self._waiting:  # rules S and C read domains
             self._wake(self._coi_premise_ids(v), (v,))
         if lo == hi and v not in self._solved:
@@ -664,7 +688,7 @@ class PolySolver:
                 self.pinned += 1
 
     def propagate(self) -> int:
-        """Apply rules D and O until nothing changes (_run_queue); return how many pinned."""
+        """Apply the store rules (D, O, S', IB) until nothing changes (_run_queue); return how many pinned."""
         before = self.pinned + self.constants_solved
         self._run_queue()
         self.propagate_pins.append(self.pinned + self.constants_solved - before)
@@ -1679,6 +1703,7 @@ class PolySolver:
             self._use_case_split,
             self.case_split_trigger,
             self._use_nowrap_pins,
+            self._use_integer_bounds,
         )
         child.declared = self.declared
         child._inverse_of, child._atom_for = self._inverse_of, self._atom_for
@@ -1779,10 +1804,10 @@ class PolySolver:
             out = term if out == 0 and not isinstance(out, list) else [out, "+", term]
         return out
 
-    # ------------------------------------------------------------ rules D, O and S'
+    # ------------------------------------------------------------ rules D, O, S' and IB
 
     def _propagate_premise(self, i: int) -> None:
-        """Read premise i under the solved equations, and apply rule D, or O and S'."""
+        """Read premise i under the solved equations, and apply rule D, or O, S' and IB."""
         vs = self._vars_now(i)
         if len(vs) == 1:
             self._rule_d(i, *vs)
@@ -1791,8 +1816,95 @@ class PolySolver:
             self._rule_d_nonzero(i)
         if vs and self._use_one_hot and all(self._in_01(v) for v in vs):
             self._rule_o(i)
-        if vs and self._use_nowrap_pins and all(v in self._domains for v in vs):
+        ranged = vs and all(v in self._domains for v in vs)
+        if ranged and self._use_nowrap_pins:
             self._rule_s_pins(i)
+        if ranged and self._use_integer_bounds:
+            self._rule_ib(i)
+
+    def _rule_ib(self, i: int) -> None:
+        """Rule IB on premise i, whose variables are all ranged: the sum is 0 as an integer.
+
+        Premise: i reads c_0 + sum c_x * x (_linear) over at least two
+        variables. For a unit multiple k (1, -1 or the inverse of a
+        coefficient), t and w_x are k*c_0 and k*c_x read as signed integers
+        (_signed). The integer E = t + sum w_x * [x], with [x] the
+        representative, is congruent to k times the premise, so to 0 mod p.
+        Each term w_x * [x] lies in [lo_x, hi_x], read off x's domain, and E
+        in [Lo, Hi] = [t + sum lo_x, t + sum hi_x] (as rule Itv); the k with
+        the narrowest [Lo, Hi] is used. Side condition: -p < Lo and Hi < p.
+        Then E is a multiple of p of absolute value below p, so E = 0
+        (rule_IB). Each term is then minus the rest: w_x * [x] lies in
+        [-(Hi - hi_x), -(Lo - lo_x)] (term_bounds), and dividing by w_x
+        with rounding inwards gives x's new range (div_bounds).
+        Conclusions, through _narrow_domain only. 0 outside [Lo, Hi], or a
+        range that comes out empty, means the premises contradict each
+        other: nothing is used. Tags: the premise and the domains of its
+        variables. At most INTEGER_BOUNDS_CAP narrowing rounds per premise
+        (a policy: each narrowing queues the premise again).
+        """
+        lin = self._linear(self._premise_key(i))
+        if lin is None or len(lin[0]) < 2:
+            return  # one variable: rule D's
+        if self._integer_bound_rounds[i] >= INTEGER_BOUNDS_CAP:
+            return
+        w, c0 = lin
+        if any(v not in self._domains for v in w):
+            return
+        reading = self._integer_reading(w, c0)
+        if reading is None:
+            return
+        terms, lo_sum, hi_sum = reading
+        if lo_sum > 0 or hi_sum < 0:
+            self.integer_bound_contradictions += 1
+            return
+        tags = self._premise_tags(i) + self._domain_tags(sorted(w, key=self.table.name))
+        narrowed = False
+        for v, a, lo_t, hi_t in terms:
+            # a * [v] = -(t + the other terms), each of those within its interval.
+            lo_a, hi_a = -(hi_sum - hi_t), -(lo_sum - lo_t)
+            if a < 0:
+                a, lo_a, hi_a = -a, -hi_a, -lo_a
+            lo, hi = -(-lo_a // a), hi_a // a  # ceil and floor of the quotients
+            d = self._domains[v]
+            if lo <= d.lo and d.hi <= hi:
+                continue
+            if max(lo, d.lo) > min(hi, d.hi):
+                self.integer_bound_contradictions += 1
+                return
+            if self._narrow_domain(v, max(lo, d.lo), min(hi, d.hi), tags):
+                self.integer_bound_narrowings += 1
+                narrowed = True
+        if narrowed:
+            self._integer_bound_rounds[i] += 1
+
+    def _integer_reading(
+        self, w: dict[Var, int], c0: int
+    ) -> tuple[list[tuple[Var, int, int, int]], int, int] | None:
+        """Rule IB's reading of c0 + sum w_x * x: ([(x, w, lo, hi)], Lo, Hi), or None if it may wrap.
+
+        Over the unit multiples k tried (1, -1, the inverse of each
+        coefficient), the one whose integer interval [Lo, Hi] lies within
+        (-p, p) and is narrowest; each term's (signed weight, lo, hi) is
+        for that k. Ties go to the smallest k, so the reading is
+        deterministic.
+        """
+        p = self.p
+        best = None
+        for k in sorted({1, p - 1} | {pow(c, p - 2, p) for c in w.values()}):
+            t = _signed(c0 * k % p, p)
+            lo_sum = hi_sum = t
+            terms = []
+            for v, c in w.items():
+                a = _signed(c * k % p, p)
+                d = self._domains[v]
+                lo_t, hi_t = (a * d.lo, a * d.hi) if a > 0 else (a * d.hi, a * d.lo)
+                terms.append((v, a, lo_t, hi_t))
+                lo_sum += lo_t
+                hi_sum += hi_t
+            if -p < lo_sum and hi_sum < p and (best is None or hi_sum - lo_sum < best[2] - best[1]):
+                best = (terms, lo_sum, hi_sum)
+        return best
 
     def _rule_s_pins(self, i: int) -> None:
         """Rule S' on premise i, whose variables are all ranged: pin the one-variable terms.
