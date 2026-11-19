@@ -279,3 +279,25 @@ def test_a_fact_from_a_lookup_activates_a_receive():
     L.assume(s, "r", [lookup(L.PC_LOOKUP, 100, "op", mult=1)], program={100: (1,)},
              memory=[receive(["a"], mult=["-", "f"])])
     assert s.interval("a")[:2] == (0, 255)
+
+
+def test_x0_reads_zero_only_when_trusted():
+    consts = L._value(solver(["a", "b", "ts"]))
+    x0 = receive(["a", "b"], aspace=L.REGISTER_AS, ptr=0)
+    assert [c.name for c in L.memory_cases(x0, consts)] == ["recv-bytes"]
+    assert [c.name for c in L.memory_cases(x0, consts, trust_x0=True)] == ["recv-bytes", "x0"]
+    # Another register, or x0's pointer in memory (address space 2): bytes only.
+    for other in (receive(["a"], aspace=L.REGISTER_AS, ptr=4), receive(["a"], aspace=2, ptr=0)):
+        assert [c.name for c in L.memory_cases(other, consts, trust_x0=True)] == ["recv-bytes"]
+
+
+def test_gated_x0_receive_gives_zero_data():
+    # beq against x0: the receive of rs2 = x0 is active once the flag is pinned.
+    s = solver(["a", "b", "f"], premises=[["f", "-", 1]])
+    L.assume(s, "r", [], memory=[receive(["a", "b"], mult=["-", "f"], aspace=1, ptr=0)],
+             trust_x0=True)
+    assert s.implies("a").__class__.__name__ == "Implied"
+    assert any(":x0:" in t for t in s.implies("b").solved)
+    t = solver(["a", "b", "f"], premises=[["f", "-", 1]])
+    L.assume(t, "r", [], memory=[receive(["a", "b"], mult=["-", "f"], aspace=1, ptr=0)])
+    assert t.implies("a").__class__.__name__ == "Unknown"
