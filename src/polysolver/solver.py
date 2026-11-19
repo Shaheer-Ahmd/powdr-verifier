@@ -58,15 +58,17 @@ Rules that add to the store, each a local implication:
   hold. A premise over ranged variables that reads as a sum of non-negative
   terms whose integer value cannot reach p gives a_i = 0 for each linear
   term, and x = -t/w for each square (w*x + t)^2 over one variable.
-- IB (integer bounds): a linear premise over ranged variables, times a
-  unit k and read with signed integers t + sum w_x * x, whose integer
-  value stays within (-p, p) over the ranges, is 0 as an integer, as a
-  multiple of p below p in absolute value. Each term w_x * x is then minus
-  the others, which narrows x's range: c0 + 256*c1 + 65536*c2 = K pins
-  the digits of K. 0 outside that integer interval is a contradiction.
-  The members of a one-hot group (O's index) count as one term, whose
-  value is the weight of the member that is on: a member whose weight is
-  outside the term's range is 0, and the last one left is 1.
+- IB (integer bounds): a linear premise over ranged variables that
+  cannot wrap around p is an equation between integers, and each of its
+  terms is then bounded by the others. Example: c0 + 256*c1 + 65536*c2 =
+  16776736 with c0, c1 bytes and c2 in {0, 255}. The left side is at most
+  16777215 < p, so the equation holds over the integers, and its digits
+  follow: c2 = 255, then c1 = 254, then c0 = 32. In general: read each
+  coefficient as a small signed integer; over the ranges the sum lies in
+  some [lo, hi]; if -p < lo and hi < p, the only multiple of p in there is
+  0, so the integer sum is 0. A one-hot group's members count as one term
+  whose value is the weight of the member that is on, so a member whose
+  weight cannot fit is 0.
 - Collapse: a domain with one value v gives x = v, which goes into Sol.
 - Checked equation: x = t (add_solved) goes into Sol only once rule N or S
   proves x - t.
@@ -157,9 +159,9 @@ Termination: domains only shrink and a variable is substituted at most
 once, so there are finitely many changes. Each one puts a waiting
 equation back at most once, and an accepted one is done, so the work list
 runs empty. C runs at most once per check, within CASE_SPLIT_GROUP_CAP
-cases and CASE_SPLIT_NODE_CAP values tried. IB narrows from one premise
-at most INTEGER_BOUNDS_CAP times, which bounds the rounds a chain of
-premises can ripple through ranges that are large but finite.
+cases and CASE_SPLIT_NODE_CAP values tried. IB may narrow a range by
+only 1 at a time, back and forth along a chain of premises, so it
+narrows from one premise at most INTEGER_BOUNDS_CAP times.
 """
 
 from __future__ import annotations
@@ -190,8 +192,9 @@ FORK_PREMISE_CAP = 200
 QUOTIENT_CAP = 3
 # Rule I splits on each open guard: at most this many forks deep.
 COND_CAP = 6
-# Rule IB narrows domains from one premise at most this many times (each
-# narrowing queues the premise again, so a chain of premises can ripple).
+# Rule IB narrows domains from one premise at most this many times. Each
+# narrowing queues the premises over that variable again, so a chain of
+# premises can pass narrowings back and forth.
 INTEGER_BOUNDS_CAP = 64
 
 
@@ -308,6 +311,31 @@ class _Domain(NamedTuple):
     hi: int
     values: frozenset[int] | None  # a finite set; lo and hi are then its min and max
     tags: list[str]  # the premises and ranges it rests on
+
+
+class _SumTerm(NamedTuple):
+    """One term of rule IB's integer sum, and the interval its integer value lies in.
+
+    A variable term w * x has ``weights`` {x: w} and ``group`` None; its
+    value lies between w * x.lo and w * x.hi. A group term is the part
+    sum w_m * m of the sum over the members of a one-hot group (``group``
+    is the group's premise id; a member not in the sum has weight 0).
+    Exactly one member is 1, so its value is that member's weight.
+    """
+
+    weights: dict[Var, int]  # signed integers
+    group: int | None
+    lo: int
+    hi: int
+
+
+class _IntegerSum(NamedTuple):
+    """A premise read by rule IB as an integer: const + the terms' values."""
+
+    const: int
+    terms: list[_SumTerm]
+    lo: int  # const + the terms' lo: the least value the sum can take
+    hi: int  # const + the terms' hi: the greatest
 
 
 @dataclass
@@ -717,7 +745,7 @@ class PolySolver:
                 self.pinned += 1
 
     def propagate(self) -> int:
-        """Apply the store rules (D, O, S', IB) until nothing changes (_run_queue); return how many pinned."""
+        """Run the store rules (D, O, S', IB) until nothing changes; return how many pinned."""
         before = self.pinned + self.constants_solved
         self._run_queue()
         self.propagate_pins.append(self.pinned + self.constants_solved - before)
@@ -1852,150 +1880,161 @@ class PolySolver:
             self._rule_ib(i)
 
     def _rule_ib(self, i: int) -> None:
-        """Rule IB on premise i, whose variables are all ranged: the sum is 0 as an integer.
+        """Rule IB: read linear premise i as an integer equation, and narrow its variables.
 
-        Premise: i reads c_0 + sum c_x * x (_linear) over at least two
-        variables. For a unit multiple k (1, -1 or the inverse of a
-        coefficient), t and w_x are k*c_0 and k*c_x read as signed integers
-        (_signed). The integer E = t + sum w_x * [x], with [x] the
-        representative, is congruent to k times the premise, so to 0 mod p.
-        Each term w_x * [x] lies in [lo_x, hi_x], read off x's domain, and E
-        in [Lo, Hi] = [t + sum lo_x, t + sum hi_x] (as rule Itv); the k with
-        the narrowest [Lo, Hi] is used. Side condition: -p < Lo and Hi < p.
-        Then E is a multiple of p of absolute value below p, so E = 0
-        (rule_IB). Each term is then minus the rest: w_x * [x] lies in
-        [-(Hi - hi_x), -(Lo - lo_x)] (term_bounds), and dividing by w_x
-        with rounding inwards gives x's new range (rule_IB_narrow).
+        Example: x + 2y - 5 = 0 with x in [0, 3] and y in [0, 255]. As an
+        integer, x + 2y - 5 lies in [-5, 508], well inside (-p, p), and it
+        is a multiple of p (it is 0 in F_p), so it is 0. Then 2y = 5 - x
+        lies in [2, 5], so y is in [1, 2]. The premise is queued again, and
+        now x = 5 - 2y lies in [1, 3].
 
-        Groups: the members of a one-hot group g (O's index, re-read now)
-        with two or more of them in i count as one term sum_m w_m * [m]
-        (0 for a member not in i). Exactly one member is 1, so the term is
-        the weight of that member, one of those that can still be 1
-        (group_term_bounds). A member whose weight is outside the term's
-        range from term_bounds is 0 (rule_IB_group_off); one member left is
-        1 (rule_IB_group_on). Groups are taken disjoint, lowest id first.
+        The steps:
+        1. _integer_sum reads the premise as an integer sum: each
+           coefficient becomes a small signed integer, and each term's value
+           lies in an interval read off the domains, so the sum lies in
+           [lo, hi]. The integer sum is congruent to the premise, so it is
+           a multiple of p. If -p < lo and hi < p, that multiple is 0 (Lean:
+           rule_IB). If 0 is not even in [lo, hi], no model has the
+           premises (a contradiction): nothing is used.
+        2. The sum being 0, each term equals minus the other terms, which
+           lie in [lo - term.lo, hi - term.hi]. So the term lies in
+           [term.hi - hi, term.lo - lo] (term_bounds).
+        3. _narrow_term makes that a domain: for w * x, x's range divided
+           by w, rounded inwards (rule_IB_narrow); for a group term, the
+           members whose weight is outside the bound are 0.
 
-        Conclusions, through _narrow_domain only. 0 outside [Lo, Hi], or a
-        range or group that comes out empty, means the premises contradict
-        each other: nothing is used. Tags: the premise, the groups used,
-        and the domains of every variable read. At most INTEGER_BOUNDS_CAP
-        narrowing rounds per premise (a policy: each narrowing queues the
-        premise again).
+        One-hot groups (rule O's) make shift amounts work: in
+        32 q + bit + 8 limb = 31 with q in [0, 7], bit = sum_i i * b_i and
+        limb = sum_j j * l_j over one-hot markers, step 2 gives q = 0, then
+        8 limb in [24, 31], so l_3 = 1, then bit = 7, so b_7 = 1.
+
+        Every narrowing goes through _narrow_domain, tagged with the
+        premise, the groups used and the domains read, and queues the
+        premises over the variable again: that is how a narrowing passes
+        along a chain of premises. At most INTEGER_BOUNDS_CAP narrowing
+        rounds per premise (a policy).
         """
         lin = self._linear(self._premise_key(i))
         if lin is None or len(lin[0]) < 2:
-            return  # one variable: rule D's
+            return  # not linear, or one variable (rule D's)
         if self._integer_bound_rounds[i] >= INTEGER_BOUNDS_CAP:
             return
-        w, c0 = lin
-        if any(v not in self._domains for v in w):
+        coeffs, c0 = lin
+        if any(x not in self._domains for x in coeffs):
             return
-        groups = self._ib_groups(i, w) if self._use_one_hot else []
-        reading = self._integer_reading(w, c0, groups)
-        if reading is None:
-            return
-        terms, group_terms, lo_sum, hi_sum = reading
-        if lo_sum > 0 or hi_sum < 0:
+        groups = self._ib_groups(i, coeffs) if self._use_one_hot else []
+        total = self._integer_sum(coeffs, c0, groups)
+        if total is None:
+            return  # it may wrap around p
+        if not total.lo <= 0 <= total.hi:
             self.integer_bound_contradictions += 1
             return
-        read = set(w).union(*(members for _, members in groups))
+        read = set(coeffs).union(*(members for _, members in groups))
         tags = self._premise_tags(i) + [t for g, _ in groups for t in self._premise_tags(g)]
         tags += self._domain_tags(sorted(read, key=self.table.name))
         narrowed = False
-        for v, a, lo_t, hi_t in terms:
-            # a * [v] = -(t + the other terms), each of those within its interval.
-            lo_a, hi_a = -(hi_sum - hi_t), -(lo_sum - lo_t)
-            if a < 0:
-                a, lo_a, hi_a = -a, -hi_a, -lo_a
-            lo, hi = -(-lo_a // a), hi_a // a  # ceil and floor of the quotients
-            d = self._domains[v]
-            if lo <= d.lo and d.hi <= hi:
-                continue
-            if max(lo, d.lo) > min(hi, d.hi):
+        for term in total.terms:
+            # term = -(the other terms), and those lie in [total.lo - term.lo, total.hi - term.hi].
+            changed = self._narrow_term(term, term.hi - total.hi, term.lo - total.lo, tags)
+            if changed is None:
                 self.integer_bound_contradictions += 1
                 return
-            if self._narrow_domain(v, max(lo, d.lo), min(hi, d.hi), tags):
-                self.integer_bound_narrowings += 1
-                narrowed = True
-        for weights, can_be_on, lo_t, hi_t in group_terms:
-            lo_a, hi_a = -(hi_sum - hi_t), -(lo_sum - lo_t)
-            left = [m for m in can_be_on if lo_a <= weights[m] <= hi_a]
-            if not left:
-                self.integer_bound_contradictions += 1
-                return
-            for m in can_be_on:
-                if m not in left and self._narrow_domain(m, 0, 0, tags):
-                    self.integer_bound_narrowings += 1
-                    narrowed = True
-            if len(left) == 1 and self._narrow_domain(left[0], 1, 1, tags):
-                self.integer_bound_narrowings += 1
-                narrowed = True
+            narrowed |= changed
         if narrowed:
             self._integer_bound_rounds[i] += 1
 
-    def _ib_groups(self, i: int, w: dict[Var, int]) -> list[tuple[int, list[Var]]]:
-        """The one-hot groups rule IB reads as one term in premise i: [(group id, members)].
+    def _narrow_term(self, term: _SumTerm, lo: int, hi: int, tags: list[str]) -> bool | None:
+        """Narrow the domains so that rule IB's ``term`` lies in [lo, hi]: True if any changed.
 
-        Each is re-read now, as rule O's selector part does (unit weights,
-        sum 1, every member in [0, 1]); it must have two or more members in
-        i, share none with a group taken before it, and not be i itself.
+        None if no value fits (the premises contradict each other); then
+        nothing is narrowed.
+        """
+        if term.group is None:
+            ((x, w),) = term.weights.items()
+            # w * x in [lo, hi]: x in [lo / w, hi / w], rounded inwards
+            # (with the ends swapped if w < 0).
+            if w < 0:
+                w, lo, hi = -w, -hi, -lo
+            d = self._domains[x]
+            new_lo, new_hi = max(d.lo, -(-lo // w)), min(d.hi, hi // w)  # ceil, floor
+            if new_lo > new_hi:
+                return None
+            changed = self._narrow_domain(x, new_lo, new_hi, tags)
+            self.integer_bound_narrowings += changed
+            return changed
+        # A group term is the weight of the member that is 1: that member's
+        # weight is in [lo, hi], and every other member is 0.
+        can_be_on = [m for m in term.weights if self._domains[m].hi >= 1]
+        fits = [m for m in can_be_on if lo <= term.weights[m] <= hi]
+        if not fits:
+            return None
+        changed = False
+        for m in can_be_on:
+            if m not in fits:
+                changed |= self._narrow_domain(m, 0, 0, tags)
+        if len(fits) == 1:
+            changed |= self._narrow_domain(fits[0], 1, 1, tags)
+        self.integer_bound_narrowings += changed
+        return changed
+
+    def _ib_groups(self, i: int, coeffs: dict[Var, int]) -> list[tuple[int, list[Var]]]:
+        """The one-hot groups whose members rule IB counts as one term in premise i.
+
+        Returns [(the group's premise id, its members)]. A group counts if
+        two or more of its members are in premise i, it is not premise i
+        itself, and it is still a group when re-read now, as rule O's
+        selector part does (unit weights, sum 1, every member in [0, 1]).
+        Groups must not share members: the first, lowest id, is taken.
         """
         out: list[tuple[int, list[Var]]] = []
         taken: set[Var] = set()
-        for g in sorted({g for v in w for g in self._group_index.get(v, ())} - {i}):
+        for g in sorted({g for x in coeffs for g in self._group_index.get(x, ())} - {i}):
             group = self._linear(self._premise_key(g))
             if group is None or group[1] != self.p - 1 or not self._is_group(*group):
                 continue
             members = sorted(group[0], key=self.table.name)
-            if len(w.keys() & group[0].keys()) < 2 or taken.intersection(members):
+            if len(coeffs.keys() & group[0].keys()) < 2 or taken.intersection(members):
                 continue
             out.append((g, members))
             taken.update(members)
         return out
 
-    def _integer_reading(
-        self, w: dict[Var, int], c0: int, groups: list[tuple[int, list[Var]]] = ()
-    ) -> tuple[list, list, int, int] | None:
-        """Rule IB's reading of c0 + sum w_x * x: (terms, group terms, Lo, Hi), or None if it may wrap.
+    def _integer_sum(
+        self, coeffs: dict[Var, int], c0: int, groups: list[tuple[int, list[Var]]] = ()
+    ) -> _IntegerSum | None:
+        """The premise c0 + sum c_x * x read as an integer sum that cannot wrap around p, or None.
 
-        terms: [(x, w, lo, hi)] for the variables outside ``groups``.
-        group terms: [({member: w}, members that can be 1, lo, hi)], with
-        lo and hi the least and greatest weight of those that can be 1.
-        Over the unit multiples k tried (1, -1, the inverse of each
-        coefficient), the one whose integer interval [Lo, Hi] lies within
-        (-p, p) and is narrowest; every weight is for that k. Ties go to the
-        smallest k, so the reading is deterministic. None also when a group
-        has no member that can be 1 (a contradiction: nothing is used).
+        Each field value is read as the integer in (-p/2, p/2) congruent to
+        it (_signed), so the integer sum is congruent to the premise. Small
+        coefficients may need a scaling first: x/2 + y/2 - 3 reads with
+        huge integers, but times 2 it is x + y - 6. So the premise is also
+        read times -1 and times the inverse of each coefficient, and the
+        reading whose interval [lo, hi] is narrowest is kept, if it lies
+        within (-p, p). (Ties go to the smallest multiplier, so the choice
+        is deterministic.) The members of ``groups`` form one term each;
+        a group none of whose members can be 1 is a contradiction: None.
         """
         p = self.p
         grouped = {m for _, members in groups for m in members}
         best = None
-        for k in sorted({1, p - 1} | {pow(c, p - 2, p) for c in w.values()}):
-            t = _signed(c0 * k % p, p)
-            lo_sum = hi_sum = t
+        for k in sorted({1, p - 1} | {pow(c, p - 2, p) for c in coeffs.values()}):
             terms = []
-            for v, c in w.items():
-                if v in grouped:
-                    continue
-                a = _signed(c * k % p, p)
-                d = self._domains[v]
-                lo_t, hi_t = (a * d.lo, a * d.hi) if a > 0 else (a * d.hi, a * d.lo)
-                terms.append((v, a, lo_t, hi_t))
-                lo_sum += lo_t
-                hi_sum += hi_t
-            group_terms = []
-            for _, members in groups:
-                weights = {m: _signed(w.get(m, 0) * k % p, p) for m in members}
-                can_be_on = [m for m in members if self._domains[m].hi >= 1]
-                if not can_be_on:
+            for x, c in coeffs.items():
+                if x not in grouped:
+                    w, d = _signed(c * k % p, p), self._domains[x]
+                    ends = (w * d.lo, w * d.hi)
+                    terms.append(_SumTerm({x: w}, None, min(ends), max(ends)))
+            for g, members in groups:
+                weights = {m: _signed(coeffs.get(m, 0) * k % p, p) for m in members}
+                on = [weights[m] for m in members if self._domains[m].hi >= 1]
+                if not on:
                     return None
-                lo_t = min(weights[m] for m in can_be_on)
-                hi_t = max(weights[m] for m in can_be_on)
-                group_terms.append((weights, can_be_on, lo_t, hi_t))
-                lo_sum += lo_t
-                hi_sum += hi_t
-            if -p < lo_sum and hi_sum < p and (best is None or hi_sum - lo_sum < best[3] - best[2]):
-                best = (terms, group_terms, lo_sum, hi_sum)
+                terms.append(_SumTerm(weights, g, min(on), max(on)))
+            const = _signed(c0 * k % p, p)
+            lo = const + sum(t.lo for t in terms)
+            hi = const + sum(t.hi for t in terms)
+            if -p < lo and hi < p and (best is None or hi - lo < best.hi - best.lo):
+                best = _IntegerSum(const, terms, lo, hi)
         return best
 
     def _rule_s_pins(self, i: int) -> None:

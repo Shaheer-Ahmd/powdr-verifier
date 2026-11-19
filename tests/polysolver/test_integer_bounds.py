@@ -27,6 +27,13 @@ def span(s, x):
     return lo, hi
 
 
+def test_the_docstring_example():
+    # _rule_ib's: x + 2y - 5 = 0, x in [0, 3], y in [0, 255]: y in [1, 2],
+    # then x in [1, 3] (the models are x = 3, y = 1 and x = 1, y = 2).
+    s = solver(["x", "y"], [("p", sub(add("x", mul(2, "y")), 5))], [("x", 0, 3), ("y", 0, 255)])
+    assert span(s, "y") == (1, 2) and span(s, "x") == (1, 3)
+
+
 def test_immediate_digits():
     # c0 + 256 c1 + 65536 c2 = 16776736 with c0, c1 bytes and c2 in {0, 255}:
     # the base-256 digits of the immediate.
