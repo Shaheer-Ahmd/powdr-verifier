@@ -1,8 +1,10 @@
 """Mapping and sweep on real guest-keccak dumps, plus a synthetic mapping gap."""
 import pytest
 
+from src.polysolver import VarTable
+from src.redesign.adapter import reference_solver
 from src.redesign.check import check, check_step
-from src.redesign.circuit import Circuit, byte_ranges, load_step, substitute
+from src.redesign.circuit import Circuit, load_step, substitute
 from src.redesign.mapping import MissingDefinition
 from src.redesign.sweep import hint_form
 
@@ -159,8 +161,10 @@ def test_soundness_opposite_polarity_is_normalized():
 
 def test_byte_ranges_are_bare_receive_limbs():
     after = load_step("keccak", "2106332", "009")
-    names = {x for x, _, _ in byte_ranges(after)}
-    assert {"a__0_3@105", "a__3_3@108"} <= names
+    s = reference_solver(VarTable(), after)
+    for x in ("a__0_3@105", "a__3_3@108"):
+        assert s.interval(x)[:2] == (0, 255)
+    assert reference_solver(VarTable(), after, use_ranges=False).interval("a__0_3@105") is None
 
 
 @pytest.mark.parametrize(
