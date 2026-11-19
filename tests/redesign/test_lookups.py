@@ -301,3 +301,18 @@ def test_gated_x0_receive_gives_zero_data():
     t = solver(["a", "b", "f"], premises=[["f", "-", 1]])
     L.assume(t, "r", [], memory=[receive(["a", "b"], mult=["-", "f"], aspace=1, ptr=0)])
     assert t.implies("a").__class__.__name__ == "Unknown"
+
+
+def test_a_range_check_on_an_expression_gives_a_named_range():
+    # [x + 2y, 3]: no column holds x + 2y, so a fresh name does; rule IB then
+    # narrows x and y from it.
+    s = solver(["x", "y"], ranges=[("x", 255), ("y", 255)])
+    L.assume(s, "r", [lookup(L.VARIABLE_RANGE_CHECKER, ["x", "+", [2, "*", "y"]], 3)])
+    assert s.interval("y")[:2] == (0, 3) and s.interval("x")[:2] == (0, 7)
+    # Not for a gated lookup (a range cannot be gated), nor without lookup ranges.
+    t = solver(["x", "y", "m"], ranges=[("x", 255), ("y", 255)])
+    L.assume(t, "r", [lookup(L.VARIABLE_RANGE_CHECKER, ["x", "+", "y"], 3, mult="m")])
+    assert t.interval("x")[:2] == (0, 255)
+    u = solver(["x", "y"], ranges=[("x", 255), ("y", 255)])
+    L.assume(u, "r", [lookup(L.VARIABLE_RANGE_CHECKER, ["x", "+", "y"], 3)], ranges=False)
+    assert u.interval("x")[:2] == (0, 255)

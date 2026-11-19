@@ -15,7 +15,9 @@ rule I, and then decided in each case.
 The store:
 - P: premises, polynomials each read as "= 0" (add_premise). Trusted.
 - R: ranges lo <= x <= hi on the integer representative of x (add_range).
-  Trusted.
+  Trusted. A range on an expression e (add_range_of) is kept as a fresh
+  variable r with the premise r - e and the range on r: r is a name for e,
+  so every model extends by r := e.
 - Dom: per variable, lo <= x <= hi and optionally a finite set of values,
   with tags naming the premises, ranges and solved equations it rests on.
 - Sol: solved equations x = t, from a checked equation (add_solved) or
@@ -486,6 +488,30 @@ class PolySolver:
         (v,) = self._declared_vars(x, "range")
         self._narrow_domain(v, lo, hi, [tag])
         self._substitute_pins()
+
+    def add_range_of(self, e: Expr, lo: int, hi: int, tag: str) -> str:
+        """Assert ``lo <= e <= hi`` for an expression; return the name that holds the range.
+
+        A bare name gets the range itself (add_range). Otherwise a fresh
+        variable r, named after ``tag``, is declared with the premise
+        r - e = 0 and the range lo <= r <= hi, both under ``tag``. r is a
+        name for e: every model extends by r := e, so the premise removes
+        no model, and the range on r is the caller's fact about e. Rules
+        read it like any premise and range; rule IB, e.g., narrows e's
+        variables from it. Queries never mention r (it is not the caller's).
+        """
+        if isinstance(e, str):
+            self.add_range(e, lo, hi, tag)
+            return e
+        self._declared_vars(e, "range")  # e's variables must be the caller's
+        name = f"#range:{tag}"
+        v = self.table.var(name)
+        if v in self.declared:
+            raise ValueError(f"{name} is already declared")
+        self.declared = self.declared | {v}
+        self.add_premise([name, "-", e], tag)
+        self.add_range(name, lo, hi, tag)
+        return name
 
     def add_solved(self, x: str, t: Expr, tag: str) -> Verdict:
         """add_solved_all with the one equation ``x = t``."""
