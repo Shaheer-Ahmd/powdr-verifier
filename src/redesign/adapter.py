@@ -5,7 +5,7 @@ from __future__ import annotations
 from src.polysolver import Expr, PolySolver, VarTable
 
 from . import lookups
-from .circuit import Circuit, byte_ranges
+from .circuit import MEMORY_BUS, Circuit
 from .execution import execution_facts
 
 HINT_TAG = "hint:"  # tag prefix of powdr's substitutions, in verdicts and solved_log
@@ -50,6 +50,11 @@ def reference_solver(
     ``use_lookup_ranges`` takes their bounds as ranges (a bare variable and
     a known nonzero multiplicity), ``use_lookup_facts`` their identities as
     premises, gated by the multiplicity (M4i).
+    ``use_ranges``: a memory receive's data limbs are bytes (trusted,
+    MEMORY_RECV_BYTES), once its multiplicity is known to be -1. In Before
+    that is -(sum of opcode flags), -1 only after the flags are pinned, so
+    lookups.assume reads the receives with the lookups (memory_cases), in
+    the loop that propagates.
     ``trust_execution`` adds the APC execution assumption (execution.py):
     entry at ``entry_pc``, every instruction runs, and each execution-bus
     send equals the next receive. These are trusted, not derived.
@@ -69,9 +74,6 @@ def reference_solver(
     )
     for i, c in enumerate(ref.constraints):
         s.add_premise(c, tag=f"{ref.label}:c{i}")
-    if use_ranges:
-        for x, lo, hi in byte_ranges(ref):
-            s.add_range(x, lo, hi, tag=f"{ref.label}:bytes:{x}")
     if trust_execution:
         for name, e in execution_facts(ref, entry_pc, s.p):
             s.add_premise(e, tag=f"{ref.label}:exec:{name}")
@@ -85,6 +87,8 @@ def reference_solver(
         ranges=use_lookup_ranges,
         facts=use_lookup_facts,
         program=program if use_program_facts and program else None,
+        memory=[bi for bi in ref.bus_interactions if bi["id"] == MEMORY_BUS],
+        memory_ranges=use_ranges,
     )
     if hints:
         s.add_solved_all([(x, t, f"{HINT_TAG}{x}") for x, t in hints])

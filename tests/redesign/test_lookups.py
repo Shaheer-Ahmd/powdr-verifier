@@ -240,3 +240,42 @@ def test_conditional_mult_is_decided_case_by_case():
 def test_conditional_mult_with_a_wrong_definition_is_not_proved():
     s, bi, defs = one_limb_comparator(flag_if_one=True)
     assert L.prove(s, bi, defs) is None
+
+
+# ------------------------------------------------------------ memory (trusted)
+
+
+def receive(data, mult=("-", 1), aspace=2, ptr="ptr"):
+    """A memory interaction [address_space, pointer, data..., timestamp]."""
+    m = list(mult) if isinstance(mult, tuple) else mult
+    return {"id": L.MEMORY_BUS, "mult": m, "args": [aspace, ptr, *data, "ts"]}
+
+
+def test_memory_cases_need_a_receive():
+    _consts = L._value(solver(["a", "b", "m", "ptr", "ts"]))  # constants only: nothing is known
+    assert [c.name for c in L.memory_cases(receive(["a", "b"], mult=P - 1), _consts)] == ["recv-bytes"]
+    assert L.memory_cases(receive(["a"], mult=1), _consts) == []  # a send
+    assert L.memory_cases(receive(["a"], mult="m"), _consts) == []  # not known to be -1
+    (c,) = L.memory_cases(receive(["a", "b"]), _consts)
+    assert not c.exact and c.row == (Bounded("a", 255), Bounded("b", 255))
+
+
+def test_gated_receive_gives_bytes_once_its_flag_is_pinned():
+    # mult = -f: the receive is active only where the opcode flag f is 1.
+    s = solver(["a", "b", "f"])
+    L.assume(s, "r", [], memory=[receive(["a", "b"], mult=["-", "f"])])
+    assert s.interval("a") is None  # f unknown: no range
+    t = solver(["a", "b", "f"], premises=[["f", "-", 1]])
+    L.assume(t, "r", [], memory=[receive(["a", "b"], mult=["-", "f"])])
+    assert t.interval("a")[:2] == (0, 255) and t.interval("b")[:2] == (0, 255)
+    u = solver(["a", "b", "f"], premises=[["f", "-", 1]])
+    L.assume(u, "r", [], memory=[receive(["a", "b"], mult=["-", "f"])], memory_ranges=False)
+    assert u.interval("a") is None
+
+
+def test_a_fact_from_a_lookup_activates_a_receive():
+    # The PcLookup's program row pins the flag, which makes the receive active.
+    s = solver(["op", "f", "a"], premises=[["f", "-", "op"]])
+    L.assume(s, "r", [lookup(L.PC_LOOKUP, 100, "op", mult=1)], program={100: (1,)},
+             memory=[receive(["a"], mult=["-", "f"])])
+    assert s.interval("a")[:2] == (0, 255)
