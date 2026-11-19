@@ -48,6 +48,7 @@ def check_step(
     trust_execution: bool = True,
     use_program_facts: bool = True,
     use_recipe_witness: bool = True,
+    use_integer_bounds: bool = True,
 ) -> list[Report]:
     """Completeness: Before is the reference. Soundness: After is.
 
@@ -74,6 +75,7 @@ def check_step(
             use_nowrap_pins,
             use_lookup_ranges,
             use_lookup_facts,
+            integer_bounds=use_integer_bounds,
             **trusted,
         )
         m = completeness_mapping(before, after, subs)
@@ -89,6 +91,7 @@ def check_step(
             nowrap_pins=use_nowrap_pins,
             use_lookup_ranges=use_lookup_ranges,
             use_lookup_facts=use_lookup_facts,
+            integer_bounds=use_integer_bounds,
             **trusted,
         )
         m = soundness_mapping(after, before, subs, solver, use_recipe_witness)
@@ -116,6 +119,7 @@ def check(
     trust_execution: bool = True,
     use_program_facts: bool = True,
     use_recipe_witness: bool = True,
+    use_integer_bounds: bool = True,
 ) -> list[Report]:
     before = load_step(group, block, step_from, root)
     after = load_step(group, block, step_to, root)
@@ -139,4 +143,5 @@ def check(
         trust_execution,
         use_program_facts,
         use_recipe_witness,
+        use_integer_bounds=use_integer_bounds,
     )

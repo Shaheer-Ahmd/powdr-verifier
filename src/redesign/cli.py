@@ -66,6 +66,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="skip rule S' (pin the summands of a ranged sum that cannot wrap to 0)",
     )
     c.add_argument(
+        "--no-integer-bounds",
+        action="store_true",
+        help="skip rule IB (a linear premise over ranged variables that cannot wrap"
+        " narrows their ranges)",
+    )
+    c.add_argument(
         "--no-lookup-ranges",
         action="store_true",
         help="take no ranges from the reference's own range and bitwise lookups"
@@ -136,6 +142,12 @@ def _build_parser() -> argparse.ArgumentParser:
         "--no-nowrap-pins",
         action="store_true",
         help="skip rule S' (pin the summands of a ranged sum that cannot wrap to 0)",
+    )
+    s.add_argument(
+        "--no-integer-bounds",
+        action="store_true",
+        help="skip rule IB (a linear premise over ranged variables that cannot wrap"
+        " narrows their ranges)",
     )
     s.add_argument(
         "--no-lookup-ranges",
@@ -354,6 +366,7 @@ def _sweep(args, directions) -> int:
                 use_program_facts=not args.no_program_facts,
                 use_recipe_witness=not args.no_recipe_witness,
                 passes=args.passes,
+                use_integer_bounds=not args.no_integer_bounds,
                 on_pair=record if db else None,
             )
         except (ResolveError, FileNotFoundError):
@@ -449,6 +462,7 @@ def main(argv: list[str] | None = None) -> int:
             not args.no_trust_execution,
             not args.no_program_facts,
             not args.no_recipe_witness,
+            use_integer_bounds=not args.no_integer_bounds,
         )
     except (ResolveError, FileNotFoundError, MissingDefinition) as exc:
         print(f"redesign: {type(exc).__name__}: {exc}", file=sys.stderr)

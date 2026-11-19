@@ -26,6 +26,7 @@ def reference_solver(
     trust_execution: bool = True,
     program: dict[int, tuple[int, ...]] | None = None,
     use_program_facts: bool = True,
+    integer_bounds: bool = True,
 ) -> PolySolver:
     """Premises and ranges from the reference side only (the polarity rule).
 
@@ -41,6 +42,9 @@ def reference_solver(
     three values that the check cannot decide gets a case split over the
     variable's group (rule C). With ``nowrap_pins``, a premise that is a sum
     of ranged variables that cannot wrap pins each of them to 0 (rule S').
+    With ``integer_bounds``, a linear premise over ranged variables that
+    cannot wrap holds over the integers, and narrows each variable's range
+    (rule IB).
     The reference's own lookups hold for every witness (they are part of
     the reference circuit); lookups.assume reads them by their cases:
     ``use_lookup_ranges`` takes their bounds as ranges (a bare variable and
@@ -61,6 +65,7 @@ def reference_solver(
         one_hot=one_hot,
         case_split=case_split,
         nowrap_pins=nowrap_pins,
+        integer_bounds=integer_bounds,
     )
     for i, c in enumerate(ref.constraints):
         s.add_premise(c, tag=f"{ref.label}:c{i}")

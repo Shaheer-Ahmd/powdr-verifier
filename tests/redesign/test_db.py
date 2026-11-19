@@ -27,10 +27,14 @@ def _record_run(db, group, blocks, **kw):
 
 @pytest.fixture(scope="module")
 def recorded(tmp_path_factory):
-    """One small block in full, and 2100224's solver steps with and without rule O."""
+    """One small block in full, and 2100224's solver steps with and without rule O.
+
+    Rule IB is off in the 2100224 runs, as in test_opcode_flags_pinned_by_one_hot,
+    whose counts these share: it would decide much of what rule O leaves.
+    """
     db = SweepDB(tmp_path_factory.mktemp("db") / "sweeps.db")
     small = _record_run(db, "keccak", ["2106332"])
-    solver = {"passes": ["solver"], "directions": ("completeness",)}
+    solver = {"passes": ["solver"], "directions": ("completeness",), "use_integer_bounds": False}
     on = _record_run(db, "keccak", ["2100224"], **solver)
     off = _record_run(db, "keccak", ["2100224"], use_one_hot=False, **solver)
     yield db, small, on, off
