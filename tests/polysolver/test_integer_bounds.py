@@ -159,3 +159,85 @@ def _monomial(s, mono, env):
     for v, e in mono:
         out *= env[s.table.name(v)] ** e
     return out
+
+
+# ------------------------------------------------------------ groups
+
+BITS = [f"b{i}" for i in range(8)]
+LIMBS = [f"l{j}" for j in range(4)]
+
+
+def shift_amount(marker_ranges=False, **kw):
+    """A right shift by 31: 32 q = 31 - bit - 8 limb, with one-hot markers.
+
+    bit = sum i * b_i and limb = sum j * l_j, each marker group sums to 1,
+    and q in [0, 7] (the range check on the quotient).
+    """
+    premises = [(f"bool:{x}", mul(x, sub(x, 1))) for x in BITS + LIMBS]
+    premises += [("bits", sub(add(*BITS), 1)), ("limbs", sub(add(*LIMBS), 1))]
+    amount = add(*(mul(i, b) for i, b in enumerate(BITS) if i),
+                 *(mul(8 * j, l) for j, l in enumerate(LIMBS) if j))
+    premises.append(("shift", sub(add(mul(32, "q"), amount), 31)))
+    ranges = [("q", 0, 7)] + ([(x, 0, 1) for x in BITS + LIMBS] if marker_ranges else [])
+    return solver(BITS + LIMBS + ["q"], premises, ranges, **kw)
+
+
+def test_groups_pin_the_shift_markers():
+    # q = 0 (32 q <= 31), so bit + 8 limb = 31: limb is 3 (8 limb in [24, 31])
+    # and bit is 7.
+    s = shift_amount()
+    for x, v in (("q", 0), ("b7", 1), ("l3", 1), ("b0", 0), ("l0", 0)):
+        assert isinstance(s.implies(sub(x, v)), Implied), x
+    assert {"bits", "limbs", "shift"} <= set(s.implies(sub("b7", 1)).solved)
+
+
+def test_without_groups_the_markers_stay_open():
+    # The markers in [0, 1] one by one: q = 0, but bit + 8 limb = 31 has many fits.
+    s = shift_amount(marker_ranges=True, one_hot=False)
+    assert isinstance(s.implies("q"), Implied)
+    assert isinstance(s.implies(sub("b7", 1)), Unknown)
+
+
+def test_a_member_outside_the_range_is_off():
+    # exactly one of f, g, h; 2 f + 5 g + 9 h + y = 6 with y in [0, 3]: the
+    # term is in [3, 6], so only g (5) fits: g = 1, f = h = 0, y = 1.
+    fl = ["f", "g", "h"]
+    premises = [(f"bool:{x}", mul(x, sub(x, 1))) for x in fl]
+    premises += [("one", sub(add(*fl), 1)),
+                 ("sum", sub(add(mul(2, "f"), mul(5, "g"), mul(9, "h"), "y"), 6))]
+    s = solver(fl + ["y"], premises, [("y", 0, 3)])
+    for x, v in (("g", 1), ("f", 0), ("h", 0), ("y", 1)):
+        assert isinstance(s.implies(sub(x, v)), Implied), x
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_groups_sound_on_a_small_field(seed):
+    # Over F_101: a group of three flags and a ranged y in a random linear
+    # premise. Every model stays inside the narrowed domains.
+    p = 101
+    rng = random.Random(seed)
+    fl = ["f", "g", "h"]
+    lo = rng.randrange(0, 60)
+    ranges = {"y": (lo, lo + rng.choice([0, 2, 5, 20, 40]))}
+    w = {x: rng.randrange(0, p) for x in fl + ["y"]}
+    w["y"] = w["y"] or 1
+    c0 = rng.randrange(0, p)
+    premises = [(f"bool:{x}", mul(x, sub(x, 1))) for x in fl]
+    premises += [("one", sub(add(*fl), 1)),
+                 ("sum", add(c0, *(mul(c, x) for x, c in w.items() if c)))]
+    s = solver(fl + ["y"], premises, [("y", *ranges["y"])], p=p)
+    models = []
+    for on in fl:
+        for y in range(ranges["y"][0], ranges["y"][1] + 1):
+            env = {x: int(x == on) for x in fl} | {"y": y}
+            if (c0 + sum(c * env[x] for x, c in w.items())) % p == 0:
+                models.append(env)
+    for x in fl + ["y"]:
+        d = s._domains.get(s.table.var(x))
+        if d is not None:
+            assert all(d.lo <= m[x] <= d.hi for m in models), (x, d[:2], w, c0, ranges)
+        value = s._solved.get(s.table.var(x))
+        if value is not None:
+            for m in models:
+                got = sum(c * _monomial(s, mono, m) for mono, c in value.items()) % p
+                assert got == m[x], (x, value, m)

@@ -62,6 +62,9 @@ Rules that add to the store, each a local implication:
   multiple of p below p in absolute value. Each term w_x * x is then minus
   the others, which narrows x's range: c0 + 256*c1 + 65536*c2 = K pins
   the digits of K. 0 outside that integer interval is a contradiction.
+  The members of a one-hot group (O's index) count as one term, whose
+  value is the weight of the member that is on: a member whose weight is
+  outside the term's range is 0, and the last one left is 1.
 - Collapse: a domain with one value v gives x = v, which goes into Sol.
 - Checked equation: x = t (add_solved) goes into Sol only once rule N or S
   proves x - t.
@@ -1836,12 +1839,22 @@ class PolySolver:
         Then E is a multiple of p of absolute value below p, so E = 0
         (rule_IB). Each term is then minus the rest: w_x * [x] lies in
         [-(Hi - hi_x), -(Lo - lo_x)] (term_bounds), and dividing by w_x
-        with rounding inwards gives x's new range (div_bounds).
+        with rounding inwards gives x's new range (rule_IB_narrow).
+
+        Groups: the members of a one-hot group g (O's index, re-read now)
+        with two or more of them in i count as one term sum_m w_m * [m]
+        (0 for a member not in i). Exactly one member is 1, so the term is
+        the weight of that member, one of those that can still be 1
+        (group_term_bounds). A member whose weight is outside the term's
+        range from term_bounds is 0 (rule_IB_group_off); one member left is
+        1 (rule_IB_group_on). Groups are taken disjoint, lowest id first.
+
         Conclusions, through _narrow_domain only. 0 outside [Lo, Hi], or a
-        range that comes out empty, means the premises contradict each
-        other: nothing is used. Tags: the premise and the domains of its
-        variables. At most INTEGER_BOUNDS_CAP narrowing rounds per premise
-        (a policy: each narrowing queues the premise again).
+        range or group that comes out empty, means the premises contradict
+        each other: nothing is used. Tags: the premise, the groups used,
+        and the domains of every variable read. At most INTEGER_BOUNDS_CAP
+        narrowing rounds per premise (a policy: each narrowing queues the
+        premise again).
         """
         lin = self._linear(self._premise_key(i))
         if lin is None or len(lin[0]) < 2:
@@ -1851,14 +1864,17 @@ class PolySolver:
         w, c0 = lin
         if any(v not in self._domains for v in w):
             return
-        reading = self._integer_reading(w, c0)
+        groups = self._ib_groups(i, w) if self._use_one_hot else []
+        reading = self._integer_reading(w, c0, groups)
         if reading is None:
             return
-        terms, lo_sum, hi_sum = reading
+        terms, group_terms, lo_sum, hi_sum = reading
         if lo_sum > 0 or hi_sum < 0:
             self.integer_bound_contradictions += 1
             return
-        tags = self._premise_tags(i) + self._domain_tags(sorted(w, key=self.table.name))
+        read = set(w).union(*(members for _, members in groups))
+        tags = self._premise_tags(i) + [t for g, _ in groups for t in self._premise_tags(g)]
+        tags += self._domain_tags(sorted(read, key=self.table.name))
         narrowed = False
         for v, a, lo_t, hi_t in terms:
             # a * [v] = -(t + the other terms), each of those within its interval.
@@ -1875,35 +1891,85 @@ class PolySolver:
             if self._narrow_domain(v, max(lo, d.lo), min(hi, d.hi), tags):
                 self.integer_bound_narrowings += 1
                 narrowed = True
+        for weights, can_be_on, lo_t, hi_t in group_terms:
+            lo_a, hi_a = -(hi_sum - hi_t), -(lo_sum - lo_t)
+            left = [m for m in can_be_on if lo_a <= weights[m] <= hi_a]
+            if not left:
+                self.integer_bound_contradictions += 1
+                return
+            for m in can_be_on:
+                if m not in left and self._narrow_domain(m, 0, 0, tags):
+                    self.integer_bound_narrowings += 1
+                    narrowed = True
+            if len(left) == 1 and self._narrow_domain(left[0], 1, 1, tags):
+                self.integer_bound_narrowings += 1
+                narrowed = True
         if narrowed:
             self._integer_bound_rounds[i] += 1
 
-    def _integer_reading(
-        self, w: dict[Var, int], c0: int
-    ) -> tuple[list[tuple[Var, int, int, int]], int, int] | None:
-        """Rule IB's reading of c0 + sum w_x * x: ([(x, w, lo, hi)], Lo, Hi), or None if it may wrap.
+    def _ib_groups(self, i: int, w: dict[Var, int]) -> list[tuple[int, list[Var]]]:
+        """The one-hot groups rule IB reads as one term in premise i: [(group id, members)].
 
+        Each is re-read now, as rule O's selector part does (unit weights,
+        sum 1, every member in [0, 1]); it must have two or more members in
+        i, share none with a group taken before it, and not be i itself.
+        """
+        out: list[tuple[int, list[Var]]] = []
+        taken: set[Var] = set()
+        for g in sorted({g for v in w for g in self._group_index.get(v, ())} - {i}):
+            group = self._linear(self._premise_key(g))
+            if group is None or group[1] != self.p - 1 or not self._is_group(*group):
+                continue
+            members = sorted(group[0], key=self.table.name)
+            if len(w.keys() & group[0].keys()) < 2 or taken.intersection(members):
+                continue
+            out.append((g, members))
+            taken.update(members)
+        return out
+
+    def _integer_reading(
+        self, w: dict[Var, int], c0: int, groups: list[tuple[int, list[Var]]] = ()
+    ) -> tuple[list, list, int, int] | None:
+        """Rule IB's reading of c0 + sum w_x * x: (terms, group terms, Lo, Hi), or None if it may wrap.
+
+        terms: [(x, w, lo, hi)] for the variables outside ``groups``.
+        group terms: [({member: w}, members that can be 1, lo, hi)], with
+        lo and hi the least and greatest weight of those that can be 1.
         Over the unit multiples k tried (1, -1, the inverse of each
         coefficient), the one whose integer interval [Lo, Hi] lies within
-        (-p, p) and is narrowest; each term's (signed weight, lo, hi) is
-        for that k. Ties go to the smallest k, so the reading is
-        deterministic.
+        (-p, p) and is narrowest; every weight is for that k. Ties go to the
+        smallest k, so the reading is deterministic. None also when a group
+        has no member that can be 1 (a contradiction: nothing is used).
         """
         p = self.p
+        grouped = {m for _, members in groups for m in members}
         best = None
         for k in sorted({1, p - 1} | {pow(c, p - 2, p) for c in w.values()}):
             t = _signed(c0 * k % p, p)
             lo_sum = hi_sum = t
             terms = []
             for v, c in w.items():
+                if v in grouped:
+                    continue
                 a = _signed(c * k % p, p)
                 d = self._domains[v]
                 lo_t, hi_t = (a * d.lo, a * d.hi) if a > 0 else (a * d.hi, a * d.lo)
                 terms.append((v, a, lo_t, hi_t))
                 lo_sum += lo_t
                 hi_sum += hi_t
-            if -p < lo_sum and hi_sum < p and (best is None or hi_sum - lo_sum < best[2] - best[1]):
-                best = (terms, lo_sum, hi_sum)
+            group_terms = []
+            for _, members in groups:
+                weights = {m: _signed(w.get(m, 0) * k % p, p) for m in members}
+                can_be_on = [m for m in members if self._domains[m].hi >= 1]
+                if not can_be_on:
+                    return None
+                lo_t = min(weights[m] for m in can_be_on)
+                hi_t = max(weights[m] for m in can_be_on)
+                group_terms.append((weights, can_be_on, lo_t, hi_t))
+                lo_sum += lo_t
+                hi_sum += hi_t
+            if -p < lo_sum and hi_sum < p and (best is None or hi_sum - lo_sum < best[3] - best[2]):
+                best = (terms, group_terms, lo_sum, hi_sum)
         return best
 
     def _rule_s_pins(self, i: int) -> None:
