@@ -14,8 +14,10 @@ trusts it). Everything else reads the tables through it:
 - ``assume`` (premise side): the reference's lookups into P and R. For each
   Case whose ``when`` the solver entails, its Zero goals become premises
   (gated by mult unless mult is a known nonzero constant), its Bounded goals
-  ranges (only for a bare variable and a known nonzero mult: a range cannot
-  be gated). Sound by the => direction.
+  ranges (only for a known nonzero mult: a range cannot be gated). A bound
+  on an affine expression that is not a bare variable is a range on a fresh
+  name for it (PolySolver.add_range_of), which rule IB reads. Sound by the
+  => direction.
 - ``memory_cases``: memory receives are not lookups, but the trusted facts
   about them have the same shape (a receive, mult = -1, reads bytes), so
   ``assume`` reads them in the same loop: a fact that pins a receive's
@@ -378,14 +380,31 @@ def assume(
                     s.add_premise(e if known else [mult, "*", e],
                                   tag=f"{label}:{key}:{c.name}:{k}")
                     added = True
-                for g in c.row if use_ranges and known else ():
-                    x = _bare_variable(s, g.e) if isinstance(g, Bounded) else None
+                for k, g in enumerate(c.row if use_ranges and known else ()):
+                    if not isinstance(g, Bounded):
+                        continue
+                    x = _bare_variable(s, g.e)
                     if x is not None:
                         s.add_range(x, 0, g.hi, tag=f"{label}:{kind}:{x}")
+                        added = True
+                    elif _affine(s, g.e):
+                        s.add_range_of(g.e, 0, g.hi, tag=f"{label}:{kind}:{key}:{c.name}:{k}")
                         added = True
         if not added:
             return
         s.propagate()
+
+
+def _affine(s: PolySolver, e: Expr) -> bool:
+    """``e`` (under the solved equations) is affine in at least one variable.
+
+    The ranges on such expressions are the ones rule IB can read; a range on
+    a constant is either true or a contradiction, and says nothing new.
+    """
+    nf = s.normal_form(e)
+    if nf is None or all(mono == () for mono, _ in nf):
+        return False
+    return all(len(mono) <= 1 and (not mono or mono[0][1] == 1) for mono, _ in nf)
 
 
 def _bare_variable(s: PolySolver, e: Expr) -> str | None:

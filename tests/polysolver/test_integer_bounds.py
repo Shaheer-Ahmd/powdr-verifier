@@ -241,3 +241,41 @@ def test_groups_sound_on_a_small_field(seed):
             for m in models:
                 got = sum(c * _monomial(s, mono, m) for mono, c in value.items()) % p
                 assert got == m[x], (x, value, m)
+
+
+# ------------------------------------------------------------ ranges on expressions
+
+
+def test_a_range_on_an_expression_narrows_its_variables():
+    # x + 2y in [0, 3] with bytes x, y: y in [0, 1] and x in [0, 3] (by IB).
+    s = solver(["x", "y"], [], [("x", 0, 255), ("y", 0, 255)])
+    name = s.add_range_of(add("x", mul(2, "y")), 0, 3, "chk")
+    s.propagate()
+    assert name.startswith("#range:") and span(s, "y") == (0, 1) and span(s, "x") == (0, 3)
+    assert "chk" in s._domains[s.table.var("y")].tags
+    # A bare name gets the range itself.
+    assert s.add_range_of("x", 0, 2, "chk2") == "x" and span(s, "x") == (0, 2)
+
+
+def test_a_range_on_an_expression_needs_declared_variables_and_a_fresh_tag():
+    s = solver(["x", "y"], [], [])
+    with pytest.raises(Exception):
+        s.add_range_of(add("x", "z"), 0, 3, "chk")  # z is not the caller's
+    s.add_range_of(add("x", "y"), 0, 3, "chk")
+    with pytest.raises(ValueError):
+        s.add_range_of(add("x", mul(2, "y")), 0, 3, "chk")  # the same name again
+
+
+def test_shift_markers_from_a_range_check_on_the_amount():
+    # As 2100224: the quotient (31 - bit - 8 limb) / 32 is range-checked to 3
+    # bits; no column holds it.
+    inv32 = pow(32, P - 2, P)
+    premises = [(f"bool:{x}", mul(x, sub(x, 1))) for x in BITS + LIMBS]
+    premises += [("bits", sub(add(*BITS), 1)), ("limbs", sub(add(*LIMBS), 1))]
+    amount = add(*(mul(i, b) for i, b in enumerate(BITS) if i),
+                 *(mul(8 * j, l) for j, l in enumerate(LIMBS) if j))
+    s = solver(BITS + LIMBS, premises, [])
+    s.add_range_of(mul(inv32, sub(31, amount)), 0, 7, "lookup")
+    s.propagate()
+    for x, v in (("b7", 1), ("l3", 1), ("b0", 0)):
+        assert isinstance(s.implies(sub(x, v)), Implied), x
