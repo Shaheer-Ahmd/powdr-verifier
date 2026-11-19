@@ -57,6 +57,7 @@ VARIABLE_RANGE_CHECKER = 3  # [x, bits]: x < 2^bits
 BITWISE_LOOKUP = 6  # [x, y, z, op]: op 0 range-checks x, y; op 1 has z = x xor y
 TUPLE_RANGE_CHECKER = 7  # [x, y]: x < TUPLE_SIZES[0], y < TUPLE_SIZES[1]
 MEMORY_BUS = 1  # [address_space, pointer, data..., timestamp]; a receive has mult -1
+REGISTER_AS = 1  # RV32_REGISTER_AS: register x_i is at pointer 4 i
 # The rv32im default sizes (openvm default_range_tuple_checker_sizes), as in
 # openvm_tuple_range_checker.py. Other extensions (bigint) configure others.
 TUPLE_SIZES = (1 << 8, 8 * (1 << 8))
@@ -223,13 +224,19 @@ def _value(s: PolySolver, defs: Defs = NO_DEFS) -> Callable[[Expr], int | None]:
 # ------------------------------------------------------------ memory (trusted, premise side)
 
 
-def memory_cases(bi: dict, value: Callable[[Expr], int | None]) -> list[Case]:
+def memory_cases(
+    bi: dict, value: Callable[[Expr], int | None], trust_x0: bool = False
+) -> list[Case]:
     """The trusted facts about memory interaction ``bi``, as Cases for ``assume``.
 
     - recv-bytes: a receive (mult = -1) reads bytes. Every value written to
       memory is range-checked where it is written, so what is read back is
       a byte (the SMT pipeline's MEMORY_RECV_BYTES grant, gated the same way
       by mult = -1: an inactive receive's data is unconstrained).
+    - x0 (with ``trust_x0``): a receive from register x0 (address space 1,
+      pointer 0) reads 0, as x0 is never written. powdr's optimizer assumes
+      the same (openvm-bus-interaction-handler, memory.rs), so its circuits
+      already rest on it; the verifier trusts it only behind this switch.
 
     Consequences only (not exact), and never for ``prove``: they are about
     what memory holds, not a table. Proposed only when mult is known to be
@@ -240,7 +247,11 @@ def memory_cases(bi: dict, value: Callable[[Expr], int | None]) -> list[Case]:
         return []
     receive = (Zero([bi["mult"], "+", 1]),)
     data = args[2:-1]
-    return [Case("recv-bytes", receive, tuple(Bounded(d, BYTE) for d in data), exact=False)]
+    out = [Case("recv-bytes", receive, tuple(Bounded(d, BYTE) for d in data), exact=False)]
+    if trust_x0 and value(args[0]) == REGISTER_AS and value(args[1]) == 0:
+        x0 = receive + (Zero([args[0], "-", REGISTER_AS]), Zero(args[1]))
+        out.append(Case("x0", x0, tuple(Zero(d) for d in data), exact=False))
+    return out
 
 
 # ------------------------------------------------------------ goal side
@@ -314,6 +325,7 @@ def assume(
     program: Program | None = None,
     memory: list[dict] = (),
     memory_ranges: bool = True,
+    trust_x0: bool = False,
 ) -> None:
     """Add what the reference's ``lookups`` give to ``s``: premises and ranges.
 
@@ -329,7 +341,8 @@ def assume(
 
     ``memory``: the reference's memory interactions, read by
     ``memory_cases``; with ``memory_ranges``, a receive's data limbs get
-    byte ranges (tagged "bytes").
+    byte ranges (tagged "bytes"), and with ``trust_x0``, a receive from
+    x0 gives its data limbs as premises (= 0).
 
     A fact can make another lookup's pc, op or operands known, or a
     receive's mult -1, so this repeats, with propagation, until a round
@@ -349,7 +362,8 @@ def assume(
                 continue
             known = value(mult) is not None  # and nonzero, as mult = 0 is not implied
             if key[0] == "m":
-                cs, identities, use_ranges, kind = memory_cases(bi, value), True, memory_ranges, "bytes"
+                cs = memory_cases(bi, value, trust_x0)
+                identities, use_ranges, kind = True, memory_ranges, "bytes"
             else:
                 cs, identities, use_ranges, kind = cases(bi, value, program), facts, ranges, "lookup"
                 identities = identities or bi["id"] == PC_LOOKUP

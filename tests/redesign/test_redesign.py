@@ -187,3 +187,13 @@ def test_substitute_does_not_mutate():
     e = [["x", "*", "y"], "+", ["-", "x"]]
     assert substitute(e, {"x": 3}) == [[3, "*", "y"], "+", ["-", 3]]
     assert e == [["x", "*", "y"], "+", ["-", "x"]]
+
+
+def test_beq_against_x0_needs_the_x0_fact():
+    # 2099556 solver pass: a beq against x0. Its rs2 receive is active once
+    # the program pins the opcode, and reads x0, so its limbs are 0 (trusted:
+    # x0 is never written). Before's comparison then reads as After's.
+    (cmp,) = check("keccak", "2099556", "002", "003", ("completeness",))
+    assert cmp.verified
+    (off,) = check("keccak", "2099556", "002", "003", ("completeness",), trust_x0=False)
+    assert off.counts("constraint")["undecided"] == 5

@@ -88,6 +88,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="do not discharge lookups by table semantics (ranges, xor identities; M4i)",
     )
     c.add_argument(
+        "--no-trust-x0",
+        action="store_true",
+        help="do not trust that register x0 reads 0 (powdr's optimizer assumes it)",
+    )
+    c.add_argument(
         "--no-trust-execution",
         action="store_true",
         help="drop the APC execution assumption (entry pc, every instruction runs,"
@@ -165,6 +170,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--no-table-rung",
         action="store_true",
         help="do not discharge lookups by table semantics (ranges, xor identities; M4i)",
+    )
+    s.add_argument(
+        "--no-trust-x0",
+        action="store_true",
+        help="do not trust that register x0 reads 0 (powdr's optimizer assumes it)",
     )
     s.add_argument(
         "--no-trust-execution",
@@ -369,6 +379,7 @@ def _sweep(args, directions) -> int:
                 use_recipe_witness=not args.no_recipe_witness,
                 passes=args.passes,
                 use_integer_bounds=not args.no_integer_bounds,
+                trust_x0=not args.no_trust_x0,
                 on_pair=record if db else None,
             )
         except (ResolveError, FileNotFoundError):
@@ -465,6 +476,7 @@ def main(argv: list[str] | None = None) -> int:
             not args.no_program_facts,
             not args.no_recipe_witness,
             use_integer_bounds=not args.no_integer_bounds,
+            trust_x0=not args.no_trust_x0,
         )
     except (ResolveError, FileNotFoundError, MissingDefinition) as exc:
         print(f"redesign: {type(exc).__name__}: {exc}", file=sys.stderr)

@@ -47,6 +47,7 @@ def run_sweep(
     use_recipe_witness: bool = True,
     passes: Iterable[str] = (),
     use_integer_bounds: bool = True,
+    trust_x0: bool = True,
     on_pair: Callable[[list[dict], list[Report | None], Circuit, Circuit], None]
     | None = None,
 ) -> dict:
@@ -113,6 +114,7 @@ def run_sweep(
                     use_program_facts,
                     use_recipe_witness,
                     use_integer_bounds=use_integer_bounds,
+                    trust_x0=trust_x0,
                 )
             except MissingDefinition as exc:
                 # Only completeness raises; still record soundness separately.
@@ -138,6 +140,7 @@ def run_sweep(
                         use_program_facts,
                         use_recipe_witness,
                         use_integer_bounds=use_integer_bounds,
+                        trust_x0=trust_x0,
                     )
                 pair = [_error(base, "completeness", str(exc))]
                 pair += [_record(base, r) for r in reports[1:]]
@@ -167,6 +170,7 @@ def run_sweep(
         "lookup_facts": use_lookup_facts,
         "table_rung": use_table_rung,
         "trust_execution": trust_execution,
+        "trust_x0": trust_x0,
         "program_facts": use_program_facts and trust_program,
         "recipe_witness": use_recipe_witness,
         "seconds": round(time.monotonic() - start, 1),

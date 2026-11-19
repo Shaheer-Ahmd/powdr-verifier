@@ -27,6 +27,7 @@ def reference_solver(
     program: dict[int, tuple[int, ...]] | None = None,
     use_program_facts: bool = True,
     integer_bounds: bool = True,
+    trust_x0: bool = True,
 ) -> PolySolver:
     """Premises and ranges from the reference side only (the polarity rule).
 
@@ -55,6 +56,8 @@ def reference_solver(
     that is -(sum of opcode flags), -1 only after the flags are pinned, so
     lookups.assume reads the receives with the lookups (memory_cases), in
     the loop that propagates.
+    ``trust_x0``: a receive from register x0 reads 0 (trusted: x0 is never
+    written, as powdr assumes too), once the receive is known to be active.
     ``trust_execution`` adds the APC execution assumption (execution.py):
     entry at ``entry_pc``, every instruction runs, and each execution-bus
     send equals the next receive. These are trusted, not derived.
@@ -89,6 +92,7 @@ def reference_solver(
         program=program if use_program_facts and program else None,
         memory=[bi for bi in ref.bus_interactions if bi["id"] == MEMORY_BUS],
         memory_ranges=use_ranges,
+        trust_x0=trust_x0,
     )
     if hints:
         s.add_solved_all([(x, t, f"{HINT_TAG}{x}") for x, t in hints])
