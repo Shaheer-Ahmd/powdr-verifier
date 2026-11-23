@@ -296,12 +296,12 @@ class _ZeroDenominator(NamedTuple):
 class _Unit(NamedTuple):
     """A quotient's denominator d known nonzero: f = n / d (rule U).
 
-    ``key`` is d's zero key as found in the nonzero index and ``tag`` the
-    assumption's; both None for a nonzero constant.
+    ``key`` is d's zero key as found in the nonzero index and ``tags`` what
+    that entry rests on; None and () for a nonzero constant.
     """
 
     key: P.Key | None
-    tag: str | None
+    tags: tuple[str, ...]
 
 
 class _Domain(NamedTuple):
@@ -345,6 +345,9 @@ class _Premise:
     tag: str  # the caller's name for it, reported back in verdicts
     expr: Expr  # the expression exactly as given
     vars: frozenset = frozenset()  # its variables as written
+    # A premise a rule derived: the tags of the facts it rests on, reported
+    # with its own tag. Empty for the caller's premises.
+    basis: tuple[str, ...] = ()
     # Everything below is derived from expr under the solved equations, and
     # recomputed when they change (version differs from the solver's).
     version: int = 0
@@ -475,9 +478,11 @@ class PolySolver:
         self._inverse_of: dict[Var, P.Poly] = {}
         self._atom_for: dict[P.Key, Var] = {}
         # Polynomials assumed nonzero (the != 0 forks of rules Q and I), with
-        # the assumption's tag: rules U and I read them, and so do the
+        # the tags they rest on: rules U and I read them, and so do the
         # domains and rule D's nonzero factors. Empty outside a fork.
-        self._nonzero: list[tuple[P.Poly, str]] = []
+        self._nonzero: list[tuple[P.Poly, tuple[str, ...]]] = []
+        # _nonzero_keys, with the (solved version, index size) it was read at.
+        self._nonzero_keys_cache: tuple[tuple[int, int] | None, dict] = (None, {})
         self._q_depth = 0  # how many rule Q forks deep this solver is
         self._i_depth = 0  # how many rule I forks deep this solver is
         # (tag, last verdict, agreed with x's value) per equation, in call order
@@ -492,19 +497,28 @@ class PolySolver:
         once (rule D). The work list reads it again, as it reads any premise:
         one with more variables can mention only x after a pin.
         """
+        self._add_premise(e, tag)
+
+    def _add_premise(self, e: Expr, tag: str, basis: tuple[str, ...] = ()) -> int:
+        """add_premise, also for a premise a rule derived (``basis``: what it rests on).
+
+        The premise goes on the work list: into the run if one is going on,
+        else into the next one. Returns its id.
+        """
         vs = self._declared_vars(e, "premise")
         idx = len(self._premises)
-        prem = _Premise(tag, e, frozenset(vs))
+        prem = _Premise(tag, e, frozenset(vs), basis)
         self._premises.append(prem)
         # Index by the variables as written. Rules N and S expand a premise
         # only when a query first needs it.
         for v in vs:
             self._by_var[v].append(idx)
-        self._pending.add(idx)  # for the next work-list run
+        self._enqueue([idx])
         self._unknown.clear()  # an earlier Unknown might now be provable
         if len(prem.vars) == 1 and vs[0] not in self._solved:
             self._rule_d(idx, vs[0])
             self._substitute_pins()
+        return idx
 
     def add_range(self, x: str, lo: int, hi: int, tag: str) -> None:
         """Assert ``lo <= x <= hi``; a second range on x intersects with the first.
@@ -1204,7 +1218,7 @@ class PolySolver:
             if self._premise_key(i) == k:
                 prem = self._premises[i]
                 return Implied(
-                    "normalize", (prem.tag,), solved=self._solved_tags_of(prem.expr)
+                    "normalize", (prem.tag, *prem.basis), solved=self._solved_tags_of(prem.expr)
                 )
         return Unknown("N: no premise with this normal form")
 
@@ -1340,7 +1354,7 @@ class PolySolver:
                     ranged = sorted(self.table.name(v) for v in self._term_vars(linear, squares))
                     return Implied(
                         "nowrap-split",
-                        (prem.tag,),
+                        (prem.tag, *prem.basis),
                         tuple(ranged),
                         solved=self._solved_tags_of(prem.expr),
                     )
@@ -1465,7 +1479,7 @@ class PolySolver:
         # runs on an open f, and rule U gets exactly the facts it found.
         sub: dict[Var, P.Poly] = {}
         zeros: list[Implied] = []  # the verdicts d = 0 of the zero quotients
-        units: dict[P.Key, str] = {}  # the nonzero facts the units rest on
+        units: dict[P.Key, tuple[str, ...]] = {}  # the nonzero facts the units rest on
         opened = None
         for fname, f, (n, d) in zip(quotients, fs, nds):
             c = self._classify(d)
@@ -1478,7 +1492,7 @@ class PolySolver:
                 except P.ExpansionLimit:
                     return Unknown("expansion limit", "expansion-limit")
                 if c.key is not None:
-                    units[c.key] = c.tag
+                    units[c.key] = c.tags
             elif opened is None:
                 opened = (fname, d)
         if opened is not None:
@@ -1527,12 +1541,12 @@ class PolySolver:
         return self._merged("quotient-split", parts, assumed)
 
     def _rule_u(
-        self, qp: P.Poly, sub: dict, zeros: list[Implied], units: dict[P.Key, str]
+        self, qp: P.Poly, sub: dict, zeros: list[Implied], units: dict[P.Key, tuple[str, ...]]
     ) -> Verdict:
         """Rule U (unit cancel): every quotient is resolved; decide q.
 
         A unit f is n * inv(d). ``units`` holds the nonzero facts _classify
-        found for them (zero key -> tag), and only those: clear_denominators
+        found for them (zero key -> tags), and only those: clear_denominators
         clears inv(d) for a d among them, multiplying q by d, which keeps
         q's zeros because d != 0. A zero f is 0, resting on its verdict
         d = 0. With no unit this is rules N and S on q with every f = 0.
@@ -1556,7 +1570,7 @@ class PolySolver:
         if not isinstance(v, Implied):
             return Unknown(f"U: {v.note}", "quotient")
         rule = "unit-cancel" if used else v.rule
-        return self._merged(rule, [v, *zeros], {units[k] for k in used})
+        return self._merged(rule, [v, *zeros], {t for k in used for t in units[k]})
 
     # ------------------------------------------------------------ rule I
 
@@ -1656,9 +1670,9 @@ class PolySolver:
     def _nonzero_contradicted(self) -> Implied | None:
         """Some e assumed nonzero has e = 0 implied: then this fork has no model.
 
-        The verdict rests on e = 0 and the assumption's tag.
+        The verdict rests on e = 0 and the tags of the entry.
         """
-        for e, tag in self._nonzero:
+        for e, tags in self._nonzero:
             try:
                 k = P.zkey(self._apply_solved(e), self.p)
             except P.ExpansionLimit:
@@ -1666,23 +1680,28 @@ class PolySolver:
             v = self._decide_cached(k)
             if isinstance(v, Implied):
                 v = self._with_solved_tags(v, P.variables_of(e))
-                return replace(self._merged("trivial", [v], (tag,)), solved=v.solved)
+                return replace(self._merged("trivial", [v], tags), solved=v.solved)
         return None
 
-    def _nonzero_keys(self) -> dict[P.Key, str]:
-        """The nonzero index as it reads now: zero key -> the assumption's tag.
+    def _nonzero_keys(self) -> dict[P.Key, tuple[str, ...]]:
+        """The nonzero index as it reads now: zero key -> the tags of the entry.
 
         Each entry is read under the solved equations (the fork may have
-        solved more since the assumption).
+        solved more since the assumption). Cached until the solved equations
+        or the index change.
         """
-        out: dict[P.Key, str] = {}
-        for e, tag in self._nonzero:
+        stamp = (self._solved_version, len(self._nonzero))
+        if self._nonzero_keys_cache[0] == stamp:
+            return self._nonzero_keys_cache[1]
+        out: dict[P.Key, tuple[str, ...]] = {}
+        for e, tags in self._nonzero:
             try:
                 k = P.zkey(self._apply_solved(e), self.p)
             except P.ExpansionLimit:
                 continue
             if k != P.ZERO:
-                out.setdefault(k, tag)
+                out.setdefault(k, tags)
+        self._nonzero_keys_cache = (stamp, out)
         return out
 
     def _classify(self, d: P.Poly) -> _ZeroDenominator | _Unit | None:
@@ -1697,9 +1716,9 @@ class PolySolver:
         if isinstance(zero, Implied):
             return _ZeroDenominator(zero)
         if P.is_constant(k):  # nonzero: no atom, nothing to clear
-            return _Unit(None, None)
-        tag = self._nonzero_keys().get(k)
-        return None if tag is None else _Unit(k, tag)
+            return _Unit(None, ())
+        tags = self._nonzero_keys().get(k)
+        return None if tags is None else _Unit(k, tags)
 
     def _inverse(self, d: P.Poly) -> P.Poly:
         """``1 / d``: a constant if d is one, else c * I for the inverse atom I of D.
@@ -1783,9 +1802,10 @@ class PolySolver:
             if v in self._domains:
                 child._domains[v] = self._domains[v]
         for i in sorted(ids):
-            child.add_premise(self._premises[i].expr, self._premises[i].tag)
+            prem = self._premises[i]
+            child._add_premise(prem.expr, prem.tag, prem.basis)
         if nonzero:
-            child._nonzero.append((a, tag))
+            child._nonzero.append((a, (tag,)))
             child._settle()
             return child
         child.add_premise(self._poly_expr(a), tag)
@@ -1821,7 +1841,7 @@ class PolySolver:
         any_change, changed = False, True
         while changed:
             changed = False
-            for e, tag in self._nonzero:
+            for e, tags in self._nonzero:
                 try:
                     a = self._apply_solved(e)
                 except P.ExpansionLimit:
@@ -1839,11 +1859,13 @@ class PolySolver:
                     continue
                 if d.values is not None:
                     if root in d.values:
-                        changed |= self._narrow_domain(x, d.lo, d.hi, [tag], d.values - {root})
+                        changed |= self._narrow_domain(
+                            x, d.lo, d.hi, list(tags), d.values - {root}
+                        )
                 elif root == d.lo:
-                    changed |= self._narrow_domain(x, d.lo + 1, d.hi, [tag])
+                    changed |= self._narrow_domain(x, d.lo + 1, d.hi, list(tags))
                 elif root == d.hi:
-                    changed |= self._narrow_domain(x, d.lo, d.hi - 1, [tag])
+                    changed |= self._narrow_domain(x, d.lo, d.hi - 1, list(tags))
             any_change |= changed
         return any_change
 
@@ -2316,9 +2338,9 @@ class PolySolver:
                 return  # 0 (the premise says nothing) or too big
             if f.keys() <= {()}:
                 continue  # a nonzero constant
-            tag = nonzero.get(P.zkey(f, self.p))
-            if tag is not None:
-                dropped.append(tag)
+            tags = nonzero.get(P.zkey(f, self.p))
+            if tags is not None:
+                dropped += tags
                 continue
             iv = self._interval_of(f)
             if iv is not None and iv[0] >= 1:
@@ -2411,9 +2433,9 @@ class PolySolver:
         return v in self._domains and self._domains[v].hi <= 1
 
     def _premise_tags(self, i: int) -> list[str]:
-        """Premise i's tag and those of the solved equations that rewrite it."""
+        """Premise i's tag, what it rests on, and the solved equations that rewrite it."""
         prem = self._premises[i]
-        return [prem.tag, *self._solved_tags(prem.vars)]
+        return [prem.tag, *prem.basis, *self._solved_tags(prem.vars)]
 
     def _domain_tags(self, vs: Iterable[Var]) -> list[str]:
         return [t for v in vs for t in self._domains[v].tags]
