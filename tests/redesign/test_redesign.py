@@ -146,9 +146,11 @@ def test_load_store_flags_pinned_by_rule_c(case_split, hints, undecided):
 def test_load_store_flags_two_fits_agree_on():
     # 2099796 solver pass, instance 3: two flag combinations fit, (1, 0, 1, 0)
     # and (1, 1, 0, 0), both with is_load = 0. Rule C pins f0, f3 and is_load,
-    # which agree, and not f1 or f2; powdr hints exactly those three. Rule IB
-    # is left out: it decides 4 of the 6 constraints rule C leaves.
-    (cmp,) = check("keccak", "2099796", "002", "003", ("completeness",), use_integer_bounds=False)
+    # which agree, and not f1 or f2; powdr hints exactly those three. Rules IB
+    # and QC are left out: IB decides 4 of the 6 constraints rule C leaves,
+    # and QC the 2 that hold in both fits.
+    (cmp,) = check("keccak", "2099796", "002", "003", ("completeness",),
+                   use_integer_bounds=False, use_query_split=False)
     # The one lookup rule C leaves is a PcLookup, a row of the block's program.
     assert (cmp.counts("constraint")["undecided"], cmp.counts("bus")["undecided"]) == (6, 0)
     assert cmp.counts("bus")["evaluated-program"] == 1  # the rest go by congruence
