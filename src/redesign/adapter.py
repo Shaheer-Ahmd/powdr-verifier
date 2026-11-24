@@ -27,6 +27,7 @@ def reference_solver(
     program: dict[int, tuple[int, ...]] | None = None,
     use_program_facts: bool = True,
     integer_bounds: bool = True,
+    nonzero_factors: bool = True,
     trust_x0: bool = True,
 ) -> PolySolver:
     """Premises and ranges from the reference side only (the polarity rule).
@@ -46,6 +47,9 @@ def reference_solver(
     With ``integer_bounds``, a linear premise over ranged variables that
     cannot wrap holds over the integers, and narrows each variable's range
     (rule IB).
+    With ``nonzero_factors``, a premise's factor whose interval holds no
+    multiple of p is nonzero, so the product of its other factors is 0, and
+    the factor goes into the nonzero index (rule NZ).
     The reference's own lookups hold for every witness (they are part of
     the reference circuit); lookups.assume reads them by their cases:
     ``use_lookup_ranges`` takes their bounds as ranges (a bare variable and
@@ -74,6 +78,7 @@ def reference_solver(
         case_split=case_split,
         nowrap_pins=nowrap_pins,
         integer_bounds=integer_bounds,
+        nonzero_factors=nonzero_factors,
     )
     for i, c in enumerate(ref.constraints):
         s.add_premise(c, tag=f"{ref.label}:c{i}")

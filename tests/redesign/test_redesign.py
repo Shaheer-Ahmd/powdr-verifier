@@ -112,10 +112,12 @@ def test_opcode_flags_pinned_by_one_hot(one_hot, hints, undecided):
     # solver pass: the opcode flags follow only from booleanity, the sum of
     # the flags and the opcode selector together. The pass pins them before
     # the hints (which then agree), and the pins ungate the timestamp checks.
-    # What stays undecided is in the shift chip. Rules C and IB are left out:
-    # C pins the load/store flags too, and IB reads the selector as a sum.
+    # What stays undecided is in the shift chip. Rules C, IB and NZ are left
+    # out: C pins the load/store flags too, IB reads the selector as a sum,
+    # and NZ drops the ADD carry's nonzero factor (20 more hints b := a).
     (cmp,) = check("keccak", "2100224", "002", "003", ("completeness",),
-                   use_one_hot=one_hot, use_case_split=False, use_integer_bounds=False)
+                   use_one_hot=one_hot, use_case_split=False, use_integer_bounds=False,
+                   use_nonzero_factors=False)
     assert (cmp.hints_accepted, cmp.hints_rejected) == hints
     assert cmp.counts("constraint")["undecided"] == undecided
     assert (cmp.pinned > 0) == one_hot
