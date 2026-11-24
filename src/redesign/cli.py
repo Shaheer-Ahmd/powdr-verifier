@@ -83,6 +83,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="skip rule RT (an accepted hint x = t carries x's range over to t)",
     )
     c.add_argument(
+        "--no-query-split",
+        action="store_true",
+        help="skip rule QC (a query that holds in every case of its finite-set"
+        " variables holds)",
+    )
+    c.add_argument(
         "--no-lookup-ranges",
         action="store_true",
         help="take no ranges from the reference's own range and bitwise lookups"
@@ -176,6 +182,12 @@ def _build_parser() -> argparse.ArgumentParser:
         "--no-range-transfer",
         action="store_true",
         help="skip rule RT (an accepted hint x = t carries x's range over to t)",
+    )
+    s.add_argument(
+        "--no-query-split",
+        action="store_true",
+        help="skip rule QC (a query that holds in every case of its finite-set"
+        " variables holds)",
     )
     s.add_argument(
         "--no-lookup-ranges",
@@ -403,6 +415,7 @@ def _sweep(args, directions) -> int:
                 use_integer_bounds=not args.no_integer_bounds,
                 use_nonzero_factors=not args.no_nonzero_factors,
                 use_range_transfer=not args.no_range_transfer,
+                use_query_split=not args.no_query_split,
                 trust_x0=not args.no_trust_x0,
                 on_pair=record if db else None,
             )
@@ -502,6 +515,7 @@ def main(argv: list[str] | None = None) -> int:
             use_integer_bounds=not args.no_integer_bounds,
             use_nonzero_factors=not args.no_nonzero_factors,
             use_range_transfer=not args.no_range_transfer,
+            use_query_split=not args.no_query_split,
             trust_x0=not args.no_trust_x0,
         )
     except (ResolveError, FileNotFoundError, MissingDefinition) as exc:

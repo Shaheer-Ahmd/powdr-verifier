@@ -138,6 +138,17 @@ Rules that answer a query, q rewritten under Sol and Defs, cheapest first:
   fork decides it for all of them. The goal is split as a whole: an AnyOf
   is decided per case, so its options may hold in different cases. At most
   COND_CAP forks deep.
+- QC (case split at query time), when N, S and L leave q open (a q with
+  no quotient or conditional): q mentions variables with finite sets.
+  Their group (rule C's: the premises tying them to other variables with
+  finite sets, here also the premises over one of them) has cases, the
+  solutions of those premises over the sets, and every model is one of
+  them. q holds if in every case, with the case's values put in, it is 0,
+  or what is left is proved by N or S (true in every model, so in the
+  case's). The search is rule C's (enumeration.find_case): it looks for a
+  case where q does not hold and stops at the first. Rule C pins the values
+  every case shares; QC answers one query, so it can use cases that
+  disagree. Nothing is added to the store, and no fork is made.
 
 The fork for an assumption a = 0 or a != 0 (_assuming) is a child solver
 holding a slice of this one's store (premises near the query, the solved
@@ -208,7 +219,7 @@ from typing import NamedTuple
 
 from . import poly as P
 from .defs import NO_DEFS, Cond, Defs, InvalidDefs, Opaque, Quotient
-from .enumeration import GaveUp, NoSolution, fixed_values
+from .enumeration import Found, GaveUp, NoSolution, find_case, fixed_values
 from .expr import Expr, product_factors, sum_terms, variables
 from .table import Var, VarTable
 
@@ -431,6 +442,7 @@ class PolySolver:
         integer_bounds: bool = True,
         nonzero_factors: bool = True,
         range_transfer: bool = True,
+        query_split: bool = True,
     ):
         # Rule O's group part needs n < p for a sum of n variables. A key has
         # at most max_terms terms, so this makes it hold.
@@ -449,6 +461,7 @@ class PolySolver:
         self._use_integer_bounds = integer_bounds  # rule IB
         self._use_nonzero_factors = nonzero_factors  # rule NZ
         self._use_range_transfer = range_transfer  # rule RT
+        self._use_query_split = query_split  # rule QC
         # Rule C's policy: which equations start a search (x has a set of
         # this many values). The search itself takes any finite sets.
         self.case_split_trigger = case_split_trigger
@@ -511,6 +524,11 @@ class PolySolver:
         self.nonzero_facts = 0  # entries rule NZ put into the nonzero index
         self.nonzero_factor_contradictions = 0  # premises all of whose factors are nonzero
         self.ranges_carried = 0  # domains rule RT carried over to a solved value
+        self.query_splits = 0  # groups rule QC searched for a query
+        self.query_split_proved = 0  # queries it proved
+        self.query_split_nodes = 0  # values its searches tried
+        self.query_split_capped = 0  # groups or searches over the caps
+        self.query_split_unsat = 0  # groups with no case: the premises contradict each other
         self._nz_derived: set[tuple] = set()  # (premise, positions of the factors kept) NZ derived
         self._nz_index_keys: set[P.Key] = set()  # the zero keys NZ put into the index
         self.forks = 0  # child solvers made for rules Q and I
@@ -1044,6 +1062,10 @@ class PolySolver:
                 by_sum = self._rule_l(q, defs)
                 if isinstance(by_sum, Implied):
                     verdict = by_sum
+                elif self._use_query_split:
+                    by_cases = self._rule_qc(k)
+                    if by_cases is not None:
+                        verdict = by_cases
             (self._implied if isinstance(verdict, Implied) else self._unknown)[k] = (
                 verdict
             )
@@ -1880,6 +1902,7 @@ class PolySolver:
             self._use_integer_bounds,
             self._use_nonzero_factors,
             self._use_range_transfer,
+            self._use_query_split,
         )
         child.declared = self.declared
         child._inverse_of, child._atom_for = self._inverse_of, self._atom_for
@@ -2744,20 +2767,104 @@ class PolySolver:
             self.case_split_seconds += time.perf_counter() - start
 
     def _rule_c_group(self, x: Var) -> tuple[dict, list[int]] | None:
-        """Rule C's scan: (each variable's set of values, coupling premise ids) for x.
+        """Rule C's scan: x's group (_case_group). None if it has no coupling
+        premise, or more than CASE_SPLIT_GROUP_CAP cases (counted)."""
+        group = self._case_group([x])
+        if group is None:
+            self.case_split_capped += 1
+            return None
+        return group if group[1] else None
 
-        A coupling premise mentions, under the solved equations, two or more
-        variables, each with a finite set of values (of any size: which x
-        starts a search is the policy's, not the group's); x's group is what
-        such premises reach from x. C is sound for any subset of the
-        premises; the whole group matters for completeness only. None if
-        there is no coupling premise, or more than CASE_SPLIT_GROUP_CAP cases.
+    def _rule_qc(self, k: P.Key) -> Implied | None:
+        """Rule QC (query-time case split): q holds in every case of its finite-set variables.
+
+        Uses: the query q (zero key k, under the solved equations), the
+        finite sets of its variables, and the premises that tie them to
+        other variables with finite sets (_case_group, as rule C groups).
+        Every model, restricted to the group, is a case: a solution of those
+        premises over the sets. q holds in a case if, with the case's values
+        put in, it is 0, or what is left is proved by rules N and S here (it
+        then holds in every model, so in those of the case). The search
+        (enumeration.find_case, rule C's) looks for a case where q does not
+        hold, and stops at the first; with none, q holds in every model.
+        Changes the store: nothing. It answers q. A group with no case (a
+        contradiction) or over the caps: counted, nothing used.
+        Example: load flags f0..f3, each in {0, 1, 2}, with premises that
+        allow four cases (one flag nonzero in each): 2 f0 f2 + f1 f2 + 2 f1 f3
+        + 3 f2 f3 is 0 in each, so it holds.
         """
-        dom = {x: sorted(self._domains[x].values)}
-        cases = len(dom[x])
+        seeds = sorted((v for v in P.key_vars(k) if self._finite(v)), key=self.table.name)
+        if not seeds:
+            return None
+        group = self._case_group(seeds, one_variable=True)
+        if group is None:
+            self.query_split_capped += 1
+            return None
+        dom, coupling = group
+        self.query_splits += 1
+        q = dict(k)
+        used: list[Implied] = []  # rules N and S on what a case leaves
+
+        def bad(case: dict) -> bool:
+            consts = {x: P.const(v, self.p) for x, v in case.items()}
+            left = P.zkey(P.substitute(q, consts.get, self.p, self.max_terms), self.p)
+            if left == P.ZERO:
+                return False
+            if P.is_constant(left):
+                return True  # q is a nonzero constant in this case
+            v = self._decide_cached(left)
+            if isinstance(v, Implied):
+                used.append(v)
+                return False
+            return True
+
+        # Ties in the search order go by name: Var ids depend on interning order.
+        domains = {w: tuple(dom[w]) for w in sorted(dom, key=self.table.name)}
+        keys = [self._premise_key(i) for i in coupling]
+        try:
+            found = find_case(keys, domains, self.p, CASE_SPLIT_NODE_CAP, bad)
+        except P.ExpansionLimit:
+            return None
+        self.query_split_nodes += found.nodes
+        if isinstance(found, NoSolution):
+            self.query_split_unsat += 1  # no model: counted, nothing used
+            return None
+        if isinstance(found, GaveUp):
+            self.query_split_capped += 1
+            return None
+        if isinstance(found, Found):
+            return None
+        self.query_split_proved += 1
+        tags = [t for i in coupling for t in self._premise_tags(i)]
+        return self._merged("qc-split", used, tags + self._domain_tags(domains))
+
+    def _case_group(
+        self, seeds: Iterable[Var], one_variable: bool = False
+    ) -> tuple[dict, list[int]] | None:
+        """(each variable's set of values, coupling premise ids) for ``seeds``.
+
+        Every seed has a finite set. A coupling premise mentions, under the
+        solved equations, two or more variables, each with a finite set of
+        values (of any size); the group is what such premises reach from the
+        seeds. With ``one_variable``, a premise over one variable of the
+        group is taken too: rule D reads it into the set only if its factors
+        are linear (y^2 - 20 = 0 is not), so the search must check it. Rules
+        C and QC are sound for any subset of the premises; the whole group
+        matters for completeness only. None if the group has more than
+        CASE_SPLIT_GROUP_CAP cases.
+        """
+        dom: dict[Var, list[int]] = {}
+        cases = 1
+        todo: list[Var] = []
+        for x in seeds:
+            if x not in dom:
+                dom[x] = sorted(self._domains[x].values)
+                cases *= len(dom[x])
+                todo.append(x)
+        if cases > CASE_SPLIT_GROUP_CAP:
+            return None
         coupling: list[int] = []
         seen: set[int] = set()  # taken or not, each premise is looked at once
-        todo = [x]
         while todo:
             for i in self._coi_premise_ids(todo.pop()):
                 if i in seen:
@@ -2768,6 +2875,9 @@ class PolySolver:
                 if not all(self._finite(v) for v in self._vars_now(i)):
                     continue
                 vs = self._vars_from_key(i)
+                if len(vs) == 1 and one_variable and next(iter(vs)) in dom:
+                    coupling.append(i)  # over a variable of the group: it adds none
+                    continue
                 if len(vs) < 2 or not all(self._finite(v) for v in vs):
                     continue  # a domain premise, or one that cancelled down
                 coupling.append(i)
@@ -2776,9 +2886,8 @@ class PolySolver:
                     cases *= len(dom[w])
                     todo.append(w)
                 if cases > CASE_SPLIT_GROUP_CAP:
-                    self.case_split_capped += 1
                     return None
-        return (dom, coupling) if coupling else None
+        return dom, coupling
 
     # ------------------------------------------------------------ work list
 
