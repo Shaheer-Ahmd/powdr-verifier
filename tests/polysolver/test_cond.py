@@ -22,8 +22,8 @@ from .test_spec import mul, sub
 P = BABYBEAR
 
 
-def solver(declared, premises=(), ranges=()):
-    s = PolySolver(VarTable(), declared=declared)
+def solver(declared, premises=(), ranges=(), **switches):
+    s = PolySolver(VarTable(), declared=declared, **switches)
     for i, e in enumerate(premises):
         s.add_premise(e, f"p{i}")
     for x, hi in ranges:
@@ -142,11 +142,16 @@ def test_a_nonzero_factor_is_dropped_in_a_fork():
 
 
 def test_a_factor_whose_interval_excludes_zero_is_dropped_in_a_fork():
-    # x*(y + 1) with y a byte: y + 1 is in [1, 256]. Only forks look.
-    s = solver(["x", "y", "z"], premises=[mul("x", ["y", "+", 1])], ranges=[("y", 255)])
-    assert isinstance(s.implies("x"), Unknown)  # not at the root (a cost policy)
+    # x*(y + 1) with y a byte: y + 1 is in [1, 256]. Without rule NZ only
+    # forks look (rule D's nonzero factors, a cost policy at the root).
+    s = solver(["x", "y", "z"], premises=[mul("x", ["y", "+", 1])], ranges=[("y", 255)],
+               nonzero_factors=False)
+    assert isinstance(s.implies("x"), Unknown)  # not at the root
     defs = s.make_defs({"f": Cond("z", "x", "x")})  # any split: the fork reads x*(y+1)
     assert isinstance(s.implies("f", defs), Implied)
+    # Rule NZ reads it at the root too.
+    s = solver(["x", "y", "z"], premises=[mul("x", ["y", "+", 1])], ranges=[("y", 255)])
+    assert isinstance(s.implies("x"), Implied)
 
 
 # ------------------------------------------------------------ AnyOf
