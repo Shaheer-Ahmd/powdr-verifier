@@ -86,6 +86,13 @@ Rules that add to the store, each a local implication:
   the nonzero index. Example: (a - f) * (f + 256 - a) with a and f in
   [0, 255]: f + 256 - a lies in [1, 511], so a - f = 0. The interval must
   hold no multiple of p, not merely span less than p: [1, p] holds p.
+- RT (range transfer): when a checked equation x = t replaces x, x's
+  domain would go unread (no premise mentions x any more), so it carries
+  over to t. For t = y + b (or b - y), y's domain narrows to x's shifted
+  (mirrored): a finite set value by value, a range if the moved range does
+  not wrap around p. Any other affine t gets a fresh variable r with the
+  premise r - t and x's domain, as add_range_of does (r is a name for t).
+  Example: x a byte and x = y make y a byte.
 - Collapse: a domain with one value v gives x = v, which goes into Sol.
 - Checked equation: x = t (add_solved) goes into Sol only once rule N or S
   proves x - t.
@@ -150,11 +157,13 @@ The contract that keeps each rule local:
   tags naming every premise and domain they read (_premise_tags,
   _domain_tags). NZ changes it only by adding a derived premise
   (_add_premise, with its basis) and entries of the nonzero index, each
-  with the tags of what it read.
+  with the tags of what it read. RT changes it only through _narrow_domain
+  and, for a fresh name, its definition premise, tagged with x's domain
+  and the solved equation.
   O's group index only says where its selector part should look, and that
   part re-reads the group.
 - _substitute is called only for pins (_substitute_pins) and for
-  checked equations (_check_solved). An equation between several variables
+  checked equations (_check_solved); for the latter it runs RT. An equation between several variables
   (a_i = b_i from a sum of squares) is therefore never a rule's conclusion:
   it is proposed, and rule S checks it like any other.
 
@@ -182,7 +191,8 @@ equation back at most once, and an accepted one is done, so the work list
 runs empty. C runs at most once per check, within CASE_SPLIT_GROUP_CAP
 cases and CASE_SPLIT_NODE_CAP values tried. IB may narrow a range by
 only 1 at a time, back and forth along a chain of premises, so it
-narrows from one premise at most INTEGER_BOUNDS_CAP times. NZ derives a
+narrows from one premise at most INTEGER_BOUNDS_CAP times. RT runs once
+per substitution. NZ derives a
 premise with fewer factors than the one it reads, at most once per set of
 kept factors as they read under Sol, which changes finitely often.
 """
@@ -420,6 +430,7 @@ class PolySolver:
         nowrap_pins: bool = True,
         integer_bounds: bool = True,
         nonzero_factors: bool = True,
+        range_transfer: bool = True,
     ):
         # Rule O's group part needs n < p for a sum of n variables. A key has
         # at most max_terms terms, so this makes it hold.
@@ -437,6 +448,7 @@ class PolySolver:
         self._use_nowrap_pins = nowrap_pins  # rule S'
         self._use_integer_bounds = integer_bounds  # rule IB
         self._use_nonzero_factors = nonzero_factors  # rule NZ
+        self._use_range_transfer = range_transfer  # rule RT
         # Rule C's policy: which equations start a search (x has a set of
         # this many values). The search itself takes any finite sets.
         self.case_split_trigger = case_split_trigger
@@ -498,6 +510,7 @@ class PolySolver:
         self.nonzero_factor_premises = 0  # premises rule NZ derived
         self.nonzero_facts = 0  # entries rule NZ put into the nonzero index
         self.nonzero_factor_contradictions = 0  # premises all of whose factors are nonzero
+        self.ranges_carried = 0  # domains rule RT carried over to a solved value
         self._nz_derived: set[tuple] = set()  # (premise, positions of the factors kept) NZ derived
         self._nz_index_keys: set[P.Key] = set()  # the zero keys NZ put into the index
         self.forks = 0  # child solvers made for rules Q and I
@@ -704,7 +717,8 @@ class PolySolver:
         stays free of solved variables. They are all computed before anything
         changes, so an expansion limit leaves no trace. The premises that
         mention x read differently now, so the work list looks at them again,
-        and at the waiting equations that read them or x.
+        and at the waiting equations that read them or x. If rhs has
+        variables, rule RT then carries x's domain over to rhs.
         """
         # Taken before x is replaced: afterwards _occurs_in no longer lists it.
         again = self._coi_premise_ids(xv)
@@ -729,6 +743,57 @@ class PolySolver:
         self._unknown.clear()  # an earlier Unknown might now be provable
         self._enqueue(again)
         self._wake(again, (xv,))
+        if self._use_range_transfer and xv in self._domains and P.variables_of(rhs):
+            self._rule_rt(xv, rhs, tags)
+
+    def _rule_rt(self, x: Var, t: P.Poly, tags: tuple[str, ...]) -> None:
+        """Rule RT: x = t was just accepted, so x's domain carries over to t.
+
+        Uses: x's domain (a range lo <= x <= hi, maybe a finite set) and the
+        solved equation x = t (``tags``). After the substitution no premise
+        mentions x, so no rule would read that domain again.
+        Changes the store (tags: x's domain and the solved equation):
+        - t = y + b or t = b - y: y's domain narrows to x's, shifted
+          (y = x - b) or mirrored (y = b - x). A finite set carries over
+          value by value; a range only if the moved range does not wrap
+          around p (y is x - b as an integer only then).
+        - any other affine t: a fresh variable r, declared here, with the
+          premise r - t and x's domain, as add_range_of does: r is a name
+          for t, so every model extends by r := t. Rule IB reads it.
+        Example: x a byte and x = y: y is a byte.
+        """
+        d = self._domains[x]
+        coeffs: dict[Var, int] = {}
+        for m, c in t.items():
+            if m == ():
+                continue
+            if len(m) != 1 or m[0][1] != 1:
+                return  # not affine: nothing reads a range on it
+            coeffs[m[0][0]] = c
+        why = [*d.tags, *tags]
+        p, b = self.p, t.get((), 0)
+        if len(coeffs) == 1 and set(coeffs.values()) <= {1, p - 1}:
+            ((y, a),) = coeffs.items()
+            if d.values is not None:
+                values = frozenset((v - b if a == 1 else b - v) % p for v in d.values)
+                self.ranges_carried += self._narrow_domain(
+                    y, min(values), max(values), why, values
+                )
+                return
+            beta = _signed(b, p)
+            lo, hi = (d.lo - beta, d.hi - beta) if a == 1 else (beta - d.hi, beta - d.lo)
+            if 0 <= lo and hi < p:
+                self.ranges_carried += self._narrow_domain(y, lo, hi, why)
+            return
+        name = f"#carried:{self.table.name(x)}"
+        r = self.table.var(name)
+        if r in self.declared:
+            return
+        self.declared = self.declared | {r}
+        self._add_premise([name, "-", self._poly_expr(t)], name)
+        # A pin waits in _new_pins for the caller's _substitute_pins.
+        self._narrow_domain(r, d.lo, d.hi, why, d.values)
+        self.ranges_carried += 1
 
     def _narrow_domain(
         self,
@@ -1814,6 +1879,7 @@ class PolySolver:
             self._use_nowrap_pins,
             self._use_integer_bounds,
             self._use_nonzero_factors,
+            self._use_range_transfer,
         )
         child.declared = self.declared
         child._inverse_of, child._atom_for = self._inverse_of, self._atom_for

@@ -78,6 +78,11 @@ def _build_parser() -> argparse.ArgumentParser:
         " so the product of the other factors is 0)",
     )
     c.add_argument(
+        "--no-range-transfer",
+        action="store_true",
+        help="skip rule RT (an accepted hint x = t carries x's range over to t)",
+    )
+    c.add_argument(
         "--no-lookup-ranges",
         action="store_true",
         help="take no ranges from the reference's own range and bitwise lookups"
@@ -165,6 +170,11 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="skip rule NZ (a factor whose interval holds no multiple of p is nonzero,"
         " so the product of the other factors is 0)",
+    )
+    s.add_argument(
+        "--no-range-transfer",
+        action="store_true",
+        help="skip rule RT (an accepted hint x = t carries x's range over to t)",
     )
     s.add_argument(
         "--no-lookup-ranges",
@@ -390,6 +400,7 @@ def _sweep(args, directions) -> int:
                 passes=args.passes,
                 use_integer_bounds=not args.no_integer_bounds,
                 use_nonzero_factors=not args.no_nonzero_factors,
+                use_range_transfer=not args.no_range_transfer,
                 trust_x0=not args.no_trust_x0,
                 on_pair=record if db else None,
             )
@@ -488,6 +499,7 @@ def main(argv: list[str] | None = None) -> int:
             not args.no_recipe_witness,
             use_integer_bounds=not args.no_integer_bounds,
             use_nonzero_factors=not args.no_nonzero_factors,
+            use_range_transfer=not args.no_range_transfer,
             trust_x0=not args.no_trust_x0,
         )
     except (ResolveError, FileNotFoundError, MissingDefinition) as exc:
