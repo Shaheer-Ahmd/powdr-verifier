@@ -28,7 +28,8 @@ def dom(s, x):
 
 def test_the_example():
     # A byte x is replaced by y: y is a byte (the lookup y < 256 holds).
-    s = solver(["x", "y"], [("p", sub("x", "y"))], [("x", 0, 255)])
+    # IB off: its open end would range y from the premise x - y already.
+    s = solver(["x", "y"], [("p", sub("x", "y"))], [("x", 0, 255)], integer_bounds=False)
     assert isinstance(s.bounded("y", 255), Unknown)
     assert isinstance(s.add_solved("x", "y", "hint:x"), Implied)
     v = s.bounded("y", 255)
@@ -88,7 +89,8 @@ def test_several_variables_get_a_fresh_name():
 
 
 def test_switch():
-    s = solver(["x", "y"], [("p", sub("x", "y"))], [("x", 0, 255)], range_transfer=False)
+    s = solver(["x", "y"], [("p", sub("x", "y"))], [("x", 0, 255)], range_transfer=False,
+               integer_bounds=False)  # IB's open end would range y from the premise
     s.add_solved("x", "y", "hint:x")
     assert dom(s, "y") is None and s.ranges_carried == 0
 

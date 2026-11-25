@@ -76,6 +76,13 @@ Rules that add to the store, each a local implication:
   0, so the integer sum is 0. A one-hot group's members count as one term
   whose value is the weight of the member that is on, so a member whose
   weight cannot fit is 0.
+  Its open end: a linear premise whose variables are all ranged but one,
+  y, reads y = k * (the rest) with k = -1/c_y. The rest, read the same
+  way, lies in some integer [lo, hi]; if that crosses no multiple of p
+  (lo // p = hi // p = j), y lies in [lo - j*p, hi - j*p]. Example: the
+  fresh name r of v - 1 in [0, 255] (add_range_of) gives v in [1, 256].
+  A policy: only premises that mention a fresh name (add_range_of's, RT's)
+  are read this way, unless OPEN_END_EVERYWHERE.
 - NZ' (nonzero factors, the store side of rule NZ below): a premise
   F_1 * ... * F_n, read under Sol, with some factor known nonzero: a factor
   in the nonzero index, or an affine factor whose integer interval over the
@@ -263,6 +270,10 @@ COND_CAP = 6
 # narrowing queues the premises over that variable again, so a chain of
 # premises can pass narrowings back and forth.
 INTEGER_BOUNDS_CAP = 64
+# IB's open end reads only premises that mention a fresh name (a policy):
+# everywhere, it ranges every variable an equality ties to a ranged one, which
+# cost the keccak solver pass 16% and decided nothing more.
+OPEN_END_EVERYWHERE = False
 
 
 def _signed(c: int, p: int) -> int:
@@ -561,6 +572,7 @@ class PolySolver:
         self.nowrap_pins = 0  # variables rule S' pinned
         self.integer_bound_narrowings = 0  # domains rule IB narrowed
         self.integer_bound_contradictions = 0  # premises IB found to have no model
+        self.integer_bound_open_ends = 0  # variables IB's open end gave a range
         self._integer_bound_rounds: dict[int, int] = defaultdict(int)  # per premise, for the cap
         self.nonzero_factor_equations = 0  # equations rule NZ' proposed and NZ accepted
         self.nonzero_factor_domains = 0  # domains rule NZ' narrowed (a kept product in one variable)
@@ -579,6 +591,9 @@ class PolySolver:
         # Rule NZ''s candidates: premises whose kept product has two or more
         # variables. add_solved_all proposes their equations (_nz_propose_next).
         self._nz_pending: set[int] = set()
+        # Fresh names (add_range_of's #range:, RT's #carried:): IB's open end
+        # reads only premises that mention one (a policy, _propagate_premise).
+        self._fresh: set[Var] = set()
         self._nz_index_keys: set[P.Key] = set()  # the zero keys NZ' put into the index
         self.forks = 0  # child solvers made for rules Q and I
         # Inverse atoms (poly.py): I -> the monic polynomial D it is the
@@ -662,6 +677,7 @@ class PolySolver:
         if v in self.declared:
             raise ValueError(f"{name} is already declared")
         self.declared = self.declared | {v}
+        self._fresh.add(v)
         self.add_premise([name, "-", e], tag)
         self.add_range(name, lo, hi, tag)
         return name
@@ -870,6 +886,7 @@ class PolySolver:
         if r in self.declared:
             return
         self.declared = self.declared | {r}
+        self._fresh.add(r)
         self._add_premise([name, "-", self._poly_expr(t)], name)
         # A pin waits in _new_pins for the caller's _substitute_pins.
         self._narrow_domain(r, d.lo, d.hi, why, d.values)
@@ -2023,6 +2040,7 @@ class PolySolver:
             self._use_query_split,
         )
         child.declared = self.declared
+        child._fresh = set(self._fresh)
         child._inverse_of, child._atom_for = self._inverse_of, self._atom_for
         child._nonzero = list(self._nonzero)
         child._q_depth = self._q_depth + (rule == "Q")
@@ -2144,6 +2162,13 @@ class PolySolver:
             self._rule_s_pins(i)
         if ranged and self._use_integer_bounds:
             self._rule_ib(i)
+        elif (
+            len(vs) > 1
+            and self._use_integer_bounds
+            and sum(v not in self._domains for v in vs) == 1
+            and (OPEN_END_EVERYWHERE or not self._fresh.isdisjoint(vs))
+        ):
+            self._rule_ib_open(i)
 
     def _rule_ib(self, i: int) -> None:
         """Rule IB: read linear premise i as an integer equation, and narrow its variables.
@@ -2207,6 +2232,62 @@ class PolySolver:
                 return
             narrowed |= changed
         if narrowed:
+            self._integer_bound_rounds[i] += 1
+
+    def _rule_ib_open(self, i: int) -> None:
+        """Rule IB's open end: a linear premise whose variables are all ranged but one, y.
+
+        Example: r - v + 1 = 0 with r in [0, 255] (a fresh name for v - 1)
+        gives v in [1, 256]. Premise i reads c0 + sum c_x * x + c_y * y = 0,
+        so y = k * (c0 + sum c_x * x) with k = -1/c_y. Each k * c_x is read
+        as a small signed integer w_x, and each x over its range (a one-hot
+        group's members as one term, as rule IB reads them), so the integer
+        Y = k*c0 + sum w_x * x lies in some [lo, hi], and Y is congruent to
+        y. If [lo, hi] crosses no multiple of p, lo // p = hi // p = j, then
+        y's representative is Y - j*p, in [lo - j*p, hi - j*p] (Lean:
+        rule_IB_open). Otherwise nothing: y may be either side of the
+        multiple. The range goes through _narrow_domain, tagged with the
+        premise, the groups used and the domains read. Once y is ranged,
+        rule IB reads the premise as a whole.
+        A policy (_propagate_premise): only premises that mention a fresh
+        name are read, unless OPEN_END_EVERYWHERE. Everywhere, every
+        variable an equality ties to a ranged one gets a range; on the keccak
+        solver pass that cost 16% and decided nothing more.
+        """
+        lin = self._linear(self._premise_key(i))
+        if lin is None or len(lin[0]) < 2:
+            return
+        if self._integer_bound_rounds[i] >= INTEGER_BOUNDS_CAP:
+            return
+        coeffs, c0 = lin
+        open_vars = [x for x in coeffs if x not in self._domains]
+        if len(open_vars) != 1:
+            return
+        (y,) = open_vars
+        p = self.p
+        k = (p - pow(coeffs[y], p - 2, p)) % p  # -1 / c_y
+        others = {x: c for x, c in coeffs.items() if x != y}
+        groups = self._ib_groups(i, others) if self._use_one_hot else []
+        grouped = {m for _, members in groups for m in members}
+        lo = hi = _signed(c0 * k % p, p)
+        for x, c in others.items():
+            if x not in grouped:
+                w, d = _signed(c * k % p, p), self._domains[x]
+                lo += min(w * d.lo, w * d.hi)
+                hi += max(w * d.lo, w * d.hi)
+        for _, members in groups:
+            on = [_signed(others.get(m, 0) * k % p, p) for m in members if self._domains[m].hi >= 1]
+            if not on:
+                self.integer_bound_contradictions += 1  # no member can be 1: no model
+                return
+            lo, hi = lo + min(on), hi + max(on)
+        j = lo // p
+        if hi // p != j or hi - lo >= p - 1:
+            return  # crosses a multiple of p, or says nothing
+        tags = self._premise_tags(i) + [t for g, _ in groups for t in self._premise_tags(g)]
+        tags += self._domain_tags(sorted(set(others) | grouped, key=self.table.name))
+        if self._narrow_domain(y, lo - j * p, hi - j * p, tags):
+            self.integer_bound_open_ends += 1
             self._integer_bound_rounds[i] += 1
 
     def _narrow_term(self, term: _SumTerm, lo: int, hi: int, tags: list[str]) -> bool | None:
