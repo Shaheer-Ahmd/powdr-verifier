@@ -10,6 +10,7 @@ import random
 import pytest
 
 from src.polysolver import BABYBEAR, Implied, PolySolver, Quotient, Unknown, VarTable
+from src.polysolver import poly
 
 from .test_spec import add, mul, sub
 
@@ -33,16 +34,40 @@ def comparison(**kw):
     return solver(["a", "f"], [("cmp", premise)], [("a", 0, 255), ("f", 0, 255)], **kw)
 
 
-def test_the_comparison_example():
-    # f + 256 - a lies in [1, 511]: never 0, so a = f. NZ' proposes f = a
-    # (the last name of the tie), NZ proves it, and f is replaced by a.
+def test_propagate_defers_replacements():
+    # f + 256 - a lies in [1, 511]: never 0, so a = f. propagate() puts the
+    # factor into the index, and rule NZ answers a - f from the premise; but
+    # nothing is replaced: NZ''s equation waits for add_solved_all.
     s = comparison()
+    assert not s._solved and s.nonzero_facts == 1 and s.nonzero_factor_equations == 0
+    v = s.implies(sub("a", "f"))
+    assert isinstance(v, Implied) and v.rule == "nonzero-factor"
+    assert {"cmp", "range:a", "range:f"} <= set(v.premises)
+    assert not any(p.basis for p in s._premises)  # no derived premise
+
+
+def test_an_empty_batch_lets_nz_prime_propose():
+    # add_solved_all([]): no caller equation, so NZ' proposes f = a (the last
+    # name of the tie), NZ proves it, and f is replaced by a.
+    s = comparison()
+    assert s.add_solved_all([]) == []
     assert s._solved.get(s.table.var("f")) == {((s.table.var("a"), 1),): 1}
     v = s.implies(sub("a", "f"))
     assert isinstance(v, Implied) and v.rule == "trivial"
     assert {"cmp", "cmp:nz': f", "range:a", "range:f"} <= set(v.solved)
-    assert s.nonzero_factor_equations == 1 and s.nonzero_facts == 1
-    assert not any(p.basis for p in s._premises)  # no derived premise
+    assert s.nonzero_factor_equations == 1
+
+
+def test_a_caller_hint_gets_the_first_choice():
+    # NZ' would replace f by a. The caller's a = f is checked first (rule NZ
+    # proves it), so a is replaced by f, and NZ''s candidate is then stale.
+    s = comparison()
+    (v,) = s.add_solved_all([("a", "f", "hint:a")])
+    assert isinstance(v, Implied) and v.rule == "nonzero-factor"
+    var = s.table.var
+    assert s._solved == {var("a"): {((var("f"), 1),): 1}}
+    assert s.solved_log[-1] == ("hint:a", v, False)  # replaced, not merely agreeing
+    assert s.nonzero_factor_equations == 0
 
 
 def test_rule_nz_answers_a_query_nz_prime_cannot_propose():
@@ -50,6 +75,7 @@ def test_rule_nz_answers_a_query_nz_prime_cannot_propose():
     # it; the query rule NZ proves z*w = 0 from the premise directly.
     premise = mul("z", "w", sub(add("f", 256), "a"))
     s = solver(["a", "f", "z", "w"], [("p", premise)], [("a", 0, 255), ("f", 0, 255)])
+    s.add_solved_all([])  # NZ''s turn: the candidate has no pivot
     assert s.nonzero_factor_unproposable == 1 and s.nonzero_factor_equations == 0
     v = s.implies(mul(3, "z", "w"))
     assert isinstance(v, Implied) and v.rule == "nonzero-factor"
@@ -60,8 +86,9 @@ def test_rule_nz_answers_a_query_nz_prime_cannot_propose():
 
 def test_the_nonzero_factor_goes_into_the_index():
     # g = a / (f + 256 - a): with the factor in the nonzero index, rule U
-    # proves g * (f + 256 - a) = a without a split. (z*w keeps NZ' from
-    # replacing f, which would make the denominator a constant.)
+    # proves g * (f + 256 - a) = a without a split. (Only propagate() runs,
+    # and z*w has no pivot anyway: f is not replaced, and the denominator
+    # stays f + 256 - a.)
     premise = mul("z", "w", sub(add("f", 256), "a"))
     names = ["a", "f", "z", "w"]
     ranges = [("a", 0, 255), ("f", 0, 255)]
@@ -106,6 +133,27 @@ def test_two_carries_make_a_merge_provable():
     assert isinstance(off.add_solved("p4", "p1", "merge"), Unknown)
 
 
+def test_a_waiting_hint_succeeds_after_one_proposal():
+    # The merge p4 = p1 of test_two_carries_make_a_merge_provable, followed:
+    # checked first, it is rejected (two premises would have to combine);
+    # NZ' then proposes p1 = r0 + 256 r1 (lossless: its interval is p1's
+    # range), which wakes the merge, and on its second check it holds.
+    inv = pow(65536, P - 2, P)
+
+    def carry(p):
+        return mul(inv, sub(add("r0", mul(256, "r1")), p))
+
+    premises = [(f"c{k}", mul(carry(f"p{k}"), sub(carry(f"p{k}"), 1))) for k in (1, 4)]
+    ranges = [("p1", 0, 65535), ("p4", 0, 65535), ("r0", 0, 255), ("r1", 0, 255)]
+    s = solver(["p1", "p4", "r0", "r1"], premises, ranges)
+    (v,) = s.add_solved_all([("p4", "p1", "merge")])
+    assert isinstance(v, Implied)
+    assert s.nonzero_factor_equations == 1 and s.solved_on_retry == 1
+    var = s.table.var
+    assert s._solved[var("p1")] == {((var("r0"), 1),): 1, ((var("r1"), 1),): 256}
+    assert s._solved_tag[var("p1")][0] == "c1:nz': p1"
+
+
 @pytest.mark.parametrize("two_limb_first", [True, False])
 def test_a_proposal_that_keeps_ranges_goes_first(two_limb_first):
     # An adder b = a (c = 0) over two byte limbs. Carry 0 is (b0 - a0) / 256,
@@ -122,6 +170,7 @@ def test_a_proposal_that_keeps_ranges_goes_first(two_limb_first):
     if two_limb_first:
         premises.reverse()
     s = solver(["a0", "a1", "b0", "b1"], premises, [(x, 0, 255) for x in ("a0", "a1", "b0", "b1")])
+    s.add_solved_all([])  # NZ''s turn
     var = s.table.var
     assert s._solved.get(var("b0")) == {((var("a0"), 1),): 1}
     assert s._solved.get(var("b1")) == {((var("a1"), 1),): 1}
@@ -130,12 +179,34 @@ def test_a_proposal_that_keeps_ranges_goes_first(two_limb_first):
 
 
 def test_an_equation_that_reads_x_equals_x_is_accepted():
-    # NZ' replaced f by a; a caller's a = f now reads a = a. It holds, and
-    # there is nothing to replace: accepted, as agreeing.
+    # NZ' replaced f by a (an empty batch); a caller's a = f, in a later
+    # batch, now reads a = a. It holds, and there is nothing to replace:
+    # accepted, as agreeing.
     s = comparison()
+    s.add_solved_all([])
     agreed = s.solved_agreed
     v = s.add_solved("a", "f", "hint")
     assert isinstance(v, Implied) and s.solved_agreed == agreed + 1
+
+
+def test_a_lossy_proposal_is_the_last_resort_and_proves_a_selector():
+    # Booleans x, y, z with (x + y + z - 1) * (f + 256 - a) = 0, a and f bytes:
+    # exactly one of x, y, z is 1, but no premise says so on its own. The
+    # selector 2x + 2y + 4z = 4 then gives z = 1, yet alone (and to rule QC,
+    # which reads only premises over finite sets) it also allows (1, 1, 0).
+    # NZ''s only candidates are lossy (z = 1 - x - y over [-1, 1] is wider
+    # than z's {0, 1}). Proposed as the last resort, z's set goes onto a
+    # fresh name r = 1 - x - y; rule O reads r + x + y = 1 as a group, and
+    # the selector, now -2x - 2y = 0, pins x = y = 0: z = 1.
+    names = ["a", "f", "x", "y", "z"]
+    premises = [(f"bool:{v}", mul(v, sub(v, 1))) for v in "xyz"]
+    premises += [("one", mul(sub(add("x", "y", "z"), 1), sub(add("f", 256), "a"))),
+                 ("selector", sub(add(mul(2, "x"), mul(2, "y"), mul(4, "z")), 4))]
+    s = solver(names, premises, [("a", 0, 255), ("f", 0, 255)])
+    assert isinstance(s.implies(sub("z", 1)), Unknown)
+    s.add_solved_all([])
+    assert s.nonzero_factor_lossy == 1
+    assert isinstance(s.implies(sub("z", 1)), Implied)
 
 
 def test_a_scaled_reading():
@@ -187,6 +258,43 @@ def test_switch():
     assert s.nonzero_factor_equations == 0 and not s._nonzero and not s._solved
 
 
+# Forks have no public entry point (rules Q and I make them), so these two
+# call _assuming directly: the two ways a fork enters the solver.
+
+
+def _fork_parent():
+    premise = mul(sub("a", "f"), sub(add("f", 256), "a"))
+    ranges = [(x, 0, 255) for x in ("a", "f", "u", "v")]
+    return solver(["a", "f", "u", "v"], [("cmp", premise)], ranges)
+
+
+def test_an_ordinary_fork_defers_nz_prime_equations():
+    # A fork for an assumption that is not a sum of squares only propagates
+    # (_settle), as propagate() does: NZ''s candidate f = a waits, nothing is
+    # replaced, and rule NZ answers a - f from the premise.
+    s = _fork_parent()
+    seeds = {s.table.var(x) for x in ("a", "f", "u")}
+    fork = s._assuming(poly.expand(sub("u", 3), s._plain, s.p, s.max_terms), seeds, "u != 3",
+                       nonzero=True)
+    assert not fork._solved
+    v = fork.implies(sub("a", "f"))
+    assert isinstance(v, Implied) and v.rule == "nonzero-factor"
+
+
+def test_a_sum_of_squares_fork_lets_nz_prime_propose_after_its_equations():
+    # A fork for (u - v)^2 = 0 submits u = v (read off the square) through
+    # add_solved_all, and NZ' proposes there too, after it: in the fork, f is
+    # replaced by a. The parent is untouched.
+    s = _fork_parent()
+    seeds = {s.table.var(x) for x in ("a", "f", "u", "v")}
+    square = poly.expand(mul(sub("u", "v"), sub("u", "v")), s._plain, s.p, s.max_terms)
+    fork = s._assuming(square, seeds, "(u - v)^2 = 0")
+    var = s.table.var
+    assert var("v") in fork._solved or var("u") in fork._solved  # the square's equation
+    assert fork._solved.get(var("f")) == {((var("a"), 1),): 1}  # NZ''s, after it
+    assert not s._solved
+
+
 @pytest.mark.parametrize("seed", range(100))
 def test_sound_on_a_small_field(seed):
     # Over F_101: random products of affine factors over ranged x, y, z.
@@ -226,6 +334,7 @@ def test_sound_on_a_small_field(seed):
 
     s = solver(names, [(f"p{i}", mul(*(expr(*f) for f in fs))) for i, fs in enumerate(premises)],
                [(x, lo, hi) for x, (lo, hi) in ranges.items()], p=p)
+    s.add_solved_all([])  # NZ''s turn: its equations are checked below too
     models = [
         m
         for m in (

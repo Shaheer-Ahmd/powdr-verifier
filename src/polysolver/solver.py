@@ -85,8 +85,8 @@ Rules that add to the store, each a local implication:
   interval goes into the nonzero index. If F is in one variable x, x's
   domain narrows to the roots of its factors, as in rule D. If x occurs in
   F only as c * x (a pivot), the equation x = -(F - c*x)/c is proposed and
-  checked like any equation (rule NZ proves it); proposals that keep x's
-  range readable go first (_nz_pivot). Otherwise nothing is
+  checked like any equation (rule NZ proves it), but only in add_solved_all,
+  after the caller's equations (_run_queue). Otherwise nothing is
   stored: rule NZ answers queries about F from the premise itself. No
   premise is derived. Example: (a - f) * (f + 256 - a) with a and f in
   [0, 255]: f + 256 - a lies in [1, 511], so it goes into the index, and
@@ -193,17 +193,13 @@ Triggers, which are scheduling only:
 - add_premise: D on a premise that mentions one variable as written.
 - The work list (_run_queue), run by propagate() and add_solved_all. It
   holds premises and equations, and empties the premises before each
-  equation check:
+  equation check. Its docstring states the order in one place:
   - premises: D, O, S', IB and NZ' on every premise whose reading changed:
     added (also while the list runs), rewritten by a substitution, or
     with a variable newly ranged, newly in [0, 1] or in a new group; with
     IB or NZ on, also with a variable whose domain narrowed in any way.
-  - NZ''s proposals: once no premise is left, the premises whose kept
-    product has a pivot are read again in id order, and the first whose
-    replacement loses no range is proposed (else the first of any), then
-    the premises again. So which variables are replaced does not depend on
-    the order premises were read in (which follows variable ids).
-  - equations: checked by N, S and NZ, lowest index first. If x - t is Unknown
+  - equations: the caller's (add_solved_all only), checked by N, S and NZ,
+    lowest index first. If x - t is Unknown
     and x is unsolved with a set of case_split_trigger values (a policy:
     the caller's, 3 by default), C searches x's group;
     if that pins anything, the equation is checked again after the pins
@@ -211,6 +207,15 @@ Triggers, which are scheduling only:
     premises that mention them. A substitution or a narrowed domain
     there puts it back on the list. The caller picks the equations and
     their order.
+  - NZ''s own equations: in add_solved_all only, once no premise and no
+    caller equation is ready, one at a time (_nz_propose_next): its
+    candidates read again in premise id order, a lossless replacement
+    first (one that keeps x's range readable, _nz_pivot), a lossy one only
+    if none is accepted. So the caller's equations have the first choice
+    of which variable to replace, and the choice does not depend on the
+    order premises were read in (which follows variable ids).
+    add_solved_all([]) is the call with no caller equations; propagate()
+    and a fork that only propagates propose nothing.
 
 Termination: domains only shrink and a variable is substituted at most
 once, so there are finitely many changes. Each one puts a waiting
@@ -219,9 +224,11 @@ runs empty. C runs at most once per check, within CASE_SPLIT_GROUP_CAP
 cases and CASE_SPLIT_NODE_CAP values tried. IB may narrow a range by
 only 1 at a time, back and forth along a chain of premises, so it
 narrows from one premise at most INTEGER_BOUNDS_CAP times. RT runs once
-per substitution. NZ' stores narrowings, entries of the nonzero index
-(once per zero key) and accepted equations (each replaces a variable); a
-rejected proposal leaves its list until its premise is read again.
+per substitution. NZ' stores narrowings and entries of the nonzero index
+(once per zero key). Each of its accepted equations replaces a variable. A
+stale or rejected candidate leaves _nz_pending until its premise is read
+again, which takes one of the finitely many changes; a turn that accepts
+nothing leaves no candidate, so the work list then stops.
 """
 
 from __future__ import annotations
@@ -398,6 +405,14 @@ class _IntegerSum(NamedTuple):
     hi: int  # const + the terms' hi: the greatest
 
 
+class _Pivot(NamedTuple):
+    """An equation x = t that rule NZ' can propose (_nz_pivot)."""
+
+    x: Var
+    t: P.Poly  # fully reduced, without x
+    lossless: bool  # replacing x by t keeps x's domain readable (_nz_lossless)
+
+
 class _NonzeroSplit(NamedTuple):
     """A premise's factors for rules NZ and NZ' (_nonzero_split)."""
 
@@ -561,8 +576,8 @@ class PolySolver:
         self.query_split_nodes = 0  # values its searches tried
         self.query_split_capped = 0  # groups or searches over the caps
         self.query_split_unsat = 0  # groups with no case: the premises contradict each other
-        # Premises whose kept product (rule NZ') has a pivot: proposals to make
-        # once the premise queue is empty (_nz_propose_next), lowest id first.
+        # Rule NZ''s candidates: premises whose kept product has two or more
+        # variables. add_solved_all proposes their equations (_nz_propose_next).
         self._nz_pending: set[int] = set()
         self._nz_index_keys: set[P.Key] = set()  # the zero keys NZ' put into the index
         self.forks = 0  # child solvers made for rules Q and I
@@ -675,6 +690,12 @@ class PolySolver:
         rewrote x - t, so an equation that agrees with a pin from C names the
         premises behind it. Returns the last verdict of each, in order, and
         logs them in ``solved_log`` with whether x already had that value.
+
+        Rule NZ' proposes its own equations only here, after the caller's
+        (_run_queue): when no premise and no caller equation is ready, it
+        proposes one, and a caller equation it wakes is checked first again.
+        add_solved_all([]) is the call for a caller with no equations: it
+        lets NZ' propose.
         """
         batch = []
         for x, t, tag in eqs:
@@ -685,7 +706,7 @@ class PolySolver:
         self._eq_ready = list(range(len(batch)))  # sorted, so already a heap
         self._eq_queued = set(self._eq_ready)
         try:
-            self._run_queue()
+            self._run_queue(propose=True)
         finally:
             self._eqs, self._eq_ready, self._eq_queued = [], [], set()
             self._waiting.clear()
@@ -833,28 +854,17 @@ class PolySolver:
         Example: x a byte and x = y: y is a byte.
         """
         d = self._domains[x]
-        coeffs: dict[Var, int] = {}
-        for m, c in t.items():
-            if m == ():
-                continue
-            if len(m) != 1 or m[0][1] != 1:
-                return  # not affine: nothing reads a range on it
-            coeffs[m[0][0]] = c
         why = [*d.tags, *tags]
-        p, b = self.p, t.get((), 0)
-        if len(coeffs) == 1 and set(coeffs.values()) <= {1, p - 1}:
-            ((y, a),) = coeffs.items()
-            if d.values is not None:
-                values = frozenset((v - b if a == 1 else b - v) % p for v in d.values)
-                self.ranges_carried += self._narrow_domain(
-                    y, min(values), max(values), why, values
-                )
-                return
-            beta = _signed(b, p)
-            lo, hi = (d.lo - beta, d.hi - beta) if a == 1 else (beta - d.hi, beta - d.lo)
-            if 0 <= lo and hi < p:
-                self.ranges_carried += self._narrow_domain(y, lo, hi, why)
+        single = self._rt_single(t)
+        if single is not None:
+            y, a, b = single
+            moved = self._rt_move(d, a, b)
+            if moved is not None:
+                lo, hi, values = moved
+                self.ranges_carried += self._narrow_domain(y, lo, hi, why, values)
             return
+        if any(m != () and (len(m) != 1 or m[0][1] != 1) for m in t):
+            return  # not affine: nothing reads a range on it
         name = f"#carried:{self.table.name(x)}"
         r = self.table.var(name)
         if r in self.declared:
@@ -864,6 +874,35 @@ class PolySolver:
         # A pin waits in _new_pins for the caller's _substitute_pins.
         self._narrow_domain(r, d.lo, d.hi, why, d.values)
         self.ranges_carried += 1
+
+    def _rt_single(self, t: P.Poly) -> tuple[Var, int, int] | None:
+        """(y, a, b) if t = a*y + b with a = 1 or -1 (p - 1): the t rule RT moves a domain onto exactly."""
+        lin = [(m, a) for m, a in t.items() if m != ()]
+        if len(lin) != 1:
+            return None
+        ((m, a),) = lin
+        if len(m) != 1 or m[0][1] != 1 or a not in (1, self.p - 1):
+            return None
+        return m[0][0], a, t.get((), 0)
+
+    def _rt_move(
+        self, d: _Domain, a: int, b: int
+    ) -> tuple[int, int, frozenset[int] | None] | None:
+        """x's domain d moved through x = a*y + b onto y, as (lo, hi, values); None if it does not carry.
+
+        a = 1 gives y = x - b, a = -1 gives y = b - x. A finite set carries
+        value by value, always. A range carries only if the moved range does
+        not wrap around p (b read as a signed integer): y is x - b (or b - x)
+        as an integer only then. Rule RT moves domains with it, and rule
+        NZ''s pivot policy asks whether RT would (_nz_lossless).
+        """
+        p = self.p
+        if d.values is not None:
+            values = frozenset((v - b if a == 1 else b - v) % p for v in d.values)
+            return min(values), max(values), values
+        beta = _signed(b, p)
+        lo, hi = (d.lo - beta, d.hi - beta) if a == 1 else (beta - d.hi, beta - d.lo)
+        return (lo, hi, None) if 0 <= lo and hi < p else None
 
     def _narrow_domain(
         self,
@@ -927,14 +966,31 @@ class PolySolver:
                 self.pinned += 1
 
     def propagate(self) -> int:
-        """Run the store rules (D, O, S', IB, NZ') until nothing changes; return how many pinned."""
+        """Run the store rules (D, O, S', IB, NZ') until nothing changes; return how many pinned.
+
+        It replaces no variable by an equation of rule NZ''s: those wait as
+        candidates until add_solved_all (_run_queue).
+        """
         before = self.pinned + self.constants_solved
-        self._run_queue()
+        self._run_queue(propose=False)
         self.propagate_pins.append(self.pinned + self.constants_solved - before)
         return self.propagate_pins[-1]
 
-    def _run_queue(self) -> None:
-        """Run the work list until it is empty: premises first, then one equation.
+    def _run_queue(self, propose: bool) -> None:
+        """Run the work list until nothing is left.
+
+        Each step runs only when the steps before it have nothing to do:
+        1. premises: the store rules on each premise whose reading changed.
+           They narrow domains, add nonzero facts, and note rule NZ''s
+           candidates; they replace a variable only for a pin;
+        2. the caller's equations (add_solved_all), lowest index first. A
+           rejected one waits until something it reads changes;
+        3. with ``propose`` (add_solved_all, never propagate): one equation
+           of rule NZ''s own (_nz_propose_next), lossless ones first.
+        After an accepted equation of either kind the loop starts again at
+        1: its premises are read first, then any caller equation it woke,
+        which so gets its chance before NZ' proposes again. So the caller's
+        equations always have the first choice of which variable to replace.
 
         Every premise is looked at once, then again whenever something it
         depends on changes: one of its variables gets a domain within [0, 1],
@@ -947,8 +1003,8 @@ class PolySolver:
         one variable (D), or all of them within [0, 1] (O); _vars_now says
         when they are read off the key instead.
 
-        Only then is the next equation of add_solved_all checked, so each
-        check sees what D and O made of every earlier one.
+        Only then is the next equation checked, so each check sees what the
+        store rules made of every earlier one.
         """
         todo, self._pending = sorted(self._pending), set()
         self._queue, self._queued = deque(), set()
@@ -962,14 +1018,15 @@ class PolySolver:
                     self._queued.discard(i)
                     self._propagate_premise(i)
                     self._substitute_pins()
-                if self._nz_pending and self._nz_propose_next():
-                    continue  # NZ''s equation: its premises first
-                if not self._eq_ready:
-                    break
-                j = heapq.heappop(self._eq_ready)
-                self._eq_queued.discard(j)
-                self._check_equation(j)
-                self._substitute_pins()  # rule C's
+                if self._eq_ready:
+                    j = heapq.heappop(self._eq_ready)
+                    self._eq_queued.discard(j)
+                    self._check_equation(j)
+                    self._substitute_pins()  # rule C's
+                    continue
+                if propose and self._nz_propose_next():
+                    continue
+                break
         finally:
             self._queue = None
 
@@ -1933,6 +1990,10 @@ class PolySolver:
         sound. A contradiction in the fork means no model has the
         assumption; nothing is made of that. ``rule`` ("Q" or "I") says
         whose depth the fork adds to: each rule has its own cap.
+        Rule NZ' proposes only in add_solved_all. So a fork that only
+        propagates (a != 0, or an a that is not a sum of squares) replaces
+        nothing by NZ''s equations; a fork that checks its square equations
+        lets NZ' propose there, after them.
         """
         ids: set[int] = set()
         frontier, seen = set(seeds), set()
@@ -1991,7 +2052,8 @@ class PolySolver:
         child.add_premise(self._poly_expr(a), tag)
         child._settle()
         # The assumption may be a sum of squares, e.g. sum (a_i - b_i)^2. Its
-        # equations a_i = b_i are proposed like any hint, and rule S checks them.
+        # equations a_i = b_i are proposed like any hint, and rule S checks
+        # them; in that call rule NZ' proposes too, after them.
         proposed = child._square_equations(len(child._premises) - 1, tag)
         if proposed:
             child.add_solved_all(proposed)
@@ -2687,16 +2749,15 @@ class PolySolver:
         - if F is in one variable x and each kept factor is a*x + b, x's
           domain narrows to their roots (_narrow_to_roots, as rule D's fork
           reading), resting on the premise and on what the dropped factors
-          rest on;
-        - if F has a pivot (_nz_pivot), premise i waits in _nz_pending: once
-          the premise queue is empty, _nz_propose_next proposes x = t, which
-          enters Sol only once rule NZ (or N, S) proves it, as any equation.
-          Otherwise nothing is stored: rule NZ answers queries about F from
-          premise i.
-        No derived premise is added, and nothing is replaced here.
+          rest on.
+        If F has two or more variables, premise i becomes a candidate
+        (_nz_pending) for an equation x = t solved from F. Nothing is
+        proposed here: add_solved_all does that, after the caller's
+        equations (_run_queue, _nz_propose_next). No derived premise is
+        added: rule NZ answers queries about F from premise i.
         Example: (a - f) * (f + 256 - a) = 0 with a and f in [0, 255]:
         f + 256 - a lies in [1, 511], so it goes into the index, and the
-        equation f = a is proposed.
+        premise becomes a candidate for f = a.
         If every factor is nonzero there is no model: counted, nothing used.
         """
         split = self._nonzero_split(i)
@@ -2719,45 +2780,63 @@ class PolySolver:
             if self._narrow_to_roots(kept, self._premise_tags(i) + list(split.basis)):
                 self.nonzero_factor_domains += 1
             return
-        if self._nz_pivot(g) is None:
-            self.nonzero_factor_unproposable += 1
-            return
         self._nz_pending.add(i)
 
     def _nz_propose_next(self) -> bool:
-        """Rule NZ''s next proposal, made when the premise queue is empty; True if one was accepted.
+        """Rule NZ''s turn in add_solved_all: propose one equation; True if one was accepted.
 
-        The pending premises are read again in id order (the store may have
-        changed since): first those whose pivot loses no range (_nz_pivot),
-        then the rest. The first proposal accepted ends the call, so its
-        replacement is read before the next one. So which variables are
-        replaced does not depend on the order in which premises happened to
-        be read, and a replacement that would move a range onto a fresh name
-        waits until no other is left. A premise whose kept product has no
-        pivot any more, or whose proposal is rejected, leaves the list.
+        The work list calls it only when no premise and no caller equation
+        is ready (_run_queue). Each candidate is read again, in premise id
+        order, against the store as it is now (_nz_candidate): a caller's
+        equation may have rewritten it since. The first candidate whose
+        replacement is lossless is proposed at once; the lossy ones are
+        proposed, in id order, only if no lossless one is accepted. The
+        first accepted ends the call, so the work list reads its premises,
+        and any caller equation it woke, before NZ' proposes again. A
+        candidate that is stale or rejected leaves _nz_pending, and comes
+        back only when the work list reads its premise again. So the choice
+        is deterministic, and on False no candidate is left.
         """
-        lossless, lossy = [], []
+        lossy: list[tuple[int, _Pivot]] = []
         for i in sorted(self._nz_pending):
-            split = self._nonzero_split(i)
-            g = self._kept_poly(i, split.kept) if split is not None and split.kept else None
-            pivot = self._nz_pivot(g) if g and len(P.variables_of(g)) > 1 else None
+            pivot = self._nz_candidate(i)
             if pivot is None:
                 self._nz_pending.discard(i)
+            elif pivot.lossless:
+                if self._nz_propose(i, pivot):
+                    return True
             else:
-                (lossless if pivot[2] else lossy).append((i, pivot))
-        for i, pivot in lossless + lossy:
+                lossy.append((i, pivot))
+        for i, pivot in lossy:
             if self._nz_propose(i, pivot):
-                self.nonzero_factor_lossy += not pivot[2]
+                self.nonzero_factor_lossy += 1
                 return True
         return False
 
-    def _nz_propose(self, i: int, pivot: tuple[Var, P.Poly, bool]) -> bool:
+    def _nz_candidate(self, i: int) -> _Pivot | None:
+        """Premise i's equation for rule NZ', read against the store as it is now; None if stale.
+
+        Stale: the premise drops no factor any more, or its kept product is
+        0 or in one variable now (then the work list reads it again), or the
+        product has no pivot (counted as unproposable).
+        """
+        split = self._nonzero_split(i)
+        if split is None or not split.kept:
+            return None
+        g = self._kept_poly(i, split.kept)
+        if not g or len(P.variables_of(g)) < 2:
+            return None
+        pivot = self._nz_pivot(g)
+        if pivot is None:
+            self.nonzero_factor_unproposable += 1
+        return pivot
+
+    def _nz_propose(self, i: int, pivot: _Pivot) -> bool:
         """Propose x = t from premise i's kept product; the check is _accept's (N, S, NZ)."""
         self._nz_pending.discard(i)
-        x, rhs, _ = pivot
-        label = f"{self._premises[i].tag}:nz': {self.table.name(x)}"
+        label = f"{self._premises[i].tag}:nz': {self.table.name(pivot.x)}"
         verdict = self._accept(
-            x, rhs, (), lambda v: tuple(dict.fromkeys((label, *v.premises, *v.solved)))
+            pivot.x, pivot.t, (), lambda v: tuple(dict.fromkeys((label, *v.premises, *v.solved)))
         )
         if not isinstance(verdict, Implied):
             self.nonzero_factor_rejected += 1
@@ -2765,21 +2844,15 @@ class PolySolver:
         self.nonzero_factor_equations += 1
         return True
 
-    def _nz_pivot(self, g: P.Poly | None) -> tuple[Var, P.Poly, bool] | None:
-        """(x, t, lossless) with g = c * (x - t): x occurs in g only in the monomial c * x.
+    def _nz_pivot(self, g: P.Poly) -> _Pivot | None:
+        """The equation x = t that g = 0 gives, g = c * (x - t): x occurs in g only as c * x.
 
-        None if no variable does. A policy, completeness only. Replacing x by
-        t moves x's domain onto t (rule RT). That loses nothing if x has no
-        domain, if t is y + b or b - y (RT moves the domain exactly, a set
-        always, a range if it does not wrap), or if t's integer interval over
-        the ranges already lies within x's range. Otherwise x's range goes
-        onto a fresh name, which interval tests (rule NZ's, rule S's) do not
-        read: lossy. Lossless candidates come first; then the one whose t
-        has the smallest coefficients (as signed integers); ties go by name,
-        the last one, as _square_equations picks.
+        None if no variable does. Which x is a policy, completeness only:
+        a lossless replacement first (_nz_lossless); then the one whose t has
+        the smallest coefficients (as signed integers), so that t stays
+        readable by the range rules (a + 256*b rather than (c - a)/256); ties
+        go by name, the last one, as _square_equations picks.
         """
-        if not g:
-            return None
         count: dict[Var, int] = defaultdict(int)
         for m in g:
             for v, _ in m:
@@ -2796,22 +2869,27 @@ class PolySolver:
             rank = (self._nz_lossless(x, t), -size)
             if best is None or rank >= best[0]:
                 best = (rank, x, t)
-        return None if best is None else (best[1], best[2], best[0][0])
+        if best is None:
+            return None
+        (lossless, _), x, t = best
+        return _Pivot(x, t, lossless)
 
     def _nz_lossless(self, x: Var, t: P.Poly) -> bool:
-        """Whether replacing x by t keeps x's domain readable (see _nz_pivot)."""
+        """Whether replacing x by t keeps x's domain readable by the range rules.
+
+        Replacing x hands its domain to rule RT. RT moves it exactly when t
+        is y + b or b - y and the move does not wrap (_rt_single, _rt_move);
+        for any other t it puts it on a fresh name, which interval tests
+        (rule NZ's, rule S's) do not read. So: lossless if x has no domain,
+        if RT moves it exactly, or if t's interval over the ranges already
+        lies within x's range (then x's range adds nothing). Lossy otherwise.
+        """
         d = self._domains.get(x)
         if d is None:
             return True
-        lin = [(m, a) for m, a in t.items() if m != ()]
-        if len(lin) == 1 and len(lin[0][0]) == 1 and lin[0][0][0][1] == 1:
-            w = _signed(lin[0][1], self.p)
-            if w in (1, -1):
-                if d.values is not None:
-                    return True  # a set carries over value by value
-                b = _signed(t.get((), 0), self.p)
-                lo, hi = (d.lo - b, d.hi - b) if w == 1 else (b - d.hi, b - d.lo)
-                return 0 <= lo and hi < self.p
+        single = self._rt_single(t)
+        if single is not None:
+            return self._rt_move(d, single[1], single[2]) is not None
         iv = self._interval_of(t)
         return iv is not None and d.lo <= iv[0] and iv[1] <= d.hi
 
