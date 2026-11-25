@@ -237,7 +237,8 @@ def test_a_factor_over_solved_variables():
     # w = f + 256 - a is solved first; the premise (a - f) * w reads the
     # same as the comparison under it, and the verdict names the solved equation.
     premises = [("cmp", mul(sub("a", "f"), "w")), ("wdef", sub("w", sub(add("f", 256), "a")))]
-    s = solver(["a", "f", "w"], premises, [("a", 0, 255), ("f", 0, 255)])
+    # IB off: its open end would range w from wdef (w in [1, 511]) before w is solved.
+    s = solver(["a", "f", "w"], premises, [("a", 0, 255), ("f", 0, 255)], integer_bounds=False)
     assert isinstance(s.implies(sub("a", "f")), Unknown)  # w has no range
     assert isinstance(s.add_solved("w", sub(add("f", 256), "a"), "w:def"), Implied)
     v = s.implies(sub("a", "f"))
