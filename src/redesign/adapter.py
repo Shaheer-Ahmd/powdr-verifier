@@ -42,7 +42,9 @@ def reference_solver(
     only those that follow from what it knows (a hint equal to a pin is kept
     too), runs D and O after each one it keeps, and tries a rejected hint
     again when something it reads changes. A hint rejected in the end costs
-    completeness only. With ``case_split``, a hint about a variable with
+    completeness only. The hints come before rule NZ''s own equations: they
+    get the first choice of which variable to replace (also with no hints,
+    the call is made, so NZ' can propose). With ``case_split``, a hint about a variable with
     three values that the check cannot decide gets a case split over the
     variable's group (rule C). With ``nowrap_pins``, a premise that is a sum
     of ranged variables that cannot wrap pins each of them to 0 (rule S').
@@ -107,7 +109,8 @@ def reference_solver(
         memory_ranges=use_ranges,
         trust_x0=trust_x0,
     )
-    if hints:
-        s.add_solved_all([(x, t, f"{HINT_TAG}{x}") for x, t in hints])
+    # Always, even with no hints: add_solved_all is where rule NZ' proposes
+    # its own equations, after the caller's (an empty list is "no hints").
+    s.add_solved_all([(x, t, f"{HINT_TAG}{x}") for x, t in hints])
     return s
 
