@@ -57,6 +57,7 @@ def test_an_empty_batch_lets_nz_prime_propose():
     assert isinstance(v, Implied) and v.rule == "trivial"
     assert {"cmp", "cmp:nz': f", "range:a", "range:f"} <= set(v.solved)
     assert s.nonzero_factor_equations == 1
+    assert s.solved_accepted == 0 and s.solved_log == []
 
 
 def test_a_caller_hint_gets_the_first_choice():
@@ -168,6 +169,33 @@ def test_nz_checks_what_nz_prime_proposes_over_the_term_cap():
     var = s.table.var
     assert s._solved.get(var("z")) == {((var("a"), 1),): 1}
     assert s.nonzero_factor_equations == 1 and s.nonzero_factor_rejected == 0
+
+
+def test_a_rejected_rule_proposal_leaves_the_batch_and_starts_no_case_split(monkeypatch):
+    # NZ' never proposes what NZ cannot check (the test above), so this one
+    # makes NZ decline. z has three values, and z + g = 2, z^2 + g = 4 allow
+    # only z = 2: a caller's equation about z that failed would start rule C.
+    # NZ''s rejected z = a does not: it is not retried, and C does not run.
+    # Once the premise is read again (b's range narrows), it is proposed again,
+    # read afresh, and accepted.
+    premises = [(f"{x}-set", mul(x, sub(x, 1), sub(x, 2))) for x in ("z", "g")]
+    premises += [
+        ("product", mul(sub("z", "a"), sub(add("f", 256), "b"))),
+        ("sum", sub(add("z", "g"), 2)),
+        ("square", sub(add(mul("z", "z"), "g"), 4)),
+    ]
+    s = solver(["a", "b", "f", "g", "z"], premises, [("b", 0, 255), ("f", 0, 255)])
+    monkeypatch.setattr(s, "_rule_nz", lambda k: Unknown("declined for the test"))
+    assert s.add_solved_all([]) == []
+    assert s.nonzero_factor_rejected == 1 and s.nonzero_factor_equations == 0
+    assert s.case_splits == 0 and s.solved_rechecks == 0 and not s._solved
+    monkeypatch.undo()
+    s.add_range("b", 0, 100, "narrower")  # the product is read again
+    assert s.add_solved_all([]) == []
+    var = s.table.var
+    assert s._solved.get(var("z")) == {((var("a"), 1),): 1}
+    assert s.nonzero_factor_equations == 1 and s.case_splits == 0
+    assert s.solved_log == []
 
 
 @pytest.mark.parametrize("two_limb_first", [True, False])

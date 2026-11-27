@@ -107,8 +107,8 @@ Rules that add to the store, each a local implication:
   premise r - t and x's domain, as add_range_of does (r is a name for t).
   Example: x a byte and x = y make y a byte.
 - Collapse: a domain with one value v gives x = v, which goes into Sol.
-- Checked equation: x = t (add_solved, or NZ''s proposal) goes into Sol
-  only once rule N, S or NZ proves x - t (_accept).
+- Checked equation: the work list checks every proposed x = t through
+  _check_equation. It goes into Sol once rule N, S or NZ proves x - t.
 A contradiction (an empty domain, no group member left that can be 1, C
 with no solution, a premise all of whose factors are nonzero) means P and
 R have no model, so anything follows. The
@@ -185,13 +185,13 @@ The contract that keeps each rule local:
   tags naming every premise and domain they read (_premise_tags,
   _domain_tags). NZ' changes it through _narrow_domain, through entries of
   the nonzero index, each with the tags of what it read, and by proposing
-  equations, which enter Sol only through _accept. RT changes it only
+  equations, which enter Sol through _check_solved. RT changes it only
   through _narrow_domain and, for a fresh name, its definition premise,
   tagged with x's domain and the solved equation.
   O's group index only says where its selector part should look, and that
   part re-reads the group.
 - _substitute is called only for pins (_substitute_pins) and for
-  checked equations (_accept, for _check_solved and NZ'); for the latter it
+  checked equations (_check_solved); for the latter it
   runs RT. An equation between several variables (a_i = b_i from a sum of
   squares, x = t from NZ') is therefore never a rule's conclusion: it is
   proposed, and rules N, S and NZ check it like any other.
@@ -205,17 +205,20 @@ Triggers, which are scheduling only:
     added (also while the list runs), rewritten by a substitution, or
     with a variable newly ranged, newly in [0, 1] or in a new group; with
     IB or NZ on, also with a variable whose domain narrowed in any way.
-  - equations: the caller's (add_solved_all only), checked by N, S and NZ,
-    lowest index first. If x - t is Unknown
-    and x is unsolved with a set of case_split_trigger values (a policy:
-    the caller's, 3 by default), C searches x's group;
-    if that pins anything, the equation is checked again after the pins
-    (without C). A rejected equation waits on its variables and the
-    premises that mention them. A substitution or a narrowed domain
-    there puts it back on the list. The caller picks the equations and
-    their order.
-  - NZ''s own equations: in add_solved_all only, once no premise and no
-    caller equation is ready, one at a time (_nz_propose_next): its
+  - equations: the caller's and rule NZ''s proposals (add_solved_all
+    only), checked the same way (_check_equation, _check_solved) by N, S
+    and NZ, lowest index first; the caller's have the lowest indices, in
+    the caller's order. A caller's equation that is Unknown, with x
+    unsolved and a set of case_split_trigger values (a policy: the
+    caller's, 3 by default), starts C on x's group; if that pins
+    anything, the equation is checked again after the pins (without C).
+    A rejected caller equation waits on its variables and the premises
+    that mention them; a substitution or a narrowed domain there puts it
+    back on the list. A rejected NZ' proposal starts no C and does not
+    wait: it leaves the batch, and its premise proposes again, read
+    afresh, when it is read again.
+  - NZ''s own equations: in add_solved_all only, once no premise or
+    submitted equation is ready, one at a time (_nz_proposals): its
     candidates read again in premise id order, a lossless replacement
     first (one that keeps x's range readable, _nz_pivot), a lossy one only
     if none is accepted. So the caller's equations have the first choice
@@ -232,10 +235,10 @@ cases and CASE_SPLIT_NODE_CAP values tried. IB may narrow a range by
 only 1 at a time, back and forth along a chain of premises, so it
 narrows from one premise at most INTEGER_BOUNDS_CAP times. RT runs once
 per substitution. NZ' stores narrowings and entries of the nonzero index
-(once per zero key). Each of its accepted equations replaces a variable. A
-stale or rejected candidate leaves _nz_pending until its premise is read
-again, which takes one of the finitely many changes; a turn that accepts
-nothing leaves no candidate, so the work list then stops.
+(once per zero key). Proposing an equation takes its premise out of
+_nz_pending, and only a re-reading, which takes one of the finitely many
+changes, puts it back; a scan proposes each candidate at most once, so a
+scan with no accepted proposal ends the work list.
 """
 
 from __future__ import annotations
@@ -243,9 +246,9 @@ from __future__ import annotations
 import heapq
 import time
 from collections import defaultdict, deque
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, replace
-from typing import NamedTuple
+from typing import ClassVar, NamedTuple
 
 from . import poly as P
 from .defs import NO_DEFS, Cond, Defs, InvalidDefs, Opaque, Quotient
@@ -463,19 +466,48 @@ class _Premise:
 
 @dataclass
 class _Equation:
-    """One x = t of an add_solved_all call, while the work list runs."""
+    """A proposed x = t and the state of its checks during add_solved_all.
+
+    A caller's equation (add_solved_all's) waits after a rejection and is
+    checked again when something it reads changes; a failed check can first
+    start rule C (_check_equation).
+    """
+
+    retried: ClassVar[bool] = True
 
     x: Var
-    t: Expr
+    t: Expr | P.Poly  # caller's expression or a rule's polynomial, before later rewrites
     tag: str
     written: frozenset  # x and the variables of t, as written
     verdict: Verdict | None = None  # the latest check's
     agreed: bool = False  # accepted, and x already had that value
-    rejected: bool = False  # some check was Unknown
+    rechecks: int = 0  # checks after waiting on an Unknown
     skip_c: bool = False  # C pinned for the last check: the next one goes without C
     # What it waits on while rejected: variables and premise ids.
     wait_vars: frozenset = frozenset()
     wait_premises: frozenset = frozenset()
+
+    def substitution_tags(self, proof: Implied) -> tuple[str, ...]:
+        """The caller's tag identifies the proof in solved_log."""
+        return (self.tag,)
+
+
+@dataclass(kw_only=True)
+class _NZEquation(_Equation):
+    """Rule NZ''s proposal: checked as a caller's equation is, but not retried.
+
+    Rejected, it leaves the batch and starts no rule C: its premise proposes
+    again, read against the store as it is then, when the work list reads
+    it again (_nz_proposals). So a stale pivot is never retried ahead of a
+    fresh one, and rule C stays the caller's policy.
+    """
+
+    retried: ClassVar[bool] = False
+    lossless: bool  # pivot policy at proposal time
+
+    def substitution_tags(self, proof: Implied) -> tuple[str, ...]:
+        """An internal equation carries the evidence for its substitution."""
+        return tuple(dict.fromkeys((self.tag, *proof.premises, *proof.solved)))
 
 
 class PolySolver:
@@ -556,7 +588,7 @@ class PolySolver:
         self._waiting_on_premise: dict[int, set[int]] = defaultdict(set)
         self.premises_expanded = 0  # premise keys computed (rule N)
         self.premises_split = 0  # premises split into factors (rule S)
-        self.solved_accepted = 0  # equations accepted (also values equal to a pin)
+        self.solved_accepted = 0  # caller equations accepted (also values equal to a pin)
         self.solved_agreed = 0  # of those, x already had that value: nothing changed
         self.solved_rejected = 0  # equations whose last check failed
         self.solved_rechecks = 0  # checks of an equation put back after a reject
@@ -574,7 +606,7 @@ class PolySolver:
         self.integer_bound_contradictions = 0  # premises IB found to have no model
         self.integer_bound_open_ends = 0  # variables IB's open end gave a range
         self._integer_bound_rounds: dict[int, int] = defaultdict(int)  # per premise, for the cap
-        self.nonzero_factor_equations = 0  # equations rule NZ' proposed and NZ accepted
+        self.nonzero_factor_equations = 0  # accepted proposals from rule NZ'
         self.nonzero_factor_domains = 0  # domains rule NZ' narrowed (a kept product in one variable)
         self.nonzero_factor_unproposable = 0  # kept products NZ' found no variable to solve for
         self.nonzero_factor_lossy = 0  # of NZ''s equations, those whose x's range moved to a fresh name
@@ -589,7 +621,7 @@ class PolySolver:
         self.query_split_capped = 0  # groups or searches over the caps
         self.query_split_unsat = 0  # groups with no case: the premises contradict each other
         # Rule NZ''s candidates: premises whose kept product has two or more
-        # variables. add_solved_all proposes their equations (_nz_propose_next).
+        # variables. add_solved_all proposes their equations (_nz_proposals).
         self._nz_pending: set[int] = set()
         # Fresh names (add_range_of's #range:, RT's #carried:): IB's open end
         # reads only premises that mention one (a policy, _propagate_premise).
@@ -718,7 +750,7 @@ class PolySolver:
             (xv,) = self._declared_vars(x, "solved variable")
             vs = self._declared_vars(t, "solved value")
             batch.append(_Equation(xv, t, tag, frozenset((xv, *vs))))
-        self._eqs = batch
+        self._eqs = batch  # rule proposals append after all caller equations
         self._eq_ready = list(range(len(batch)))  # sorted, so already a heap
         self._eq_queued = set(self._eq_ready)
         try:
@@ -728,21 +760,35 @@ class PolySolver:
             self._waiting.clear()
             self._waiting_on_var.clear()
             self._waiting_on_premise.clear()
+        verdicts = []
         for e in batch:
-            if isinstance(e.verdict, Unknown):
+            if isinstance(e, _NZEquation):
+                if isinstance(e.verdict, Implied):
+                    self.nonzero_factor_equations += 1
+                    self.nonzero_factor_lossy += not e.lossless and not e.agreed
+                else:
+                    self.nonzero_factor_rejected += 1
+                continue
+            self.solved_rechecks += e.rechecks
+            if isinstance(e.verdict, Implied):
+                self.solved_accepted += 1
+                self.solved_agreed += e.agreed
+                self.solved_on_retry += e.rechecks > 0
+            else:
                 self.solved_rejected += 1
             self.solved_log.append((e.tag, e.verdict, e.agreed))
-        return [e.verdict for e in batch]
+            verdicts.append(e.verdict)
+        return verdicts
 
     def _check_equation(self, j: int) -> None:
-        """One check of equation j, for the work list: accept it, or let it wait."""
+        """One check of equation j, for the work list: accept it, or let it wait (if retried)."""
         e = self._eqs[j]
-        if e.rejected:
-            self.solved_rechecks += 1
-        agreed = self.solved_agreed
-        verdict = self._check_solved(e.x, e.t, e.tag)
+        if isinstance(e.verdict, Unknown):
+            e.rechecks += 1
+        verdict = self._check_solved(e)
         if (
             isinstance(verdict, Unknown)
+            and e.retried
             and not e.skip_c
             and self._use_case_split
             and e.x not in self._solved
@@ -755,59 +801,35 @@ class PolySolver:
             return
         e.skip_c = False
         e.verdict = verdict
-        if isinstance(verdict, Implied):
-            e.agreed = self.solved_agreed > agreed
-            self.solved_on_retry += e.rejected
-            return
-        e.rejected = True
-        self._wait(j)
+        if isinstance(verdict, Unknown) and e.retried:
+            self._wait(j)
 
-    def _check_solved(self, xv: Var, t: Expr, tag: str) -> Verdict:
+    def _check_solved(self, e: _Equation) -> Verdict:
         """Rules N, S and NZ on x - t; if Implied and x is unsolved, replace x by t."""
-        x = self.table.name(xv)
         try:
-            rhs = P.expand(t, self._plain, self.p, self.max_terms)
+            if isinstance(e.t, dict):
+                rhs = e.t if e.written.isdisjoint(self._solved) else self._apply_solved(e.t)
+            else:
+                rhs = P.expand(e.t, self._plain, self.p, self.max_terms)
         except P.ExpansionLimit:
             return Unknown("expansion limit", "expansion-limit")
-        # The solved equations that rewrote x - t, as implies reports them for q.
-        rewrote = [xv, *(self._var(n) for n in variables(t))]
-        if xv in self._solved:
-            k = P.zkey(P.add(self._solved[xv], rhs, self.p, -1), self.p)
-            verdict = self._decide(k)
-            if not isinstance(verdict, Implied):
-                return Unknown(f"{x} is already solved", "already-solved")
-            self.solved_accepted += 1
-            self.solved_agreed += 1
-            return self._with_solved_tags(verdict, rewrote)
-        # t must not mention x, or "replace x by t" would not remove x.
-        if xv in P.variables_of(rhs):
-            if not P.add(P.var_poly(xv), rhs, self.p, -1):
-                # t reads as x itself (another equation already rewrote t to
-                # x): x = x holds, and there is nothing to replace.
-                self.solved_accepted += 1
-                self.solved_agreed += 1
-                return self._with_solved_tags(Implied("trivial"), rewrote)
-            return Unknown(f"{x} occurs in its own value", "not-solved")
-        verdict = self._accept(xv, rhs, rewrote, lambda v: (tag,))
-        if isinstance(verdict, Implied):
-            self.solved_accepted += 1
-        return verdict
-
-    def _accept(self, xv: Var, rhs: P.Poly, rewrote, tags_of) -> Verdict:
-        """Decide x - rhs (rules N, S, NZ); if Implied, replace x by rhs.
-
-        The one place where an equation between variables enters Sol: a
-        caller's (_check_solved) or rule NZ''s proposal. x is unsolved and rhs,
-        fully reduced, does not mention x. ``tags_of(verdict)`` gives the tags
-        the solved equation carries.
-        """
-        k = P.zkey(P.add(P.var_poly(xv), rhs, self.p, -1), self.p)
-        verdict = self._decide(k)
+        lhs = self._solved.get(e.x)
+        already_solved = lhs is not None
+        if lhs is None:
+            lhs = P.var_poly(e.x)
+            if rhs != lhs and e.x in P.variables_of(rhs):
+                return Unknown(f"{self.table.name(e.x)} occurs in its own value", "not-solved")
+        verdict = self._decide(P.zkey(P.add(lhs, rhs, self.p, -1), self.p))
         if not isinstance(verdict, Implied):
+            if already_solved:
+                return Unknown(f"{self.table.name(e.x)} is already solved", "already-solved")
             return verdict
-        verdict = self._with_solved_tags(verdict, rewrote)  # before x is solved
+        verdict = self._with_solved_tags(verdict, e.written)  # before x is solved
+        if already_solved or rhs == lhs:
+            e.agreed = True
+            return verdict
         try:
-            self._substitute(xv, rhs, tags_of(verdict))
+            self._substitute(e.x, rhs, e.substitution_tags(verdict))
         except P.ExpansionLimit:
             return Unknown("expansion limit (back-substitution)", "expansion-limit")
         return verdict
@@ -1000,10 +1022,11 @@ class PolySolver:
         1. premises: the store rules on each premise whose reading changed.
            They narrow domains, add nonzero facts, and note rule NZ''s
            candidates; they replace a variable only for a pin;
-        2. the caller's equations (add_solved_all), lowest index first. A
-           rejected one waits until something it reads changes;
-        3. with ``propose`` (add_solved_all, never propagate): one equation
-           of rule NZ''s own (_nz_propose_next), lossless ones first.
+        2. ready equations, lowest index first: the caller's, which have the
+           lowest indices; a rejected one waits until a dependency changes.
+           Then the NZ' proposal just made (a rejected one leaves the batch);
+        3. with ``propose`` (add_solved_all, never propagate): one new
+           proposal from rule NZ' (_nz_proposals), lossless ones first.
         After an accepted equation of either kind the loop starts again at
         1: its premises are read first, then any caller equation it woke,
         which so gets its chance before NZ' proposes again. So the caller's
@@ -1035,15 +1058,20 @@ class PolySolver:
                     self._queued.discard(i)
                     self._propagate_premise(i)
                     self._substitute_pins()
-                if self._eq_ready:
+                # Read candidates lazily. A failed check can take the next one
+                # in the same scan. Queued premises require a fresh reading.
+                proposals = self._nz_proposals() if propose else iter(())
+                while not self._queue:
+                    if not self._eq_ready:
+                        eq = next(proposals, None)
+                        if eq is None:
+                            return
+                        self._eqs.append(eq)
+                        self._ready(len(self._eqs) - 1)
                     j = heapq.heappop(self._eq_ready)
                     self._eq_queued.discard(j)
                     self._check_equation(j)
                     self._substitute_pins()  # rule C's
-                    continue
-                if propose and self._nz_propose_next():
-                    continue
-                break
         finally:
             self._queue = None
 
@@ -2837,7 +2865,7 @@ class PolySolver:
         If F has two or more variables, premise i becomes a candidate
         (_nz_pending) for an equation x = t solved from F. Nothing is
         proposed here: add_solved_all does that, after the caller's
-        equations (_run_queue, _nz_propose_next). No derived premise is
+        equations (_run_queue, _nz_proposals). No derived premise is
         added: rule NZ answers queries about F from premise i.
         Example: (a - f) * (f + 256 - a) = 0 with a and f in [0, 255]:
         f + 256 - a lies in [1, 511], so it goes into the index, and the
@@ -2866,36 +2894,33 @@ class PolySolver:
             return
         self._nz_pending.add(i)
 
-    def _nz_propose_next(self) -> bool:
-        """Rule NZ''s turn in add_solved_all: propose one equation; True if one was accepted.
+    def _nz_proposals(self) -> Iterator[_NZEquation]:
+        """Yield NZ''s equations for this reading of the premises: lossless pivots first, then lossy.
 
-        The work list calls it only when no premise and no caller equation
-        is ready (_run_queue). Each candidate is read again, in premise id
-        order, against the store as it is now (_nz_candidate): a caller's
-        equation may have rewritten it since. The first candidate whose
-        replacement is lossless is proposed at once; the lossy ones are
-        proposed, in id order, only if no lossless one is accepted. The
-        first accepted ends the call, so the work list reads its premises,
-        and any caller equation it woke, before NZ' proposes again. A
-        candidate that is stale or rejected leaves _nz_pending, and comes
-        back only when the work list reads its premise again. So the choice
-        is deterministic, and on False no candidate is left.
+        Each candidate is read against the store as it is now (_nz_candidate),
+        in premise id order. Proposing a candidate takes it out of
+        _nz_pending; rejected, it comes back only when the work list reads
+        its premise again (_rule_nz_prime), which takes a change. A stale
+        candidate leaves too. The work list asks for the next one only after
+        the last was rejected, and starts a new scan after any change.
         """
-        lossy: list[tuple[int, _Pivot]] = []
+        def submit(i: int, pivot: _Pivot) -> _NZEquation:
+            self._nz_pending.discard(i)
+            tag = f"{self._premises[i].tag}:nz': {self.table.name(pivot.x)}"
+            written = frozenset({pivot.x} | P.variables_of(pivot.t))
+            return _NZEquation(pivot.x, pivot.t, tag, written, lossless=pivot.lossless)
+
+        lossy = []
         for i in sorted(self._nz_pending):
             pivot = self._nz_candidate(i)
             if pivot is None:
                 self._nz_pending.discard(i)
             elif pivot.lossless:
-                if self._nz_propose(i, pivot):
-                    return True
+                yield submit(i, pivot)
             else:
                 lossy.append((i, pivot))
         for i, pivot in lossy:
-            if self._nz_propose(i, pivot):
-                self.nonzero_factor_lossy += 1
-                return True
-        return False
+            yield submit(i, pivot)
 
     def _nz_candidate(self, i: int) -> _Pivot | None:
         """Premise i's equation for rule NZ', read against the store as it is now; None if stale.
@@ -2914,19 +2939,6 @@ class PolySolver:
         if pivot is None:
             self.nonzero_factor_unproposable += 1
         return pivot
-
-    def _nz_propose(self, i: int, pivot: _Pivot) -> bool:
-        """Propose x = t from premise i's kept product; the check is _accept's (N, S, NZ)."""
-        self._nz_pending.discard(i)
-        label = f"{self._premises[i].tag}:nz': {self.table.name(pivot.x)}"
-        verdict = self._accept(
-            pivot.x, pivot.t, (), lambda v: tuple(dict.fromkeys((label, *v.premises, *v.solved)))
-        )
-        if not isinstance(verdict, Implied):
-            self.nonzero_factor_rejected += 1
-            return False
-        self.nonzero_factor_equations += 1
-        return True
 
     def _nz_pivot(self, g: P.Poly) -> _Pivot | None:
         """The equation x = t that g = 0 gives, g = c * (x - t): x occurs in g only as c * x.

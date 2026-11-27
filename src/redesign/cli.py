@@ -53,7 +53,7 @@ def _build_parser() -> argparse.ArgumentParser:
     c.add_argument(
         "--no-case-split",
         action="store_true",
-        help="skip rule C (a case split over finite sets, started by a hint on a three-valued variable)",
+        help="skip rule C (a case split over finite sets when a hint about a three-valued variable fails its check)",
     )
     c.add_argument(
         "--no-trust-program",
@@ -154,7 +154,7 @@ def _build_parser() -> argparse.ArgumentParser:
     s.add_argument(
         "--no-case-split",
         action="store_true",
-        help="skip rule C (a case split over finite sets, started by a hint on a three-valued variable)",
+        help="skip rule C (a case split over finite sets when a hint about a three-valued variable fails its check)",
     )
     s.add_argument(
         "--no-trust-program",
