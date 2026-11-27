@@ -19,7 +19,8 @@ INV256 = pow(256, P - 2, P)
 
 
 def solver(names, premises, ranges, p=P, **kw):
-    s = PolySolver(VarTable(), declared=names, p=p, max_terms=min(64, p - 1), **kw)
+    kw.setdefault("max_terms", min(64, p - 1))
+    s = PolySolver(VarTable(), declared=names, p=p, **kw)
     for tag, e in premises:
         s.add_premise(e, tag)
     for x, lo, hi in ranges:
@@ -152,6 +153,21 @@ def test_a_waiting_hint_succeeds_after_one_proposal():
     var = s.table.var
     assert s._solved[var("p1")] == {((var("r0"), 1),): 1, ((var("r1"), 1),): 256}
     assert s._solved_tag[var("p1")][0] == "c1:nz': p1"
+
+
+def test_nz_checks_what_nz_prime_proposes_over_the_term_cap():
+    # (z - a) * (u + v + w) expands to six terms, over a five-term cap, so the
+    # premise has no key as a whole. NZ' reads it factor by factor, and so does
+    # NZ: z - a = 0 is proved before any batch, and NZ''s proposal z = a is
+    # accepted at its first check.
+    premises = [("product", mul(sub("z", "a"), add("u", "v", "w")))]
+    s = solver(["a", "u", "v", "w", "z"], premises, [(x, 1, 2) for x in "uvw"], max_terms=5)
+    v = s.implies(sub("z", "a"))
+    assert isinstance(v, Implied) and v.rule == "nonzero-factor"
+    assert s.add_solved_all([]) == []
+    var = s.table.var
+    assert s._solved.get(var("z")) == {((var("a"), 1),): 1}
+    assert s.nonzero_factor_equations == 1 and s.nonzero_factor_rejected == 0
 
 
 @pytest.mark.parametrize("two_limb_first", [True, False])

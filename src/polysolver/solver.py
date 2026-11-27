@@ -2800,7 +2800,10 @@ class PolySolver:
         # depend on the order in which variables were interned.
         v = min(kv, key=lambda x: (len(self._coi_premise_ids(x)), self.table.name(x)))
         for i in self._coi_premise_ids(v):
-            if not kv <= self._vars_from_key(i):
+            # The premise's factors, as NZ' reads them: one too big to expand
+            # whole is still a candidate, so NZ checks what NZ' proposes.
+            self._premise_factors(i)
+            if not kv <= self._vars_under_solved(self._premises[i].written_vars):
                 continue
             split = self._nonzero_split(i)
             if split is None or not split.kept:
