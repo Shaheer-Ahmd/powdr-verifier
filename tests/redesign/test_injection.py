@@ -57,7 +57,7 @@ def undecided(report):
 
 def test_baseline(dumps):
     cmp, snd = run(dumps)
-    assert cmp.verified  # the gadget: c14 by rule L, c15 by rule Q
+    assert cmp.verified  # the gadget: c14 by rule L, c15 by rule I
     assert snd.verified
     assert snd.mapping.witnesses == [(sorted(MARKERS), "free_var_123@123")]
 
@@ -92,7 +92,7 @@ def test_c_break_the_witness(dumps):
     assert snd.mapping.unmapped == MARKERS  # no witness exists now
     assert undecided(snd) == {"c13"}  # the gadget sum, which mentions them
     # Completeness sees it too: with f := QuotientOrZero(cmp, sum a), c15 + 1
-    # reads 1 when sum a != 0, so rule Q's first case fails.
+    # reads 1 when sum a != 0, so rule I's first case fails.
     assert undecided(cmp) == {"c15"}
 
 

@@ -9,8 +9,8 @@ Goals: ``Zero(e)`` is e = 0, decided by the rules below (``implies``);
 interval of e over the domains (``bounded``); ``AnyOf(options)`` holds if
 the goals of some option all hold, the options tried in order. ``entails``
 decides a conjunction of goals and returns one verdict resting on all of
-them. A goal that mentions a conditional definition is first split by
-rule I, and then decided in each case.
+them. A goal that mentions a conditional definition (a quotient is one) is
+first split by rule I, and then decided in each case.
 
 The store:
 - P: premises, polynomials each read as "= 0" (add_premise). Trusted.
@@ -130,33 +130,30 @@ Rules that answer a query, q rewritten under Sol and Defs, cheapest first:
 - L (sum), the reverse of S, with no side condition: q is written
   G * (t_1 + ... + t_n), and N, S or NZ proves G * t_j for every j. Then q,
   their sum, is 0.
-- Quotients: q mentions f := Quotient(n, d), which is n / d if d != 0 and 0
-  otherwise. Each f is resolved in the solver at hand: if d = 0 is implied,
-  f = 0; if d is a unit (a nonzero constant, or in the nonzero index), rule U.
-- Q (quotient split): some f is neither. Every model has d = 0 or d != 0,
-  so q is asked again in two forks: one with the premise d = 0, one with d
-  in the nonzero index. q Implied in both gives q. Each fork resolves f and
-  splits on any other open quotient itself (at most QUOTIENT_CAP deep).
-- U (unit cancel): every f is resolved and d is a unit for some. Such an f
-  is n * inv(d), an inverse atom (poly.py). clear_denominators, given the
-  nonzero index, clears it by multiplying q by d (only for a d in the
-  index; without it nothing is cleared): if q = q1 * f + q0, the key is that of
-  d * q = q1 * n + q0 * d. Implied gives d * q = 0, and q = 0 as d != 0 and
-  F_p has no zero divisors. An inverse atom may occur only to the first
-  power. If some e in the nonzero index has e = 0 implied, the fork has no
-  model, and any query with a quotient holds there ("trivial").
 - I (conditional split): the goal mentions f := Cond(g, z, nz), which is z
-  if g = 0 and nz otherwise. Each guard g is read like a denominator: if
-  g = 0 is implied, f is z; if g is a nonzero constant or in the nonzero
-  index, f is nz. If some guard is neither, every model has g = 0 or
-  g != 0, so the goal is asked again in two forks, one with the premise
+  if g = 0 and nz otherwise. Each guard g is read in the solver at hand:
+  if g = 0 is implied, f is z; if g is a nonzero constant or in the
+  nonzero index, f is nz. If some guard is neither, every model has g = 0
+  or g != 0, so the goal is asked again in two forks, one with the premise
   g = 0 and one with g in the nonzero index; Implied in both gives the
   goal. A guard shared by several definitions is split on once, since the
   fork decides it for all of them. The goal is split as a whole: an AnyOf
   is decided per case, so its options may hold in different cases. At most
-  COND_CAP forks deep.
+  COND_CAP forks deep. If some e in the nonzero index has e = 0 implied,
+  the fork has no model, and the goal holds there ("trivial").
+  A Quotient(n, d), which is n / d if d != 0 and 0 otherwise, is the Cond
+  (d, 0, n * inv(d)) (make_defs), so rule I splits on its denominator.
+- U (unit cancel): q, rewritten under Sol and Defs, mentions an inverse
+  atom inv(d) (poly.py). It enters only through a quotient's branch
+  n * inv(d), which rule I picks where d is known nonzero.
+  clear_denominators, given the nonzero index, clears it by multiplying q
+  by d (only for a d in the index; without it nothing is cleared): if
+  q = q1 * inv(d) + q0, the key is that of d * q = q1 + q0 * d. Implied
+  gives d * q = 0, and q = 0 as d != 0 and F_p has no zero divisors. An
+  inverse atom may occur only to the first power, and one left uncleared
+  is a decline.
 - QC (case split at query time), when N, S and L leave q open (a q with
-  no quotient or conditional): q mentions variables with finite sets.
+  no conditional or inverse atom): q mentions variables with finite sets.
   Their group (rule C's: the premises tying them to other variables with
   finite sets, here also the premises over one of them) has cases, the
   solutions of those premises over the sets, and every model is one of
@@ -251,7 +248,7 @@ from dataclasses import dataclass, field, replace
 from typing import ClassVar, NamedTuple
 
 from . import poly as P
-from .defs import NO_DEFS, Cond, Defs, InvalidDefs, Opaque, Quotient
+from .defs import NO_DEFS, Cond, Defs, Expanded, InvalidDefs, Opaque, Quotient
 from .enumeration import Found, GaveUp, NoSolution, find_case, fixed_values
 from .expr import Expr, product_factors, sum_terms, variables
 from .table import Var, VarTable
@@ -261,13 +258,12 @@ BABYBEAR = 2013265921
 # more values. keccak's largest group has 243 cases (five variables).
 CASE_SPLIT_GROUP_CAP = 4096
 CASE_SPLIT_NODE_CAP = 100_000
-# Rule Q's fork takes the premises within this many hops of the query's
+# Rule I's fork takes the premises within this many hops of the goal's
 # variables, and declines over the cap. Any slice is sound.
 FORK_HOPS = 1
 FORK_PREMISE_CAP = 200
-# Rule Q splits on each quotient's denominator: at most 2^cap cases.
-QUOTIENT_CAP = 3
-# Rule I splits on each open guard: at most this many forks deep.
+# Rule I splits on each open guard (a quotient's denominator is one): at
+# most this many forks deep.
 COND_CAP = 6
 # Rule IB narrows domains from one premise at most this many times. Each
 # narrowing queues the premises over that variable again, so a chain of
@@ -290,8 +286,8 @@ class UndefinedVariable(LookupError):
 
 @dataclass(frozen=True)
 class Implied:
-    # "trivial" | "normalize" | "nowrap-split" | "sum" | "quotient-split" | "unit-cancel"
-    # | "cond-split" for a Zero goal; "interval" for a Bounded one; "conjunction"
+    # "trivial" | "normalize" | "nowrap-split" | "sum" | "unit-cancel" | "cond-split"
+    # for a Zero goal; "interval" for a Bounded one; "conjunction"
     # for several
     rule: str
     premises: tuple[str, ...] = ()  # tags of the premises used
@@ -311,8 +307,8 @@ class Unknown:
     note: str  # why each rule declined, for triage
     # Machine-readable reason: "opaque", "expansion-limit", "nonzero-constant",
     # "no-match", a near miss of rule S: "nowrap-missing-range", "nowrap-bound",
-    # or "quotient": rule Q applied and one of its two cases was not proved;
-    # "cond": the same for rule I.
+    # "cond": rule I split and one of its cases was not proved; "quotient":
+    # rule U, outside a split, left an inverse atom or did not prove the rest.
     # For a Bounded goal: "no-interval" (not affine over ranged variables) or
     # "interval-bound" (an interval, but wider than the bound).
     kind: str = "no-match"
@@ -358,30 +354,29 @@ def _goal_names(g: Goal) -> set[str]:
 
 
 def _rhs_names(rhs) -> set[str]:
-    """The variable names a right-hand side mentions, through every branch."""
+    """The variable names a written right-hand side mentions, through every branch."""
     if isinstance(rhs, Cond):
         return variables(rhs.g) | _rhs_names(rhs.z) | _rhs_names(rhs.nz)
     if isinstance(rhs, Quotient):
         return variables(rhs.n) | variables(rhs.d)
-    if isinstance(rhs, Opaque):
+    if isinstance(rhs, (Opaque, Expanded)):
         return set()
     return variables(rhs)
 
 
-class _ZeroDenominator(NamedTuple):
-    """A quotient's denominator d with d = 0 implied: f = 0."""
+class _GuardZero(NamedTuple):
+    """A guard g with g = 0 implied: f := Cond(g, z, nz) is z."""
 
     verdict: Implied
 
 
-class _Unit(NamedTuple):
-    """A quotient's denominator d known nonzero: f = n / d (rule U).
+class _GuardNonzero(NamedTuple):
+    """A guard g known nonzero: f := Cond(g, z, nz) is nz.
 
-    ``key`` is d's zero key as found in the nonzero index and ``tags`` what
-    that entry rests on; None and () for a nonzero constant.
+    ``tags``: what g's entry in the nonzero index rests on; () for a
+    nonzero constant.
     """
 
-    key: P.Key | None
     tags: tuple[str, ...]
 
 
@@ -627,7 +622,7 @@ class PolySolver:
         # reads only premises that mention one (a policy, _propagate_premise).
         self._fresh: set[Var] = set()
         self._nz_index_keys: set[P.Key] = set()  # the zero keys NZ' put into the index
-        self.forks = 0  # child solvers made for rules Q and I
+        self.forks = 0  # child solvers made for rule I
         # Inverse atoms (poly.py): I -> the monic polynomial D it is the
         # inverse of, and D's zero key -> I. A definition only: it says
         # nothing about D being nonzero (that is the nonzero index). No
@@ -636,12 +631,11 @@ class PolySolver:
         self._atom_for: dict[P.Key, Var] = {}
         # Polynomials known nonzero, with the tags they rest on: the factors
         # rule NZ' proved nonzero by their interval, and in a fork the != 0
-        # assumptions of rules Q and I. Rules U, I, NZ and NZ' read them, and
+        # assumptions of rule I. Rules U, I, NZ and NZ' read them, and
         # in a fork so do the domains and rule D's nonzero factors.
         self._nonzero: list[tuple[P.Poly, tuple[str, ...]]] = []
         # _nonzero_keys, with the (solved version, index size) it was read at.
         self._nonzero_keys_cache: tuple[tuple[int, int] | None, dict] = (None, {})
-        self._q_depth = 0  # how many rule Q forks deep this solver is
         self._i_depth = 0  # how many rule I forks deep this solver is
         # (tag, last verdict, agreed with x's value) per equation, in call order
         self.solved_log: list[tuple[str, Verdict, bool]] = []
@@ -1099,10 +1093,11 @@ class PolySolver:
 
         A Cond's guard and branches are checked like any right-hand side (a
         branch may be an expression, a Quotient or a Cond, not Opaque). A
-        Quotient whose denominator is a nonzero constant c is the polynomial
-        n * c^-1, and is stored as one.
+        Quotient(n, d) is stored as the Cond (d, 0, n * inv(d)), its second
+        branch Expanded, with inv(d) d's inverse atom (_inverse). If d is a
+        constant it is the polynomial n * d^-1 instead, or 0 for d = 0.
         """
-        polys, opaque, quotients, conds = {}, set(), {}, {}
+        polys, opaque, conds = {}, set(), {}
 
         def as_written(name: str, rhs: Expr) -> P.Poly | None:
             for n in variables(rhs):  # raises UnsupportedExpr outside the grammar
@@ -1126,7 +1121,7 @@ class PolySolver:
                 as_written(name, rhs.d)
             elif isinstance(rhs, Opaque):
                 raise InvalidDefs(f"{name} := ... has an opaque branch")
-            else:
+            elif not isinstance(rhs, Expanded):
                 as_written(name, rhs)
 
         for name, rhs in mapping.items():
@@ -1137,18 +1132,34 @@ class PolySolver:
                 opaque.add(v)
             elif isinstance(rhs, Quotient):
                 n, d = as_written(name, rhs.n), as_written(name, rhs.d)
-                if n is not None and d and d.keys() <= {()}:
-                    # d is a nonzero constant: n / d is a polynomial.
-                    polys[v] = P.scale(n, pow(d[()], self.p - 2, self.p), self.p)
+                if d is not None and d.keys() <= {()}:
+                    # d is a constant: n / d is a polynomial, and 0 for d = 0.
+                    c = d.get((), 0)
+                    if not c:
+                        polys[v] = {}
+                    else:
+                        inv = pow(c, self.p - 2, self.p)
+                        polys[v] = None if n is None else P.scale(n, inv, self.p)
                 else:
-                    quotients[v] = None if n is None or d is None else (n, d)
+                    conds[v] = (d, 0, Expanded(self._over(n, d)))
             elif isinstance(rhs, Cond):
                 check_branch(name, rhs.z)
                 check_branch(name, rhs.nz)
                 conds[v] = (as_written(name, rhs.g), rhs.z, rhs.nz)
+            elif isinstance(rhs, Expanded):  # a branch rule I picked
+                polys[v] = rhs.poly
             else:
                 polys[v] = as_written(name, rhs)
-        return Defs(polys, frozenset(opaque), id(self.table), quotients, conds)
+        return Defs(polys, frozenset(opaque), id(self.table), conds)
+
+    def _over(self, n: P.Poly | None, d: P.Poly | None) -> P.Poly | None:
+        """n * inv(d), with inv(d) d's inverse atom; None if n or d is too big, or it is."""
+        if n is None or d is None:
+            return None
+        try:
+            return P.mul(n, self._inverse(d), self.p, self.max_terms)
+        except P.ExpansionLimit:
+            return None
 
     def extend_defs(
         self, defs: Defs, name: str, rhs: Expr | Opaque | Quotient | Cond
@@ -1166,11 +1177,9 @@ class PolySolver:
         v = self._var(name)
         polys = {x: t for x, t in defs.polys.items() if x != v}
         polys.update(one.polys)
-        quotients = {x: t for x, t in defs.quotients.items() if x != v}
-        quotients.update(one.quotients)
         conds = {x: t for x, t in defs.conds.items() if x != v}
         conds.update(one.conds)
-        return Defs(polys, (defs.opaque - {v}) | one.opaque, defs.owner, quotients, conds)
+        return Defs(polys, (defs.opaque - {v}) | one.opaque, defs.owner, conds)
 
     # ------------------------------------------------------------ query
 
@@ -1179,9 +1188,10 @@ class PolySolver:
         if defs is not NO_DEFS and defs.owner != id(self.table):
             raise ValueError("defs were made by a solver with another table")
         names = variables(q)
-        # Sort q's non-declared variables into defined (used), quotient,
-        # conditional and opaque ones; anything else is a caller error.
-        used, opaque, quotients, conds = [], [], [], []
+        # Sort q's non-declared variables into defined (used), conditional
+        # (a quotient among them) and opaque ones; anything else is a caller
+        # error.
+        used, opaque, conds = [], [], []
         for n in sorted(names):
             v = self._var(n)
             if v in self.declared:
@@ -1192,21 +1202,20 @@ class PolySolver:
                 opaque.append(n)
             elif v in defs.conds:
                 conds.append(n)
-            elif v in defs.quotients:
-                quotients.append(n)
             else:
                 used.append(n)
         if opaque:
             return Unknown(f"opaque: {', '.join(opaque)}", "opaque")
         if conds:
             return self._rule_i(Zero(q), defs, conds)
-        if quotients:
-            return self._rule_quotients(q, defs, quotients, used, names)
 
         try:
-            k = P.zkey(P.expand(q, self._expander(defs), self.p, self.max_terms), self.p)
+            a = P.expand(q, self._expander(defs), self.p, self.max_terms)
         except P.ExpansionLimit:
             return Unknown("expansion limit", "expansion-limit")
+        if self._inverse_of and not P.variables_of(a).isdisjoint(self._inverse_of):
+            return self._rule_u(a, used, names, defs)
+        k = P.zkey(a, self.p)
 
         # Queries with the same key are the same question; answer once.
         verdict = self._implied.get(k) or self._unknown.get(k)
@@ -1429,16 +1438,11 @@ class PolySolver:
         """
         return [self._premises[i].expr for i in self._by_var.get(self._var(name), [])]
 
-    def _expander(self, defs: Defs, free: frozenset = frozenset()):
-        """Expansion lookup: Defs (reduced on use), then the solved equations.
-
-        A Var in ``free`` stays a plain variable (rule Q's quotient).
-        """
+    def _expander(self, defs: Defs):
+        """Expansion lookup: Defs (reduced on use), then the solved equations."""
 
         def lookup(n: str) -> P.Poly:
             v = self._var(n)
-            if v in free:
-                return P.var_poly(v)
             if v in defs.polys:
                 if defs.polys[v] is None:
                     raise P.ExpansionLimit
@@ -1459,7 +1463,7 @@ class PolySolver:
         return out
 
     def _decide_cached(self, k: P.Key) -> Verdict:
-        """_decide through the verdict caches (for the parts of rules L and Q)."""
+        """_decide through the verdict caches (for the parts of rules L, U and I)."""
         verdict = self._implied.get(k) or self._unknown.get(k)
         if verdict is None:
             verdict = self._decide(k)
@@ -1722,180 +1726,116 @@ class PolySolver:
             chosen=tuple(dict.fromkeys(c for v in parts for c in v.chosen)),
         )
 
-    # ------------------------------------------------------------ rule Q
+    # ------------------------------------------------------------ rule U
 
-    def _rule_quotients(
-        self, q: Expr, defs: Defs, quotients: list[str], used: list[str], names: set[str]
-    ) -> Verdict:
-        """q mentions quotients f := Quotient(n, d): resolve each f, or split (rule Q).
+    def _rule_u(self, a: P.Poly, used: list[str], names: set[str], defs: Defs) -> Verdict:
+        """Rule U (unit cancel): q, expanded to ``a``, mentions inverse atoms.
 
-        Each f is read in this solver (with n and d under the solved equations):
-        - zero: d = 0 is implied, so f = 0. In the fork for d = 0, rule N
-          finds the assumption itself.
-        - unit: d is a nonzero constant or in the nonzero index, so f = n / d
-          (rule U).
-        - open: neither. Rule Q splits on the first open f's d (two forks,
-          each asked q again), so every f is resolved in some fork.
-        Nothing is cached: the verdict depends on the definitions, not only
-        on q's key.
-        """
-        if len(quotients) > QUOTIENT_CAP:
-            return Unknown(
-                f"Q: {len(quotients)} quotients, over the cap of {QUOTIENT_CAP}", "opaque"
-            )
-        fs = [self._var(n) for n in quotients]
-        if any(defs.quotients[f] is None for f in fs):
-            return Unknown("expansion limit", "expansion-limit")
-        try:
-            qp = P.expand(q, self._expander(defs, frozenset(fs)), self.p, self.max_terms)
-            nds = [tuple(self._apply_solved(x) for x in defs.quotients[f]) for f in fs]
-        except P.ExpansionLimit:
-            return Unknown("expansion limit", "expansion-limit")
-        vacuous = self._nonzero_contradicted()
-        if vacuous is not None:  # no model is in this fork: anything holds
-            return replace(vacuous, defs=tuple(sorted([*used, *quotients])))
-        # One decision per quotient (_classify), and it is final: rule Q
-        # runs on an open f, and rule U gets exactly the facts it found.
-        sub: dict[Var, P.Poly] = {}
-        zeros: list[Implied] = []  # the verdicts d = 0 of the zero quotients
-        units: dict[P.Key, tuple[str, ...]] = {}  # the nonzero facts the units rest on
-        opened = None
-        for fname, f, (n, d) in zip(quotients, fs, nds):
-            c = self._classify(d)
-            if isinstance(c, _ZeroDenominator):
-                sub[f] = {}
-                zeros.append(c.verdict)
-            elif isinstance(c, _Unit):
-                try:
-                    sub[f] = P.mul(n, self._inverse(d), self.p, self.max_terms)
-                except P.ExpansionLimit:
-                    return Unknown("expansion limit", "expansion-limit")
-                if c.key is not None:
-                    units[c.key] = c.tags
-            elif opened is None:
-                opened = (fname, d)
-        if opened is not None:
-            verdict = self._rule_q(q, defs, names, *opened, nds)
-        else:
-            verdict = self._rule_u(qp, sub, zeros, units)
-        if isinstance(verdict, Unknown):
-            return verdict
-        # n and d were read under the solved equations too.
-        written = set().union(*(P.variables_of(x) for f in fs for x in defs.quotients[f]))
-        mine = set(self._solved_tags(self._q_vars(names, defs) | written))
-        return replace(
-            verdict,
-            defs=tuple(sorted([*used, *quotients])),
-            solved=tuple(sorted(set(verdict.solved) | mine)),
-        )
-
-    def _rule_q(
-        self, q: Expr, defs: Defs, names: set[str], fname: str, d: P.Poly, nds: list
-    ) -> Verdict:
-        """Rule Q: split on f's denominator d: q Implied in both forks gives q.
-
-        One fork assumes d != 0 (nonzero index), the other d = 0 (a premise);
-        every model of this solver is a model of one of them. Each fork is
-        asked q again, so it resolves f (zero or unit) and splits on any
-        other open quotient itself, at most QUOTIENT_CAP forks deep.
-        """
-        if self._q_depth >= QUOTIENT_CAP:
-            return Unknown(f"Q: forks nested over the cap of {QUOTIENT_CAP}", "opaque")
-        seeds = self._q_vars(names, defs)
-        for n2, d2 in nds:
-            seeds |= P.variables_of(n2) | P.variables_of(d2)
-        parts, assumed = [], []
-        for nonzero, case in ((True, "!= 0"), (False, "= 0")):
-            tag = f"assume {fname}'s denominator {case}"
-            fork = self._assuming(d, seeds & self.declared, tag, nonzero=nonzero)
-            if fork is None:
-                return Unknown(f"Q: case {fname}'s denominator {case}: fork over the cap", "quotient")
-            v = fork.implies(q, defs)
-            if not isinstance(v, Implied):
-                # A decline inside the fork stays a decline; else the case failed.
-                kind = v.kind if v.kind in ("opaque", "expansion-limit") else "quotient"
-                return Unknown(f"Q: case {fname}'s denominator {case}: {v.note}", kind)
-            parts.append(v)
-            assumed.append(tag)
-        return self._merged("quotient-split", parts, assumed)
-
-    def _rule_u(
-        self, qp: P.Poly, sub: dict, zeros: list[Implied], units: dict[P.Key, tuple[str, ...]]
-    ) -> Verdict:
-        """Rule U (unit cancel): every quotient is resolved; decide q.
-
-        A unit f is n * inv(d). ``units`` holds the nonzero facts _classify
-        found for them (zero key -> tags), and only those: clear_denominators
-        clears inv(d) for a d among them, multiplying q by d, which keeps
-        q's zeros because d != 0. A zero f is 0, resting on its verdict
-        d = 0. With no unit this is rules N, S and NZ on q with every f = 0.
+        An atom inv(d) enters q only through a quotient's branch n * inv(d),
+        which rule I picks where d is known nonzero. clear_denominators
+        multiplies q by each such d found in the nonzero index (as this
+        solver reads it), which keeps q's zeros because d != 0, and q is
+        then decided like any other. An atom left over (its d not known
+        nonzero) or squared is a decline. Nothing is cached under q's key:
+        the verdict depends on the nonzero index, not only on q.
         """
         try:
-            a = self._apply_solved(P.substitute(qp, sub.get, self.p, self.max_terms))
             atoms = P.variables_of(a) & self._inverse_of.keys()
             # As this solver reads them: a fork may have solved more since.
             inverse_of = {i: self._apply_solved(self._inverse_of[i]) for i in atoms}
-            cleared = P.clear_denominators(a, inverse_of, units, self.p, self.max_terms)
+            # A d that Sol made a nonzero constant c: inv(d) is the number 1/c.
+            consts = {
+                i: P.const(pow(d[()], self.p - 2, self.p), self.p)
+                for i, d in inverse_of.items()
+                if d.keys() == {()}
+            }
+            if consts:
+                a = P.substitute(a, consts.get, self.p, self.max_terms)
+            nonzero = self._nonzero_keys()
+            cleared = P.clear_denominators(a, inverse_of, nonzero, self.p, self.max_terms)
         except P.ExpansionLimit:
             return Unknown("expansion limit", "expansion-limit")
         if cleared is None:
             return Unknown("U: an inverse occurs squared", "opaque")
-        a, used = cleared
+        a, keys = cleared
         left = P.variables_of(a) & atoms
         if left:
-            names = ", ".join(sorted(self.table.name(i) for i in left))
-            return Unknown(f"U: {names}: inverse of a polynomial not known nonzero", "quotient")
+            names_left = ", ".join(sorted(self.table.name(i) for i in left))
+            return Unknown(
+                f"U: {names_left}: inverse of a polynomial not known nonzero", "quotient"
+            )
         v = self._decide_cached(P.zkey(a, self.p))
         if not isinstance(v, Implied):
             return Unknown(f"U: {v.note}", "quotient")
-        rule = "unit-cancel" if used else v.rule
-        return self._merged(rule, [v, *zeros], {t for k in used for t in units[k]})
+        rule = "unit-cancel" if keys else v.rule
+        merged = self._merged(rule, [v], {t for k in keys for t in nonzero[k]})
+        # q and every d were read under the solved equations.
+        written = set().union(*(P.variables_of(self._inverse_of[i]) for i in atoms))
+        mine = self._solved_tags(self._q_vars(names, defs) | written)
+        return replace(
+            merged, defs=tuple(used), solved=tuple(sorted(set(merged.solved) | set(mine)))
+        )
 
     # ------------------------------------------------------------ rule I
 
     def _rule_i(self, goal: Goal, defs: Defs, conds: list[str]) -> Verdict:
         """The goal mentions f := Cond(g, z, nz): resolve each f, or split (rule I).
 
-        Each guard g is read in this solver, under the solved equations,
-        exactly as rule Q reads a denominator (_classify):
+        A quotient is such an f: Quotient(n, d) is the Cond (d, 0, n * inv(d)).
+        Each guard g is read in this solver, under the solved equations
+        (_classify):
         - zero: g = 0 is implied, so f is z;
-        - unit: g is a nonzero constant or in the nonzero index, so f is nz;
+        - nonzero: g is a nonzero constant or in the nonzero index, so f is nz;
         - open: neither.
         With no open guard the goal is asked again under the resolved
-        definitions (a branch may itself be a Cond or a Quotient). Otherwise
-        rule I splits on the first open guard (_rule_i_split). Nothing is
-        cached: the verdict depends on the definitions.
+        definitions (a branch may itself be a Cond or a Quotient, and a
+        quotient's branch n * inv(d) goes to rule U). Otherwise rule I
+        splits on the first open guard (_rule_i_split), with the guards
+        resolved here staying resolved in both forks. Either way the verdict
+        also rests on what this solver read of the guards: the verdicts of
+        the zero ones, the nonzero index entries of the nonzero ones, and
+        the solved equations each guard read (and the split one) was read
+        under. Nothing is cached: the verdict depends on the definitions.
         """
-        if self._i_depth >= COND_CAP:
-            return Unknown(f"I: forks nested over the cap of {COND_CAP}", "opaque")
         vacuous = self._nonzero_contradicted()
         if vacuous is not None:  # no model is in this fork: anything holds
             return replace(vacuous, defs=tuple(conds))
-        resolved, zeros, opened = defs, [], None
+        resolved, zeros, nonzero_tags, read, opened = defs, [], set(), set(), None
         for name in conds:
             g, z, nz = defs.conds[self._var(name)]
             if g is None:
                 return Unknown("expansion limit", "expansion-limit")
+            written = P.variables_of(g)
             try:
                 g = self._apply_solved(g)
             except P.ExpansionLimit:
                 return Unknown("expansion limit", "expansion-limit")
             c = self._classify(g)
-            if isinstance(c, _ZeroDenominator):
+            if isinstance(c, _GuardZero):
                 resolved = self.extend_defs(resolved, name, z)
                 zeros.append(c.verdict)
-            elif isinstance(c, _Unit):
+                read |= written
+            elif isinstance(c, _GuardNonzero):
                 resolved = self.extend_defs(resolved, name, nz)
+                nonzero_tags.update(c.tags)
+                read |= written
             elif opened is None:
                 opened = (name, g)
+                read |= written
         if opened is not None:
-            return self._rule_i_split(goal, resolved, conds, *opened)
-        v = self._entail_one(goal, resolved)
-        if not isinstance(v, Implied) or not zeros:
+            v = self._rule_i_split(goal, resolved, conds, *opened)
+        else:
+            v = self._entail_one(goal, resolved)
+        solved = self._solved_tags(read)
+        if not isinstance(v, Implied) or not (zeros or nonzero_tags or solved):
             return v
-        # It also rests on the guards found zero.
-        merged = self._merged(v.rule, [v, *zeros])
-        return replace(merged, defs=v.defs, chosen=v.chosen)
+        merged = self._merged(v.rule, [v, *zeros], nonzero_tags)
+        return replace(
+            merged,
+            defs=v.defs,
+            chosen=v.chosen,
+            solved=tuple(sorted(set(merged.solved) | set(solved))),
+        )
 
     def _rule_i_split(
         self, goal: Goal, defs: Defs, conds: list[str], fname: str, g: P.Poly
@@ -1908,13 +1848,15 @@ class PolySolver:
         with the same guard, and splits on any other open guard itself, at
         most COND_CAP forks deep.
         """
+        if self._i_depth >= COND_CAP:
+            return Unknown(f"I: forks nested over the cap of {COND_CAP}", "opaque")
         seeds = P.variables_of(g)
         for n in _goal_names(goal):
             seeds |= self._seed_vars(n, defs)
         parts, assumed = [], []
         for nonzero, case in ((True, "!= 0"), (False, "= 0")):
             tag = f"assume {fname}'s guard {case}"
-            fork = self._assuming(g, seeds & self.declared, tag, nonzero=nonzero, rule="I")
+            fork = self._assuming(g, seeds & self.declared, tag, nonzero=nonzero)
             if fork is None:
                 return Unknown(f"I: case {fname}'s guard {case}: fork over the cap", "cond")
             v = fork._entail_one(goal, defs)
@@ -1936,14 +1878,15 @@ class PolySolver:
             return {v}
         if v in defs.polys:
             return P.variables_of(defs.polys[v]) if defs.polys[v] else set()
-        if v in defs.quotients:
-            nd = defs.quotients[v]
-            return set().union(*(P.variables_of(x) for x in nd)) if nd else set()
         if v in defs.conds:
             g, z, nz = defs.conds[v]
-            names = _rhs_names(z) | _rhs_names(nz)
             out = P.variables_of(g) if g else set()
-            return out | {self._var(n) for n in names}
+            for b in (z, nz):
+                if isinstance(b, Expanded):
+                    out |= P.variables_of(b.poly) if b.poly else set()
+                else:
+                    out |= {self._var(n) for n in _rhs_names(b)}
+            return out
         return set()
 
     def _nonzero_contradicted(self) -> Implied | None:
@@ -1983,21 +1926,20 @@ class PolySolver:
         self._nonzero_keys_cache = (stamp, out)
         return out
 
-    def _classify(self, d: P.Poly) -> _ZeroDenominator | _Unit | None:
-        """What this solver knows of a denominator d (under Sol); None if nothing.
+    def _classify(self, g: P.Poly) -> _GuardZero | _GuardNonzero | None:
+        """What this solver knows of a guard g (under Sol); None if nothing (rule I).
 
-        The one place that decides between rule Q (None: open) and rule U.
-        Zero first: a d both zero and assumed nonzero is caught before
+        Zero first: a g both zero and assumed nonzero is caught before
         (_nonzero_contradicted).
         """
-        k = P.zkey(d, self.p)
+        k = P.zkey(g, self.p)
         zero = self._decide_cached(k)
         if isinstance(zero, Implied):
-            return _ZeroDenominator(zero)
-        if P.is_constant(k):  # nonzero: no atom, nothing to clear
-            return _Unit(None, ())
+            return _GuardZero(zero)
+        if P.is_constant(k):
+            return _GuardNonzero(())
         tags = self._nonzero_keys().get(k)
-        return None if tags is None else _Unit(k, tags)
+        return None if tags is None else _GuardNonzero(tags)
 
     def _inverse(self, d: P.Poly) -> P.Poly:
         """``1 / d``: a constant if d is one, else c * I for the inverse atom I of D.
@@ -2018,7 +1960,7 @@ class PolySolver:
         return P.scale(P.var_poly(atom), c_inv, self.p)
 
     def _assuming(
-        self, a: P.Poly, seeds: set[Var], tag: str, nonzero: bool = False, rule: str = "Q"
+        self, a: P.Poly, seeds: set[Var], tag: str, nonzero: bool = False
     ) -> PolySolver | None:
         """The fork for the assumption ``a = 0`` (or ``a != 0``): a child solver, or None over the cap.
 
@@ -2033,9 +1975,8 @@ class PolySolver:
         such model with the assumption is a model of the fork's inputs:
         what the fork proves holds in all of them. Leaving facts out is
         sound. A contradiction in the fork means no model has the
-        assumption; nothing is made of that. ``rule`` ("Q" or "I") says
-        whose depth the fork adds to: each rule has its own cap.
-        Rule NZ' proposes only in add_solved_all. So a fork that only
+        assumption; nothing is made of that. The fork is one rule I fork
+        deeper (COND_CAP). Rule NZ' proposes only in add_solved_all. So a fork that only
         propagates (a != 0, or an a that is not a sum of squares) replaces
         nothing by NZ''s equations; a fork that checks its square equations
         lets NZ' propose there, after them.
@@ -2071,8 +2012,7 @@ class PolySolver:
         child._fresh = set(self._fresh)
         child._inverse_of, child._atom_for = self._inverse_of, self._atom_for
         child._nonzero = list(self._nonzero)
-        child._q_depth = self._q_depth + (rule == "Q")
-        child._i_depth = self._i_depth + (rule == "I")
+        child._i_depth = self._i_depth + 1
         involved = set(seeds)
         for i in ids:
             for v in self._premises[i].vars:
@@ -2158,7 +2098,7 @@ class PolySolver:
         return any_change
 
     def _in_fork(self) -> bool:
-        return self._q_depth + self._i_depth > 0
+        return self._i_depth > 0
 
     def _poly_expr(self, a: P.Poly) -> Expr:
         """A polynomial written back as an expression over names."""

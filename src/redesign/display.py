@@ -56,8 +56,8 @@ DISCHARGED_ROWS = [
     ("nowrap-split", "via mapping", "same, after substituting mapped columns"),
     ("sum", "direct", "G * (t1 + ... + tn), with every G * tj implied"),
     ("sum", "via mapping", "same, after substituting mapped columns"),
-    ("quotient-split", "via mapping", "a QuotientOrZero column: both cases of its denominator"),
-    ("cond-split", "via mapping", "an IfEqZero column (powdr's recipe): every case of its guards"),
+    ("cond-split", "via mapping", "an IfEqZero or QuotientOrZero column: every case of its guards"),
+    ("quotient-split", "via mapping", "runs before QuotientOrZero became rule I's: its denominator"),
 ]
 RUNG_NOTE = {
     "trivial": "rung 1",
@@ -65,8 +65,8 @@ RUNG_NOTE = {
     "normalize": "PolySolver rule N",
     "nowrap-split": "PolySolver rule S",
     "sum": "PolySolver rule L",
-    "quotient-split": "PolySolver rule Q",
     "cond-split": "PolySolver rule I",
+    "quotient-split": "PolySolver rule Q (older runs)",
 }
 # The same for stateless bus interactions.
 BUS_ROWS = [

@@ -1,15 +1,19 @@
-"""Rules S' (no-wrap pins), L (sum of implied terms) and Q (quotient split, with its fork)."""
+"""Rules S' (no-wrap pins), L (sum of implied terms), and quotients: a Quotient is a
+Cond on its denominator, so rule I splits on it (with its fork), and rule U cancels."""
 
 import pytest
 
 from src.polysolver import (
     BABYBEAR,
+    COND_CAP,
+    AnyOf,
     Implied,
     InvalidDefs,
     PolySolver,
     Quotient,
     Unknown,
     VarTable,
+    Zero,
     poly,
 )
 
@@ -157,7 +161,7 @@ def test_sum_through_defs():
     assert v.rule == "sum" and v.defs == ("g",)
 
 
-# ------------------------------------------------------------ rule Q
+# ------------------------------------------------------------ quotients (rules I and U)
 
 
 def quotient_query(s, n="cmp", d=SUM):
@@ -168,12 +172,12 @@ def quotient_query(s, n="cmp", d=SUM):
 def test_quotient_split_on_the_is_zero_gadget():
     s = is_zero_gadget()
     v = quotient_query(s)
-    assert isinstance(v, Implied) and v.rule == "quotient-split"
-    assert "assume f's denominator = 0" in v.premises
+    assert isinstance(v, Implied) and v.rule == "cond-split"
+    assert "assume f's guard = 0" in v.premises
     assert v.defs == ("f",)
     # The zero case rests on the ranges, the gadget sum and booleanity.
     assert {"byte:a0", "byte:a3", "inv"} <= set(v.solved)
-    assert "assume f's denominator != 0" in v.premises
+    assert "assume f's guard != 0" in v.premises
     assert s.forks == 2  # one per case
     assert isinstance(s.implies("cmp"), Unknown)  # nothing leaks out of the fork
     assert s.nowrap_pins == 0
@@ -181,16 +185,16 @@ def test_quotient_split_on_the_is_zero_gadget():
 
 def test_quotient_zero_case_needs_the_ranges():
     v = quotient_query(is_zero_gadget(ranges=False))
-    assert isinstance(v, Unknown) and v.kind == "quotient" and "= 0" in v.note
+    assert isinstance(v, Unknown) and v.kind == "cond" and "= 0" in v.note
     v = quotient_query(is_zero_gadget(nowrap_pins=False, integer_bounds=False))
-    assert isinstance(v, Unknown) and v.kind == "quotient"
+    assert isinstance(v, Unknown) and v.kind == "cond"
 
 
 def test_quotient_nonzero_case_is_checked():
     s = is_zero_gadget()
     defs = s.make_defs({"f": Quotient("cmp", SUM)})
     v = s.implies(add(sub(mul("f", SUM), "cmp"), 1), defs)  # reads 1 when sum != 0
-    assert isinstance(v, Unknown) and v.kind == "quotient" and "!= 0" in v.note
+    assert isinstance(v, Unknown) and v.kind == "cond" and "!= 0" in v.note
     # A wrong numerator: f * sum = 1 - cmp, not cmp.
     v = quotient_query(s, n=sub(1, "cmp"))
     assert isinstance(v, Unknown) and "!= 0" in v.note
@@ -205,9 +209,10 @@ def test_quotient_declines():
     v = s.implies(mul("f", "f"), defs)  # inv(sum)^2 in the case sum != 0
     assert isinstance(v, Unknown) and v.kind == "opaque" and "squared" in v.note
     v = s.implies(add("f", "g"), defs)  # split, but not provable
-    assert isinstance(v, Unknown) and v.kind == "quotient"
+    assert isinstance(v, Unknown) and v.kind == "cond"
+    # No cap on how many quotients a query mentions; only on how deep it splits.
     v = s.implies(add("f", "g", "h", "k"), defs)
-    assert isinstance(v, Unknown) and v.kind == "opaque" and "over the cap" in v.note
+    assert isinstance(v, Unknown) and v.kind == "cond"
 
 
 def test_quotients_sharing_a_denominator_cancel():
@@ -215,7 +220,7 @@ def test_quotients_sharing_a_denominator_cancel():
     s = PolySolver(VarTable(), declared=["a", "b", "d"])
     defs = s.make_defs({"f": Quotient("a", "d"), "g": Quotient("b", mul(3, "d"))})
     v = s.implies(sub(mul("f", "b"), mul(3, "g", "a")), defs)
-    assert isinstance(v, Implied) and v.rule == "quotient-split" and v.defs == ("f", "g")
+    assert isinstance(v, Implied) and v.rule == "cond-split" and v.defs == ("f", "g")
     # Both d = 0 cases are forks; in each, f or g reads 0 and the rest follows.
     assert s.forks == 2
     assert len(s._inverse_of) == 1
@@ -235,8 +240,8 @@ def test_unit_cancel_in_the_nonzero_fork():
     # 3 * sum is the same unit up to a constant.
     g = s.make_defs({"g": Quotient("cmp", mul(3, SUM))})
     assert isinstance(fork.implies(sub(mul(3, "g", SUM), "cmp"), g), Implied)
-    # Not a unit outside the fork: there the same query needs rule Q.
-    assert s.implies(sub(mul("f", SUM), "cmp"), defs).rule == "quotient-split"
+    # Not a unit outside the fork: there the same query needs rule I's split.
+    assert s.implies(sub(mul("f", SUM), "cmp"), defs).rule == "cond-split"
 
 
 def test_unit_cancel_rests_only_on_the_facts_it_used():
@@ -266,18 +271,47 @@ def test_quotient_fork_over_the_cap(monkeypatch):
 
     monkeypatch.setattr(solver_mod, "FORK_PREMISE_CAP", 0)
     v = quotient_query(is_zero_gadget())
-    assert isinstance(v, Unknown) and v.kind == "quotient" and "fork over the cap" in v.note
+    assert isinstance(v, Unknown) and v.kind == "cond" and "fork over the cap" in v.note
 
 
 def test_quotient_nesting_over_the_cap():
     # A guard against a fork that fails to see its own assumption: past
-    # QUOTIENT_CAP forks deep, rule Q declines instead of splitting again.
-    from src.polysolver.solver import QUOTIENT_CAP
-
+    # COND_CAP forks deep, rule I declines instead of splitting again.
     s = is_zero_gadget()
-    s._q_depth = QUOTIENT_CAP
+    s._i_depth = COND_CAP
     v = quotient_query(s)
     assert isinstance(v, Unknown) and v.kind == "opaque" and "nested" in v.note
+
+
+def test_a_known_denominator_needs_no_split_at_the_cap():
+    # The cap limits forks only: at COND_CAP deep, a quotient whose d is in
+    # the nonzero index still resolves to n * inv(d), and rule U cancels.
+    s = is_zero_gadget()
+    d = poly.expand(SUM, lambda n: poly.var_poly(s.table.var(n)), P)
+    fork = s._assuming(d, set(s.declared), "sum != 0", nonzero=True)
+    fork._i_depth = COND_CAP
+    v = fork.implies(sub(mul("f", SUM), "cmp"), s.make_defs({"f": Quotient("cmp", SUM)}))
+    assert isinstance(v, Implied) and v.rule == "unit-cancel" and fork.forks == 0
+
+
+def test_any_of_with_a_quotient_is_decided_case_by_case():
+    # f = a / b. Where b = 0, f = 0; where b != 0, b * f = a. Neither option
+    # holds in both cases, but the split decides the AnyOf per case.
+    s = PolySolver(VarTable(), declared=["a", "b"])
+    defs = s.make_defs({"f": Quotient("a", "b")})
+    g = AnyOf((("zero", (Zero("f"),)), ("ratio", (Zero(sub(mul("b", "f"), "a")),))))
+    v = s.entails([g], defs)
+    assert isinstance(v, Implied) and v.rule == "cond-split"
+    assert set(v.chosen) == {"zero", "ratio"}
+    assert isinstance(s.implies("f", defs), Unknown)
+    assert isinstance(s.implies(sub(mul("b", "f"), "a"), defs), Unknown)
+
+
+def test_quotient_by_zero_is_zero():
+    s = PolySolver(VarTable(), declared=["x"])
+    defs = s.make_defs({"f": Quotient("x", 0)})
+    assert defs.polys[s.table.var("f")] == {}
+    assert isinstance(s.implies("f", defs), Implied) and s.forks == 0
 
 
 def test_two_quotients_on_the_is_zero_gadget():
@@ -285,7 +319,7 @@ def test_two_quotients_on_the_is_zero_gadget():
     s = is_zero_gadget()
     defs = s.make_defs({"f": Quotient("cmp", SUM), "g": Quotient(mul(2, "cmp"), SUM)})
     v = s.implies(sub(add(mul("f", SUM), mul("g", SUM)), mul(3, "cmp")), defs)
-    assert isinstance(v, Implied) and v.rule == "quotient-split"
+    assert isinstance(v, Implied) and v.rule == "cond-split"
     assert v.defs == ("f", "g")
 
 
@@ -304,9 +338,22 @@ def test_quotient_with_constant_denominator():
     assert isinstance(s.implies(sub(mul(2, "f"), "x"), half), Implied)  # f = x / 2
     assert isinstance(s.implies("f", half), Unknown)
     by_zero = s.make_defs({"f": Quotient("x", "z")})  # z = 0 in every model: f = 0
-    assert isinstance(s.implies("f", by_zero), Implied)
+    v = s.implies("f", by_zero)
+    assert isinstance(v, Implied) and "z" in v.solved  # d = 0 was read through z's pin
     assert isinstance(s.implies(sub("f", "x"), by_zero), Unknown)
     assert s.forks == 0
+
+
+def test_a_denominator_solved_to_a_constant():
+    # d = x as written, and x = 3 is solved: f = y / 3 with no split. The
+    # atom was made for x, so rule U reads inv(x) as the number 1/3.
+    s = PolySolver(VarTable(), declared=["x", "y"])
+    s.add_premise(sub("x", 3), "x=3")
+    s.propagate()
+    defs = s.make_defs({"f": Quotient("y", "x")})
+    v = s.implies(sub(mul(3, "f"), "y"), defs)
+    assert isinstance(v, Implied) and s.forks == 0 and "x=3" in v.solved
+    assert isinstance(s.implies(sub("f", "y"), defs), Unknown)
 
 
 def test_quotient_that_cancels_out():
@@ -325,7 +372,7 @@ def test_quotient_defs_are_validated():
 
 
 def test_quotient_split_is_sound_on_small_field():
-    # Brute force over F_101: whenever Q says Implied, q is 0 in every model.
+    # Brute force over F_101: whenever rules I and U say Implied, q is 0 in every model.
     p = 101
     queries = [
         sub(mul("f", "d"), "n"),
@@ -551,7 +598,7 @@ def test_squares_are_sound_on_small_field():
     assert fired > 20
 
 
-def test_squared_is_zero_gadget_through_rule_q():
+def test_squared_is_zero_gadget_through_rule_i():
     b = ["b0", "b1", "b2", "b3"]
     diffs = [sub(x, y) for x, y in zip(A, b)]
     s = PolySolver(VarTable(), declared=[*A, *b, *INV, "cmp"])
@@ -563,7 +610,7 @@ def test_squared_is_zero_gadget_through_rule_q():
     d = add(*(square(x) for x in diffs))
     defs = s.make_defs({"f": Quotient("cmp", d)})
     v = s.implies(sub(mul("f", d), "cmp"), defs)
-    assert isinstance(v, Implied) and v.rule == "quotient-split"
+    assert isinstance(v, Implied) and v.rule == "cond-split"
     # In the fork the four a_i = b_i are checked equations; none leaks out.
-    assert any(t.startswith("assume f's denominator = 0: ") for t in v.solved)
+    assert any(t.startswith("assume f's guard = 0: ") for t in v.solved)
     assert s.solved_count == 0 and isinstance(s.implies(diffs[0]), Unknown)
