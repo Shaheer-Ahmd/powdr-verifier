@@ -44,7 +44,7 @@ def test_is_zero_reasons():
                          use_ranges=False)
     assert cmp.verified
     assert sorted(o.reason for o in cmp_plain.obligations if o.rung == "undecided") == [
-        "quotient case not proved",  # f * sum a - cmp: sum a = 0 needs the byte ranges
+        "cond case not proved",  # f * sum a - cmp: sum a = 0 needs the byte ranges
     ]
     assert snd.categories()[("constraint", "normalize", "via mapping")] == 1  # witness
 

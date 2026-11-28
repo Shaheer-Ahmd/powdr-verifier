@@ -101,6 +101,26 @@ def test_over_the_cap_is_a_decline():
     assert isinstance(v, Unknown) and v.kind == "opaque"
 
 
+def test_a_nonzero_guard_rests_on_its_entry():
+    # In a fork that assumes y != 0, f is 7 with no split, and the verdict
+    # rests on the assumption it read.
+    s = solver(["y"])
+    y = s.table.var("y")
+    fork = s._assuming({((y, 1),): 1}, {y}, "y != 0", nonzero=True)
+    v = fork.implies(sub("f", 7), s.make_defs({"f": Cond("y", 5, 7)}))
+    assert isinstance(v, Implied) and "y != 0" in v.premises and fork.forks == 0
+
+
+def test_guards_resolved_before_a_split_stay_in_the_verdict():
+    # x = 0 is a premise, y is open. f's guard x is resolved here (f = 5),
+    # then the split on y: the verdict rests on x = 0 as well as on the forks.
+    s = solver(["x", "y", "w"], premises=["x", mul("w", sub("w", 1))])
+    defs = s.make_defs({"f": Cond("x", 5, 7), "h": Cond("y", 0, 1)})
+    v = s.implies(mul(sub("f", 5), "h", sub("h", 1)), defs)
+    assert isinstance(v, Implied) and v.rule == "cond-split"
+    assert "p0" in v.premises + v.solved
+
+
 def test_a_failed_case_names_the_guard():
     s = three_valued()
     v = s.implies(sub("f", 5), s.make_defs({"f": Cond("x", 5, 7)}))
