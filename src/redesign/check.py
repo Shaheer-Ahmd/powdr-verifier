@@ -52,6 +52,7 @@ def check_step(
     use_nonzero_factors: bool = True,
     use_range_transfer: bool = True,
     use_query_split: bool = True,
+    use_gated_ranges: bool = True,
     trust_x0: bool = True,
 ) -> list[Report]:
     """Completeness: Before is the reference. Soundness: After is.
@@ -84,6 +85,7 @@ def check_step(
             nonzero_factors=use_nonzero_factors,
             range_transfer=use_range_transfer,
             query_split=use_query_split,
+            gated_ranges=use_gated_ranges,
             **trusted,
         )
         m = completeness_mapping(before, after, subs)
@@ -103,6 +105,7 @@ def check_step(
             nonzero_factors=use_nonzero_factors,
             range_transfer=use_range_transfer,
             query_split=use_query_split,
+            gated_ranges=use_gated_ranges,
             **trusted,
         )
         m = soundness_mapping(after, before, subs, solver, use_recipe_witness)
@@ -134,6 +137,7 @@ def check(
     use_nonzero_factors: bool = True,
     use_range_transfer: bool = True,
     use_query_split: bool = True,
+    use_gated_ranges: bool = True,
     trust_x0: bool = True,
 ) -> list[Report]:
     before = load_step(group, block, step_from, root)
@@ -162,5 +166,6 @@ def check(
         use_nonzero_factors=use_nonzero_factors,
         use_range_transfer=use_range_transfer,
         use_query_split=use_query_split,
+        use_gated_ranges=use_gated_ranges,
         trust_x0=trust_x0,
     )

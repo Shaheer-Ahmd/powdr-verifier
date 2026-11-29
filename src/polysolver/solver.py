@@ -20,6 +20,9 @@ The store:
   Trusted. A range on an expression e (add_range_of) is kept as a fresh
   variable r with the premise r - e and the range on r: r is a name for e,
   so every model extends by r := e.
+- G: gated ranges, g != 0 => lo <= e <= hi (add_gated_range). Trusted.
+  One stays closed until rule GR opens it: then its range is kept as
+  add_range_of keeps one.
 - Dom: per variable, lo <= x <= hi and optionally a finite set of values,
   with tags naming the premises, ranges and solved equations it rests on.
 - Sol: solved equations x = t, from a checked equation (add_solved) or
@@ -31,10 +34,10 @@ The store:
 - Defs: definitions of fresh variables, passed with a query. No premise
   mentions them, so they need no check.
 
-Invariant I: every assignment over F_p that satisfies P and R satisfies
-every fact in Dom and Sol, every derived premise, and every entry of the
-nonzero index. Hence every premise, as rewritten under Sol, holds in every
-model, and so does every Implied verdict. Each rule below
+Invariant I: every assignment over F_p that satisfies P, R and G (a model)
+satisfies every fact in Dom and Sol, every derived premise, and every entry
+of the nonzero index. Hence every premise, as rewritten under Sol, holds in
+every model, and so does every Implied verdict. Each rule below
 keeps I using only facts already in the store, so the rules may fire in any
 order and at any time: scheduling changes what is found and what it costs,
 never soundness.
@@ -106,6 +109,14 @@ Rules that add to the store, each a local implication:
   not wrap around p. Any other affine t gets a fresh variable r with the
   premise r - t and x's domain, as add_range_of does (r is a name for t).
   Example: x a byte and x = y make y a byte.
+- GR (open a gated range): a closed gated range g != 0 => lo <= e <= hi
+  whose gate is known nonzero: g reads as a nonzero constant under Sol, or
+  rule N, S or NZ proves g - 1 = 0 (a policy: a 0/1 gate, as a lookup's
+  multiplicity is). Then every model has lo <= e <= hi, which is stored as
+  add_range_of stores a range: e's domain if e is a bare variable, else a
+  fresh name r with the premise r - e and the range on r. Example: the
+  gated range m != 0 => v - 1 in [0, 255], with m - 1 = 0 proved, gives v
+  in [1, 256] (IB's open end).
 - Collapse: a domain with one value v gives x = v, which goes into Sol.
 - Checked equation: the work list checks every proposed x = t through
   _check_equation. It goes into Sol once rule N, S or NZ proves x - t.
@@ -166,8 +177,8 @@ Rules that answer a query, q rewritten under Sol and Defs, cheapest first:
 
 The fork for an assumption a = 0 or a != 0 (_assuming) is a child solver
 holding a slice of this one's store (premises near the query, the solved
-equations they mention, the domains of their variables, the nonzero index)
-plus the assumption: the premise a, or a in the nonzero index. Every copied
+equations they mention, the domains of their variables, the closed gated
+ranges over those variables, the nonzero index) plus the assumption: the premise a, or a in the nonzero index. Every copied
 fact holds in every model of P and R (I), so every model of P and R with
 the assumption is a model of the fork's inputs, and a fork verdict holds
 there. In a fork, I reads: every model of P, R and the fork's assumptions.
@@ -184,7 +195,8 @@ The contract that keeps each rule local:
   the nonzero index, each with the tags of what it read, and by proposing
   equations, which enter Sol through _check_solved. RT changes it only
   through _narrow_domain and, for a fresh name, its definition premise,
-  tagged with x's domain and the solved equation.
+  tagged with x's domain and the solved equation. GR changes it the same
+  way, tagged with the gated range and the gate's proof.
   O's group index only says where its selector part should look, and that
   part re-reads the group.
 - _substitute is called only for pins (_substitute_pins) and for
@@ -202,6 +214,10 @@ Triggers, which are scheduling only:
     added (also while the list runs), rewritten by a substitution, or
     with a variable newly ranged, newly in [0, 1] or in a new group; with
     IB or NZ on, also with a variable whose domain narrowed in any way.
+  - gated ranges, once no premise is left: GR tests each closed one that
+    is new, or that a premise read since its last test mentions (through
+    a variable of its gate); one that opens puts its premise and range on
+    the list, which are read before any equation.
   - equations: the caller's and rule NZ''s proposals (add_solved_all
     only), checked the same way (_check_equation, _check_solved) by N, S
     and NZ, lowest index first; the caller's have the lowest indices, in
@@ -235,7 +251,8 @@ per substitution. NZ' stores narrowings and entries of the nonzero index
 (once per zero key). Proposing an equation takes its premise out of
 _nz_pending, and only a re-reading, which takes one of the finitely many
 changes, puts it back; a scan proposes each candidate at most once, so a
-scan with no accepted proposal ends the work list.
+scan with no accepted proposal ends the work list. GR opens each gated
+range at most once, and tests one again only after a premise was read.
 """
 
 from __future__ import annotations
@@ -460,6 +477,19 @@ class _Premise:
 
 
 @dataclass
+class _Gated:
+    """A gated range g != 0 => lo <= e <= hi (add_gated_range), until rule GR opens it."""
+
+    gate: Expr  # g, as given
+    e: Expr  # as given: a bare name, or an expression
+    lo: int
+    hi: int
+    tag: str  # the caller's name for it
+    vars: frozenset  # the variables of g and e, as written
+    opened: bool = False
+
+
+@dataclass
 class _Equation:
     """A proposed x = t and the state of its checks during add_solved_all.
 
@@ -523,6 +553,7 @@ class PolySolver:
         nonzero_factors: bool = True,
         range_transfer: bool = True,
         query_split: bool = True,
+        gated_ranges: bool = True,
     ):
         # Rule O's group part needs n < p for a sum of n variables. A key has
         # at most max_terms terms, so this makes it hold.
@@ -542,6 +573,7 @@ class PolySolver:
         self._use_nonzero_factors = nonzero_factors  # rule NZ
         self._use_range_transfer = range_transfer  # rule RT
         self._use_query_split = query_split  # rule QC
+        self._use_gated_ranges = gated_ranges  # rule GR (off: gated ranges are not kept)
         # Rule C's policy: which equations start a search (x has a set of
         # this many values). The search itself takes any finite sets.
         self.case_split_trigger = case_split_trigger
@@ -625,6 +657,15 @@ class PolySolver:
         # reads only premises that mention one (a policy, _propagate_premise).
         self._fresh: set[Var] = set()
         self._nz_index_keys: set[P.Key] = set()  # the zero keys NZ' put into the index
+        # Gated ranges (add_gated_range), and for rule GR's trigger: variable ->
+        # the closed ones whose gate mentions it (as written, or as last read),
+        # and the closed ones to test once no premise is left.
+        self._gated: list[_Gated] = []
+        self._gates_by_var: dict[Var, set[int]] = defaultdict(set)
+        self._gates_to_test: set[int] = set()
+        self.gated_ranges = 0  # gated ranges kept
+        self.gated_ranges_opened = 0  # of those, opened by rule GR
+        self.gated_ranges_opened_in_forks = 0  # opened in forks, while they were made
         self.forks = 0  # child solvers made for rule I
         # Inverse atoms (poly.py): I -> the monic polynomial D it is the
         # inverse of, and D's zero key -> I. A definition only: it says
@@ -702,14 +743,50 @@ class PolySolver:
             return e
         self._declared_vars(e, "range")  # e's variables must be the caller's
         name = f"#range:{tag}"
+        self._declare_name(name, e, tag)
+        self.add_range(name, lo, hi, tag)
+        return name
+
+    def add_gated_range(self, g: Expr, e: Expr, lo: int, hi: int, tag: str) -> None:
+        """Assert ``g != 0 => lo <= e <= hi``. Trusted: the caller vouches for it.
+
+        Kept closed until rule GR shows g nonzero; it is then stored as
+        add_range_of stores ``lo <= e <= hi``, with the fresh name
+        ``#gated:<tag>``. Read by the work list (propagate,
+        add_solved_all), as a premise is. With the switch off, nothing is
+        kept: leaving out a fact is sound.
+        """
+        if not 0 <= lo <= hi < self.p:
+            raise ValueError(f"bad range [{lo}, {hi}] for {tag}")
+        vs = frozenset(self._declared_vars(g, "gate") + self._declared_vars(e, "range"))
+        if not self._use_gated_ranges:
+            return
+        if any(gr.tag == tag for gr in self._gated):
+            raise ValueError(f"gated range {tag} is already given")
+        self._add_gated(_Gated(g, e, lo, hi, tag, vs))
+        self.gated_ranges += 1
+
+    def _add_gated(self, gr: _Gated) -> None:
+        """Keep the closed gated range ``gr``; GR tests it once no premise is left."""
+        gi = len(self._gated)
+        self._gated.append(gr)
+        for v in variables(gr.gate):
+            self._gates_by_var[self._var(v)].add(gi)
+        self._gates_to_test.add(gi)
+
+    def _declare_name(self, name: str, e: Expr, tag: str) -> Var:
+        """Declare the fresh variable ``name`` with the premise name - e (under ``tag``).
+
+        It is a name for e: every model extends by name := e, so the
+        premise removes no model. Queries never mention it.
+        """
         v = self.table.var(name)
         if v in self.declared:
             raise ValueError(f"{name} is already declared")
         self.declared = self.declared | {v}
         self._fresh.add(v)
         self.add_premise([name, "-", e], tag)
-        self.add_range(name, lo, hi, tag)
-        return name
+        return v
 
     def add_solved(self, x: str, t: Expr, tag: str) -> Verdict:
         """add_solved_all with the one equation ``x = t``."""
@@ -1001,6 +1078,70 @@ class PolySolver:
             else:
                 self.pinned += 1
 
+    def _open_gates(self) -> bool:
+        """Rule GR on each closed gated range to test (_gates_to_test); True if any opened."""
+        if not self._gates_to_test:
+            return False
+        todo, self._gates_to_test = sorted(self._gates_to_test), set()
+        opened = False
+        for gi in todo:
+            if not self._gated[gi].opened:
+                opened |= self._rule_gr(gi)
+        self._substitute_pins()
+        return opened
+
+    def _rule_gr(self, gi: int) -> bool:
+        """Rule GR: open gated range gi if its gate is known nonzero; True if it did.
+
+        Uses: the gated range g != 0 => lo <= e <= hi, and a proof that g is
+        nonzero: g reads as a nonzero constant under the solved equations,
+        or rule N, S or NZ proves g - 1 = 0 (the cheap check: GR runs inside
+        the work list, so it starts neither L nor QC). Then every model has
+        g != 0, so lo <= e <= hi.
+        Changes the store as add_range_of does: e's domain if e is a bare
+        name that is not solved, else a fresh name #gated:<tag> with the
+        premise #gated:<tag> - e and the range on it. Tags: the gated
+        range's, and those of the gate's proof and of the solved equations
+        that rewrote the gate.
+        Example: m != 0 => v - 1 in [0, 255], with a premise m - 1 = 0,
+        gives the fresh name r with r - (v - 1) = 0 and r in [0, 255]; IB's
+        open end then gives v in [1, 256].
+        """
+        gr = self._gated[gi]
+        try:
+            g = P.expand(gr.gate, self._plain, self.p, self.max_terms)
+        except P.ExpansionLimit:
+            return False
+        if P.variables_of(g):
+            # As read now: a premise read later over these may prove it.
+            for v in P.variables_of(g):
+                self._gates_by_var[v].add(gi)
+            one = P.add(g, P.const(1, self.p), self.p, -1)
+            proof = self._decide_cached(P.zkey(one, self.p))
+            if not isinstance(proof, Implied):
+                return False
+        elif g:
+            proof = Implied("trivial")  # a nonzero constant
+        else:
+            return False  # g reads 0: the range says nothing
+        gr.opened = True
+        for v in [v for v, gis in self._gates_by_var.items() if gi in gis]:
+            self._gates_by_var[v].discard(gi)
+            if not self._gates_by_var[v]:
+                del self._gates_by_var[v]
+        self.gated_ranges_opened += 1
+        tags = [gr.tag, *proof.premises, *proof.solved, *self._solved_tags_of(gr.gate)]
+        for n in proof.ranges:
+            d = self._domains.get(self._var(n))
+            tags += d.tags if d is not None else []
+        tags = list(dict.fromkeys(tags))
+        if isinstance(gr.e, str) and self._var(gr.e) not in self._solved:
+            self._narrow_domain(self._var(gr.e), gr.lo, gr.hi, tags)
+        else:
+            r = self._declare_name(f"#gated:{gr.tag}", gr.e, gr.tag)
+            self._narrow_domain(r, gr.lo, gr.hi, tags)
+        return True
+
     def propagate(self) -> int:
         """Run the store rules (D, O, S', IB, NZ') until nothing changes; return how many pinned.
 
@@ -1019,6 +1160,8 @@ class PolySolver:
         1. premises: the store rules on each premise whose reading changed.
            They narrow domains, add nonzero facts, and note rule NZ''s
            candidates; they replace a variable only for a pin;
+           then rule GR on the gated ranges those premises may have opened
+           (_open_gates); if one opens, step 1 again;
         2. ready equations, lowest index first: the caller's, which have the
            lowest indices; a rejected one waits until a dependency changes.
            Then the NZ' proposal just made (a rejected one leaves the batch);
@@ -1055,6 +1198,8 @@ class PolySolver:
                     self._queued.discard(i)
                     self._propagate_premise(i)
                     self._substitute_pins()
+                if self._open_gates():
+                    continue  # its premise and range are read first
                 # Read candidates lazily. A failed check can take the next one
                 # in the same scan. Queued premises require a fresh reading.
                 proposals = self._nz_proposals() if propose else iter(())
@@ -1989,9 +2134,11 @@ class PolySolver:
         """The fork for the assumption ``a = 0`` (or ``a != 0``): a child solver, or None over the cap.
 
         It gets, on the same table: the premises within FORK_HOPS of
-        ``seeds`` (as written, with their tags), the solved equations those
-        premises mention, the domains of the variables involved, this
-        solver's nonzero index, and the assumption under ``tag``: the
+        ``seeds`` (as written, with their tags), the closed gated ranges
+        over their variables (as copies: one that opens in the fork stays
+        closed here), the solved equations those premises and gated ranges
+        mention, the domains of the variables involved, this solver's
+        nonzero index, and the assumption under ``tag``: the
         premise ``a``, or with ``nonzero`` the entry ``a`` in the nonzero
         index. Then its work list runs, and for ``a = 0`` the equations read
         off ``a``'s squares are checked (add_solved_all). Every copied
@@ -2031,6 +2178,7 @@ class PolySolver:
             self._use_nonzero_factors,
             self._use_range_transfer,
             self._use_query_split,
+            self._use_gated_ranges,
         )
         child.declared = self.declared
         child._fresh = set(self._fresh)
@@ -2038,8 +2186,11 @@ class PolySolver:
         child._nonzero = list(self._nonzero)
         child._i_depth = self._i_depth + 1
         involved = set(seeds)
-        for i in ids:
-            for v in self._premises[i].vars:
+
+        def take(vs: Iterable[Var]) -> None:
+            # Each variable is involved, or solved: then its equation and
+            # its value's variables are.
+            for v in vs:
                 value = self._solved.get(v)
                 if value is None:
                     involved.add(v)
@@ -2049,24 +2200,39 @@ class PolySolver:
                     for u in P.variables_of(value):
                         child._occurs_in[u].add(v)
                         involved.add(u)
+
+        for i in ids:
+            take(self._premises[i].vars)
+        gated = [
+            gr
+            for gr in self._gated
+            if not gr.opened and not self._vars_under_solved(gr.vars).isdisjoint(involved)
+        ]
+        for gr in gated:
+            take(gr.vars)
         for v in involved:
             if v in self._domains:
                 child._domains[v] = self._domains[v]
         for i in sorted(ids):
             prem = self._premises[i]
             child._add_premise(prem.expr, prem.tag, prem.basis)
+        for gr in gated:
+            child._add_gated(replace(gr))
         if nonzero:
             child._nonzero.append((a, (tag,)))
             child._settle()
-            return child
-        child.add_premise(self._poly_expr(a), tag)
-        child._settle()
-        # The assumption may be a sum of squares, e.g. sum (a_i - b_i)^2. Its
-        # equations a_i = b_i are proposed like any hint, and rule S checks
-        # them; in that call rule NZ' proposes too, after them.
-        proposed = child._square_equations(len(child._premises) - 1, tag)
-        if proposed:
-            child.add_solved_all(proposed)
+        else:
+            child.add_premise(self._poly_expr(a), tag)
+            child._settle()
+            # The assumption may be a sum of squares, e.g. sum (a_i - b_i)^2. Its
+            # equations a_i = b_i are proposed like any hint, and rule S checks
+            # them; in that call rule NZ' proposes too, after them.
+            proposed = child._square_equations(len(child._premises) - 1, tag)
+            if proposed:
+                child.add_solved_all(proposed)
+        self.gated_ranges_opened_in_forks += (
+            child.gated_ranges_opened + child.gated_ranges_opened_in_forks
+        )
         return child
 
     def _settle(self) -> None:
@@ -2140,6 +2306,10 @@ class PolySolver:
     def _propagate_premise(self, i: int) -> None:
         """Read premise i under the solved equations, and apply rule D, or NZ', O, S' and IB."""
         vs = self._vars_now(i)
+        if self._gates_by_var:
+            # Rule GR's trigger: a gate over these variables may be provable now.
+            for v in vs | self._premises[i].vars:
+                self._gates_to_test |= self._gates_by_var.get(v, set())
         if len(vs) == 1:
             self._rule_d(i, *vs)
             return

@@ -30,6 +30,7 @@ def reference_solver(
     nonzero_factors: bool = True,
     range_transfer: bool = True,
     query_split: bool = True,
+    gated_ranges: bool = True,
     trust_x0: bool = True,
 ) -> PolySolver:
     """Premises and ranges from the reference side only (the polarity rule).
@@ -58,10 +59,14 @@ def reference_solver(
     set over to t (rule RT).
     With ``query_split``, a query that no other rule decides is checked in
     every case of its variables' finite sets (rule QC, a query rule).
+    With ``gated_ranges``, a lookup's bound whose multiplicity is not a known
+    constant is kept as mult != 0 => the bound, and holds once the solver
+    shows mult nonzero (rule GR).
     The reference's own lookups hold for every witness (they are part of
     the reference circuit); lookups.assume reads them by their cases:
-    ``use_lookup_ranges`` takes their bounds as ranges (a bare variable and
-    a known nonzero multiplicity), ``use_lookup_facts`` their identities as
+    ``use_lookup_ranges`` takes their bounds as ranges (a bare variable or an
+    affine expression; gated, if the multiplicity is not a known nonzero
+    constant), ``use_lookup_facts`` their identities as
     premises, gated by the multiplicity (M4i).
     ``use_ranges``: a memory receive's data limbs are bytes (trusted,
     MEMORY_RECV_BYTES), once its multiplicity is known to be -1. In Before
@@ -89,6 +94,7 @@ def reference_solver(
         nonzero_factors=nonzero_factors,
         range_transfer=range_transfer,
         query_split=query_split,
+        gated_ranges=gated_ranges,
     )
     for i, c in enumerate(ref.constraints):
         s.add_premise(c, tag=f"{ref.label}:c{i}")

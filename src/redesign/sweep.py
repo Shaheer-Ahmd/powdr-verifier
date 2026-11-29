@@ -172,6 +172,9 @@ class Report:
     case_split_ms: int = 0  # its own time
     nowrap_pins: int = 0  # variables rule S' pinned to 0 (in the main solver)
     forks: int = 0  # child solvers rule I made
+    gated_ranges: int = 0  # lookup bounds kept as gated ranges (mult not a known constant)
+    gated_ranges_opened: int = 0  # of those, opened by rule GR (in the main solver)
+    gated_ranges_opened_in_forks: int = 0  # opened in forks, while they were made
     # powdr's hints, in the order tried: (column, accepted, agreed with x's
     # value, rule or reject kind, note, form of t: hint_form).
     hints: list[tuple[str, bool, bool, str, str, str | None]] = field(default_factory=list)
@@ -380,6 +383,9 @@ def sweep(
     report.case_split_ms = round(solver.case_split_seconds * 1000)
     report.nowrap_pins = solver.nowrap_pins
     report.forks = solver.forks
+    report.gated_ranges = solver.gated_ranges
+    report.gated_ranges_opened = solver.gated_ranges_opened
+    report.gated_ranges_opened_in_forks = solver.gated_ranges_opened_in_forks
     report.hints_accepted = solver.solved_accepted
     report.hints_rejected = solver.solved_rejected
     report.hints_on_retry = solver.solved_on_retry

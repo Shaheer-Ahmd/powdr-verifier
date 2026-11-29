@@ -14,10 +14,11 @@ trusts it). Everything else reads the tables through it:
 - ``assume`` (premise side): the reference's lookups into P and R. For each
   Case whose ``when`` the solver entails, its Zero goals become premises
   (gated by mult unless mult is a known nonzero constant), its Bounded goals
-  ranges (only for a known nonzero mult: a range cannot be gated). A bound
-  on an affine expression that is not a bare variable is a range on a fresh
-  name for it (PolySolver.add_range_of), which rule IB reads. Sound by the
-  => direction.
+  ranges: for a known nonzero mult, plain ones; otherwise gated ones,
+  mult != 0 => the bound (PolySolver.add_gated_range), which the solver
+  opens once it shows mult nonzero. A bound on an affine expression that is
+  not a bare variable is a range on a fresh name for it
+  (PolySolver.add_range_of), which rule IB reads. Sound by the => direction.
 - ``memory_cases``: memory receives are not lookups, but the trusted facts
   about them have the same shape (a receive, mult = -1, reads bytes), so
   ``assume`` reads them in the same loop: a fact that pins a receive's
@@ -334,8 +335,9 @@ def assume(
     For each case whose conditions ``s`` entails (each case once), its row
     goals become facts: with ``facts``, a Zero goal e as the premise e, or
     mult * e unless mult is a known nonzero constant; with ``ranges``, a
-    Bounded goal as a range, only when mult is a known nonzero constant and
-    the bounded expression is a bare variable. PcLookup cases need
+    Bounded goal on a bare variable or an affine expression as a range when
+    mult is a known nonzero constant, else as the gated range
+    mult != 0 => the bound. PcLookup cases need
     ``program`` (the trusted table; its identities are added whatever
     ``facts`` is). A lookup with mult = 0 implied gives nothing. An identity
     that is a constant says nothing usable (0) or would be a contradiction;
@@ -380,16 +382,22 @@ def assume(
                     s.add_premise(e if known else [mult, "*", e],
                                   tag=f"{label}:{key}:{c.name}:{k}")
                     added = True
-                for k, g in enumerate(c.row if use_ranges and known else ()):
+                for k, g in enumerate(c.row if use_ranges else ()):
                     if not isinstance(g, Bounded):
                         continue
                     x = _bare_variable(s, g.e)
-                    if x is not None:
+                    if x is None and not _affine(s, g.e):
+                        continue
+                    tag = f"{label}:{kind}:{key}:{c.name}:{k}"
+                    if not known:
+                        # Only where mult != 0: the solver opens it once it
+                        # shows that (rule GR).
+                        s.add_gated_range(mult, g.e if x is None else x, 0, g.hi, tag=tag)
+                    elif x is not None:
                         s.add_range(x, 0, g.hi, tag=f"{label}:{kind}:{x}")
-                        added = True
-                    elif _affine(s, g.e):
-                        s.add_range_of(g.e, 0, g.hi, tag=f"{label}:{kind}:{key}:{c.name}:{k}")
-                        added = True
+                    else:
+                        s.add_range_of(g.e, 0, g.hi, tag=tag)
+                    added = True
         if not added:
             return
         s.propagate()
