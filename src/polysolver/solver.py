@@ -173,7 +173,14 @@ Rules that answer a query, q rewritten under Sol and Defs, cheapest first:
   case's). The search is rule C's (enumeration.find_case): it looks for a
   case where q does not hold and stops at the first. Rule C pins the values
   every case shares; QC answers one query, so it can use cases that
-  disagree. Nothing is added to the store, and no fork is made.
+  disagree. Nothing is added to the store.
+  Its fork tier, for a case the cheap check misses: a fork that fixes only
+  q's own finite-set variables (the seeds) to the case's values. The case
+  holds if the fork has no model, or N, S or NZ prove q there, once its
+  propagation (D, O, S', IB, NZ', GR) has run: every model in the case is
+  a model of the fork. One fork serves every case with the same seed
+  values; at most QC_FORK_CAP forks per query, COND_CAP deep. The fork is
+  asked only the cheap check, so it makes no fork of its own.
 
 The fork for an assumption a = 0 or a != 0 (_assuming) is a child solver
 holding a slice of this one's store (premises near the query, the solved
@@ -241,7 +248,8 @@ Triggers, which are scheduling only:
     and a fork that only propagates propose nothing.
 
 Termination: domains only shrink and a variable is substituted at most
-once, so there are finitely many changes. Each one puts a waiting
+once, so there are finitely many changes. Forks (rules I and QC) nest at
+most COND_CAP deep, and QC makes at most QC_FORK_CAP per query. Each one puts a waiting
 equation back at most once, and an accepted one is done, so the work list
 runs empty. C runs at most once per check, within CASE_SPLIT_GROUP_CAP
 cases and CASE_SPLIT_NODE_CAP values tried. IB may narrow a range by
@@ -280,8 +288,10 @@ CASE_SPLIT_NODE_CAP = 100_000
 FORK_HOPS = 1
 FORK_PREMISE_CAP = 200
 # Rule I splits on each open guard (a quotient's denominator is one): at
-# most this many forks deep.
+# most this many forks deep. Rule QC's forks count too.
 COND_CAP = 6
+# Rule QC's fork tier makes at most this many forks for one query.
+QC_FORK_CAP = 4
 # Rule IB narrows domains from one premise at most this many times. Each
 # narrowing queues the premises over that variable again, so a chain of
 # premises can pass narrowings back and forth.
@@ -554,6 +564,7 @@ class PolySolver:
         range_transfer: bool = True,
         query_split: bool = True,
         gated_ranges: bool = True,
+        query_split_forks: bool = True,
     ):
         # Rule O's group part needs n < p for a sum of n variables. A key has
         # at most max_terms terms, so this makes it hold.
@@ -574,6 +585,7 @@ class PolySolver:
         self._use_range_transfer = range_transfer  # rule RT
         self._use_query_split = query_split  # rule QC
         self._use_gated_ranges = gated_ranges  # rule GR (off: gated ranges are not kept)
+        self._use_qc_forks = query_split_forks  # rule QC's fork tier
         # Rule C's policy: which equations start a search (x has a set of
         # this many values). The search itself takes any finite sets.
         self.case_split_trigger = case_split_trigger
@@ -650,6 +662,8 @@ class PolySolver:
         self.query_split_nodes = 0  # values its searches tried
         self.query_split_capped = 0  # groups or searches over the caps
         self.query_split_unsat = 0  # groups with no case: the premises contradict each other
+        self.query_split_forks = 0  # forks rule QC made for a case the cheap check missed
+        self.query_split_fork_proved = 0  # of those, forks that proved q or had no model
         # Rule NZ''s candidates: premises whose kept product has two or more
         # variables. add_solved_all proposes their equations (_nz_proposals).
         self._nz_pending: set[int] = set()
@@ -666,7 +680,7 @@ class PolySolver:
         self.gated_ranges = 0  # gated ranges kept
         self.gated_ranges_opened = 0  # of those, opened by rule GR
         self.gated_ranges_opened_in_forks = 0  # opened in forks, while they were made
-        self.forks = 0  # child solvers made for rule I
+        self.forks = 0  # child solvers made for rules I and QC
         # Inverse atoms (poly.py): I -> the monic polynomial D it is the
         # inverse of, and D's zero key -> I. A definition only: it says
         # nothing about D being nonzero (that is the nonzero index). No
@@ -2129,9 +2143,17 @@ class PolySolver:
         return P.scale(P.var_poly(atom), c_inv, self.p)
 
     def _assuming(
-        self, a: P.Poly, seeds: set[Var], tag: str, nonzero: bool = False
+        self,
+        a: P.Poly,
+        seeds: set[Var],
+        tag: str,
+        nonzero: bool = False,
+        also: Iterable[P.Poly] = (),
     ) -> PolySolver | None:
         """The fork for the assumption ``a = 0`` (or ``a != 0``): a child solver, or None over the cap.
+
+        ``also``: further assumptions b = 0, as premises under ``tag`` too
+        (rule QC's fork pins several variables).
 
         It gets, on the same table: the premises within FORK_HOPS of
         ``seeds`` (as written, with their tags), the closed gated ranges
@@ -2179,6 +2201,7 @@ class PolySolver:
             self._use_range_transfer,
             self._use_query_split,
             self._use_gated_ranges,
+            self._use_qc_forks,
         )
         child.declared = self.declared
         child._fresh = set(self._fresh)
@@ -2222,12 +2245,15 @@ class PolySolver:
             child._nonzero.append((a, (tag,)))
             child._settle()
         else:
+            ai = len(child._premises)
             child.add_premise(self._poly_expr(a), tag)
+            for b in also:
+                child.add_premise(self._poly_expr(b), tag)
             child._settle()
             # The assumption may be a sum of squares, e.g. sum (a_i - b_i)^2. Its
             # equations a_i = b_i are proposed like any hint, and rule S checks
             # them; in that call rule NZ' proposes too, after them.
-            proposed = child._square_equations(len(child._premises) - 1, tag)
+            proposed = child._square_equations(ai, tag)
             if proposed:
                 child.add_solved_all(proposed)
         self.gated_ranges_opened_in_forks += (
@@ -3333,6 +3359,9 @@ class PolySolver:
         then holds in every model, so in those of the case). The search
         (enumeration.find_case, rule C's) looks for a case where q does not
         hold, and stops at the first; with none, q holds in every model.
+        A case the cheap check misses gets the fork tier (_qc_fork): a fork
+        with the seeds fixed to the case's values, whose propagation may
+        prove q or find no model there.
         Changes the store: nothing. It answers q. A group with no case (a
         contradiction) or over the caps: counted, nothing used.
         Example: load flags f0..f3, each in {0, 1, 2}, with premises that
@@ -3349,7 +3378,24 @@ class PolySolver:
         dom, coupling = group
         self.query_splits += 1
         q = dict(k)
-        used: list[Implied] = []  # rules N, S and NZ on what a case leaves
+        used: list[Implied] = []  # rules N, S and NZ on what a case leaves, and the forks
+        forks: dict[tuple, Implied | None] = {}  # the seeds' values -> the fork's verdict
+        can_fork = self._use_qc_forks and self._i_depth < COND_CAP
+        near = (P.key_vars(k) | set(dom)) & self.declared  # the fork's slice starts here
+
+        def by_fork(case: dict) -> bool:
+            # The fork fixes only the seeds, so its verdict serves every case
+            # that gives them these values.
+            pins = tuple((x, case[x]) for x in seeds)
+            if pins not in forks:
+                if len(forks) >= QC_FORK_CAP:
+                    self.query_split_capped += 1
+                    forks[pins] = None
+                else:
+                    forks[pins] = self._qc_fork(q, pins, near)
+                    if forks[pins] is not None:
+                        used.append(forks[pins])
+            return forks[pins] is not None
 
         def bad(case: dict) -> bool:
             consts = {x: P.const(v, self.p) for x, v in case.items()}
@@ -3362,7 +3408,7 @@ class PolySolver:
             if isinstance(v, Implied):
                 used.append(v)
                 return False
-            return True
+            return not (can_fork and by_fork(case))
 
         # Ties in the search order go by name: Var ids depend on interning order.
         domains = {w: tuple(dom[w]) for w in sorted(dom, key=self.table.name)}
@@ -3383,6 +3429,35 @@ class PolySolver:
         self.query_split_proved += 1
         tags = [t for i in coupling for t in self._premise_tags(i)]
         return self._merged("qc-split", used, tags + self._domain_tags(domains))
+
+    def _qc_fork(self, q: P.Poly, pins: tuple[tuple[Var, int], ...], near: set[Var]) -> Implied | None:
+        """Rule QC's fork tier: q holds where every x of ``pins`` is its value v.
+
+        A fork (_assuming) with the premises x - v, sliced from ``near``:
+        the case holds if the fork has no model (_nonzero_contradicted) or
+        rules N, S and NZ prove q there, under the fork's solved equations.
+        Its propagation (D, O, S', IB, NZ', GR) does the work the cheap
+        check alone cannot. The fork is asked only cheap checks, so it
+        makes no fork itself. None if neither, or the fork is over its cap.
+        """
+        polys = [P.add(P.var_poly(x), P.const(v, self.p), self.p, -1) for x, v in pins]
+        tag = "assume case " + ", ".join(f"{self.table.name(x)} = {v}" for x, v in pins)
+        fork = self._assuming(polys[0], near, tag, also=polys[1:])
+        if fork is None:
+            return None
+        self.query_split_forks += 1
+        verdict = fork._nonzero_contradicted()
+        if verdict is None:
+            try:
+                left = P.zkey(fork._apply_solved(q), self.p)
+            except P.ExpansionLimit:
+                return None
+            v = fork._decide_cached(left)
+            if not isinstance(v, Implied):
+                return None
+            verdict = fork._with_solved_tags(v, P.variables_of(q))
+        self.query_split_fork_proved += 1
+        return verdict
 
     def _case_group(
         self, seeds: Iterable[Var], one_variable: bool = False
