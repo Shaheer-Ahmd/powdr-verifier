@@ -164,6 +164,17 @@ def test_gated_lookup_gives_gated_facts_and_no_ranges():
     assert s.implies(["z", "-", "x"]).__class__.__name__ == "Unknown"
 
 
+def test_a_range_check_on_a_product_is_named_and_read_once_linear():
+    # [x * y, 3]: the fresh name r gets [0, 7] with r - x y = 0. Nothing reads
+    # that while y is free; once y = 2, it is r - 2 x = 0, and IB gives x.
+    s = solver(["x", "y"], ranges=[("x", 255)])
+    L.assume(s, "r", [lookup(L.VARIABLE_RANGE_CHECKER, ["x", "*", "y"], 3)])
+    assert s.interval("x")[:2] == (0, 255)
+    s.add_premise(["y", "-", 2], "y2")
+    s.propagate()
+    assert s.interval("x")[:2] == (0, 3)
+
+
 def test_a_gated_bound_on_a_bare_variable_opens_on_its_domain():
     s = solver(["x", "m"], premises=[["m", "*", ["m", "-", 1]]])
     L.assume(s, "r", [lookup(L.VARIABLE_RANGE_CHECKER, "x", 3, mult="m")])

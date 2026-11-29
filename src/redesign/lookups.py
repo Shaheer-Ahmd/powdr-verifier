@@ -16,9 +16,10 @@ trusts it). Everything else reads the tables through it:
   (gated by mult unless mult is a known nonzero constant), its Bounded goals
   ranges: for a known nonzero mult, plain ones; otherwise gated ones,
   mult != 0 => the bound (PolySolver.add_gated_range), which the solver
-  opens once it shows mult nonzero. A bound on an affine expression that is
-  not a bare variable is a range on a fresh name for it
-  (PolySolver.add_range_of), which rule IB reads. Sound by the => direction.
+  opens once it shows mult nonzero. A bound on an expression that is not a
+  bare variable (nor a constant) is a range on a fresh name for it
+  (PolySolver.add_range_of), which rule IB reads where it is linear. Sound by
+  the => direction.
 - ``memory_cases``: memory receives are not lookups, but the trusted facts
   about them have the same shape (a receive, mult = -1, reads bytes), so
   ``assume`` reads them in the same loop: a fact that pins a receive's
@@ -335,8 +336,8 @@ def assume(
     For each case whose conditions ``s`` entails (each case once), its row
     goals become facts: with ``facts``, a Zero goal e as the premise e, or
     mult * e unless mult is a known nonzero constant; with ``ranges``, a
-    Bounded goal on a bare variable or an affine expression as a range when
-    mult is a known nonzero constant, else as the gated range
+    Bounded goal on a bare variable or any non-constant expression as a
+    range when mult is a known nonzero constant, else as the gated range
     mult != 0 => the bound. PcLookup cases need
     ``program`` (the trusted table; its identities are added whatever
     ``facts`` is). A lookup with mult = 0 implied gives nothing. An identity
@@ -386,7 +387,7 @@ def assume(
                     if not isinstance(g, Bounded):
                         continue
                     x = _bare_variable(s, g.e)
-                    if x is None and not _affine(s, g.e):
+                    if x is None and not _has_variables(s, g.e):
                         continue
                     tag = f"{label}:{kind}:{key}:{c.name}:{k}"
                     if not known:
@@ -403,16 +404,18 @@ def assume(
         s.propagate()
 
 
-def _affine(s: PolySolver, e: Expr) -> bool:
-    """``e`` (under the solved equations) is affine in at least one variable.
+def _has_variables(s: PolySolver, e: Expr) -> bool:
+    """``e`` (under the solved equations) mentions a variable.
 
-    The ranges on such expressions are the ones rule IB can read; a range on
-    a constant is either true or a contradiction, and says nothing new.
+    A range on a constant is either true or a contradiction, and says
+    nothing new. Any other e gets its range, through a fresh name if it is
+    not a bare variable. Rule IB reads the name's premise once it is linear:
+    an affine e at once, a non-affine one only where its non-linear part is
+    fixed, such as in a case of rule H (e.g. (ptr - shift(flags)) / 4 with
+    the flags known).
     """
     nf = s.normal_form(e)
-    if nf is None or all(mono == () for mono, _ in nf):
-        return False
-    return all(len(mono) <= 1 and (not mono or mono[0][1] == 1) for mono, _ in nf)
+    return nf is not None and any(mono != () for mono, _ in nf)
 
 
 def _bare_variable(s: PolySolver, e: Expr) -> str | None:
