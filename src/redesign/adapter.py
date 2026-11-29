@@ -32,6 +32,7 @@ def reference_solver(
     query_split: bool = True,
     gated_ranges: bool = True,
     query_split_forks: bool = True,
+    case_hull: bool = True,
     trust_x0: bool = True,
 ) -> PolySolver:
     """Premises and ranges from the reference side only (the polarity rule).
@@ -66,6 +67,9 @@ def reference_solver(
     With ``query_split_forks``, a case of rule QC that the cheap check
     misses is checked in a fork with the query's finite-set variables fixed
     (QC's fork tier).
+    With ``case_hull``, a hint the check rejects gets rule H: a variable of
+    it with no range, tied by premises to variables with finite sets, gets
+    the hull of the ranges those premises give in every case of their group.
     The reference's own lookups hold for every witness (they are part of
     the reference circuit); lookups.assume reads them by their cases:
     ``use_lookup_ranges`` takes their bounds as ranges (on a bare variable,
@@ -100,6 +104,7 @@ def reference_solver(
         query_split=query_split,
         gated_ranges=gated_ranges,
         query_split_forks=query_split_forks,
+        case_hull=case_hull,
     )
     for i, c in enumerate(ref.constraints):
         s.add_premise(c, tag=f"{ref.label}:c{i}")

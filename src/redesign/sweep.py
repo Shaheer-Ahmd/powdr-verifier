@@ -178,6 +178,8 @@ class Report:
     query_splits: int = 0  # groups rule QC searched for a query
     query_split_forks: int = 0  # forks its fork tier made
     query_split_fork_proved: int = 0  # of those, forks that proved the query or had no model
+    case_hulls: int = 0  # variables rule H gave a range (at rejected hints)
+    case_hull_tries: int = 0  # variables it tried
     # powdr's hints, in the order tried: (column, accepted, agreed with x's
     # value, rule or reject kind, note, form of t: hint_form).
     hints: list[tuple[str, bool, bool, str, str, str | None]] = field(default_factory=list)
@@ -392,6 +394,8 @@ def sweep(
     report.query_splits = solver.query_splits
     report.query_split_forks = solver.query_split_forks
     report.query_split_fork_proved = solver.query_split_fork_proved
+    report.case_hulls = solver.case_hulls
+    report.case_hull_tries = solver.case_hull_tries
     report.hints_accepted = solver.solved_accepted
     report.hints_rejected = solver.solved_rejected
     report.hints_on_retry = solver.solved_on_retry
