@@ -1451,8 +1451,8 @@ class PolySolver:
         """The cheap check of k: rules N, S and NZ, through the verdict cache.
 
         For a key a rule asks about while it works (the parts of rule L,
-        rule U's cleared goal, rule I's guards, the nonzero index, the cases
-        of rule QC), so that it starts neither L nor QC itself. A cached
+        rule I's guards, the nonzero index, the cases of rule QC), so that
+        it starts neither L nor QC itself. A cached
         Unknown came from the full check, so the cheap rules fail on k too.
         Only an Implied is stored: a cheap Unknown stored under k would stop
         a later full check of k from trying L and QC.
@@ -1756,8 +1756,10 @@ class PolySolver:
         An atom inv(d) enters q only through a quotient's branch n * inv(d),
         which rule I picks where d is known nonzero. clear_denominators
         multiplies q by each such d found in the nonzero index (as this
-        solver reads it), which keeps q's zeros because d != 0, and q is
-        then decided like any other. An atom left over (its d not known
+        solver reads it), which keeps q's zeros because d != 0, and the
+        product is decided by the full check, as a query with no inverse is
+        (N, S and NZ, then QC; not L, which reads a query as written, and
+        the product was never written). An atom left over (its d not known
         nonzero) or squared is a decline. Nothing is cached under q's key:
         the verdict depends on the nonzero index, not only on q.
         """
@@ -1786,7 +1788,7 @@ class PolySolver:
             return Unknown(
                 f"U: {names_left}: inverse of a polynomial not known nonzero", "quotient"
             )
-        v = self._decide_cached(P.zkey(a, self.p))
+        v = self._decide_full(P.zkey(a, self.p))
         if not isinstance(v, Implied):
             return Unknown(f"U: {v.note}", "quotient")
         rule = "unit-cancel" if keys else v.rule
