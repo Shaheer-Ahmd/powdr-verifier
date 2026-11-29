@@ -551,8 +551,11 @@ class PolySolver:
         # Built from the syntax alone, so adding a premise costs no expansion.
         self._by_var: dict[Var, list[int]] = defaultdict(list)
         self._domains: dict[Var, _Domain] = {}
-        # Verdict caches, keyed by the query's zero key. Implied stays true as
-        # premises grow; Unknown may not, so that cache is cleared on every add.
+        # Verdict caches, keyed by the query's zero key, one for both checks
+        # (_decide_cached, _decide_full). Implied: from either check, read by
+        # both; it stays true as premises grow. Unknown: written only by the
+        # full check, read by both; it may not stay true, so it is cleared on
+        # every add.
         self._implied: dict[P.Key, Implied] = {}
         self._unknown: dict[P.Key, Unknown] = {}
         # Solved equations x = t (add_solved). t is kept fully reduced: it never
@@ -1215,25 +1218,7 @@ class PolySolver:
             return Unknown("expansion limit", "expansion-limit")
         if self._inverse_of and not P.variables_of(a).isdisjoint(self._inverse_of):
             return self._rule_u(a, used, names, defs)
-        k = P.zkey(a, self.p)
-
-        # Queries with the same key are the same question; answer once.
-        verdict = self._implied.get(k) or self._unknown.get(k)
-        if verdict is None:
-            verdict = self._decide(k)
-            if isinstance(verdict, Unknown):
-                # Rule L reads q as written. Its verdict is about q's zeros, so
-                # it serves every query with this key.
-                by_sum = self._rule_l(q, defs)
-                if isinstance(by_sum, Implied):
-                    verdict = by_sum
-                elif self._use_query_split:
-                    by_cases = self._rule_qc(k)
-                    if by_cases is not None:
-                        verdict = by_cases
-            (self._implied if isinstance(verdict, Implied) else self._unknown)[k] = (
-                verdict
-            )
+        verdict = self._decide_full(P.zkey(a, self.p), q, defs)
         if isinstance(verdict, Implied):
             # The cached verdict is shared; report this query's own definitions
             # and the solved equations that rewrote q (directly or via a Def).
@@ -1463,11 +1448,48 @@ class PolySolver:
         return out
 
     def _decide_cached(self, k: P.Key) -> Verdict:
-        """_decide through the verdict caches (for the parts of rules L, U and I)."""
+        """The cheap check of k: rules N, S and NZ, through the verdict cache.
+
+        For a key a rule asks about while it works (the parts of rule L,
+        rule U's cleared goal, rule I's guards, the nonzero index, the cases
+        of rule QC), so that it starts neither L nor QC itself. A cached
+        Unknown came from the full check, so the cheap rules fail on k too.
+        Only an Implied is stored: a cheap Unknown stored under k would stop
+        a later full check of k from trying L and QC.
+        """
         verdict = self._implied.get(k) or self._unknown.get(k)
         if verdict is None:
             verdict = self._decide(k)
-            (self._implied if isinstance(verdict, Implied) else self._unknown)[k] = verdict
+            if isinstance(verdict, Implied):
+                self._implied[k] = verdict
+        return verdict
+
+    def _decide_full(self, k: P.Key, q: Expr | None = None, defs: Defs = NO_DEFS) -> Verdict:
+        """The full check of k: rules N, S and NZ, then L on q as written (if given), then QC.
+
+        Queries with the same key are the same question, answered once: an
+        Implied (from either check) and the Unknown of a full check are
+        cached. Rule L is the exception. It reads q as written, not k, so
+        it is tried on q even when k's Unknown is cached; if it holds, its
+        verdict is about q's zeros, so it serves every query with key k.
+        """
+        verdict = self._implied.get(k)
+        if verdict is not None:
+            return verdict
+        known = self._unknown.get(k)
+        verdict = known if known is not None else self._decide(k)
+        if isinstance(verdict, Unknown) and q is not None:
+            by_sum = self._rule_l(q, defs)
+            if isinstance(by_sum, Implied):
+                verdict = by_sum
+        if isinstance(verdict, Unknown) and known is None and self._use_query_split:
+            by_cases = self._rule_qc(k)
+            if by_cases is not None:
+                verdict = by_cases
+        if isinstance(verdict, Implied):
+            self._implied[k] = verdict
+        elif known is None:
+            self._unknown[k] = verdict
         return verdict
 
     def _decide(self, k: P.Key) -> Verdict:
