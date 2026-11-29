@@ -64,6 +64,16 @@ Rules that add to the store, each a local implication:
   over those sets, so x = v holds if every solution has x = v
   (enumeration.fixed_values). Leaving premises out of Q loses completeness
   only.
+- H (case hull): a variable y with no range, and premises that tie it to
+  variables with finite sets (others ranged). Every model, restricted to
+  those variables' group (rule C's), is one of its cases. In each case,
+  with the case's values put in, such a premise may be linear, with y its
+  only unranged variable: IB's open end reads it as a range for y. If
+  every case gives one, y lies in their hull [min lo, max hi]. A case with
+  none, no case, or a search over the caps: nothing. Only with IB on.
+  Example: the fresh name r of (ptr - shift(f)) / 4, r in [0, 16383], with
+  the flags f in four cases of shift 0..3: ptr in [s, s + 65532] in each,
+  so ptr in [0, 65535].
 - S' (no-wrap pins): rule S below with G = 1, for the terms a domain can
   hold. A premise over ranged variables that reads as a sum of non-negative
   terms whose integer value cannot reach p gives a_i = 0 for each linear
@@ -196,7 +206,7 @@ Any slice is sound; a smaller one loses completeness only. Fork verdicts
 serve one query and never enter this solver's caches.
 
 The contract that keeps each rule local:
-- D, O, C, S' and IB change the store only through _narrow_domain, with
+- D, O, C, H, S' and IB change the store only through _narrow_domain, with
   tags naming every premise and domain they read (_premise_tags,
   _domain_tags). NZ' changes it through _narrow_domain, through entries of
   the nonzero index, each with the tags of what it read, and by proposing
@@ -232,6 +242,9 @@ Triggers, which are scheduling only:
     unsolved and a set of case_split_trigger values (a policy: the
     caller's, 3 by default), starts C on x's group; if that pins
     anything, the equation is checked again after the pins (without C).
+    Then rule H on each variable of the equation with no range (once per
+    variable and set of solved equations); if it ranges one, the equation
+    is checked again after the work list reads the new range.
     A rejected caller equation waits on its variables and the premises
     that mention them; a substitution or a narrowed domain there puts it
     back on the list. A rejected NZ' proposal starts no C and does not
@@ -252,7 +265,9 @@ once, so there are finitely many changes. Forks (rules I and QC) nest at
 most COND_CAP deep, and QC makes at most QC_FORK_CAP per query. Each one puts a waiting
 equation back at most once, and an accepted one is done, so the work list
 runs empty. C runs at most once per check, within CASE_SPLIT_GROUP_CAP
-cases and CASE_SPLIT_NODE_CAP values tried. IB may narrow a range by
+cases and CASE_SPLIT_NODE_CAP values tried; so does H, which ranges a
+variable that had no range, and tries one at most once per set of solved
+equations. IB may narrow a range by
 only 1 at a time, back and forth along a chain of premises, so it
 narrows from one premise at most INTEGER_BOUNDS_CAP times. RT runs once
 per substitution. NZ' stores narrowings and entries of the nonzero index
@@ -274,7 +289,7 @@ from typing import ClassVar, NamedTuple
 
 from . import poly as P
 from .defs import NO_DEFS, Cond, Defs, Expanded, InvalidDefs, Opaque, Quotient
-from .enumeration import Found, GaveUp, NoSolution, find_case, fixed_values
+from .enumeration import AllPass, Found, GaveUp, NoSolution, find_case, fixed_values
 from .expr import Expr, product_factors, sum_terms, variables
 from .table import Var, VarTable
 
@@ -565,6 +580,7 @@ class PolySolver:
         query_split: bool = True,
         gated_ranges: bool = True,
         query_split_forks: bool = True,
+        case_hull: bool = True,
     ):
         # Rule O's group part needs n < p for a sum of n variables. A key has
         # at most max_terms terms, so this makes it hold.
@@ -586,6 +602,7 @@ class PolySolver:
         self._use_query_split = query_split  # rule QC
         self._use_gated_ranges = gated_ranges  # rule GR (off: gated ranges are not kept)
         self._use_qc_forks = query_split_forks  # rule QC's fork tier
+        self._use_case_hull = case_hull  # rule H
         # Rule C's policy: which equations start a search (x has a set of
         # this many values). The search itself takes any finite sets.
         self.case_split_trigger = case_split_trigger
@@ -664,6 +681,9 @@ class PolySolver:
         self.query_split_unsat = 0  # groups with no case: the premises contradict each other
         self.query_split_forks = 0  # forks rule QC made for a case the cheap check missed
         self.query_split_fork_proved = 0  # of those, forks that proved q or had no model
+        self.case_hulls = 0  # variables rule H gave a range
+        self.case_hull_tries = 0  # variables it tried (a group searched)
+        self._hull_tried: set[tuple[Var, int]] = set()  # (y, solved version) tried
         # Rule NZ''s candidates: premises whose kept product has two or more
         # variables. add_solved_all proposes their equations (_nz_proposals).
         self._nz_pending: set[int] = set()
@@ -888,6 +908,16 @@ class PolySolver:
             self._ready(j)
             return
         e.skip_c = False
+        if (
+            isinstance(verdict, Unknown)
+            and e.retried
+            and self._use_case_hull
+            and self._use_integer_bounds  # H reads each case with IB's open end
+            and self._rule_h(e)
+        ):
+            # Check again once the work list has read the new ranges.
+            self._ready(j)
+            return
         e.verdict = verdict
         if isinstance(verdict, Unknown) and e.retried:
             self._wait(j)
@@ -2202,6 +2232,7 @@ class PolySolver:
             self._use_query_split,
             self._use_gated_ranges,
             self._use_qc_forks,
+            self._use_case_hull,
         )
         child.declared = self.declared
         child._fresh = set(self._fresh)
@@ -3337,6 +3368,124 @@ class PolySolver:
             return pinned
         finally:
             self.case_split_seconds += time.perf_counter() - start
+
+    def _rule_h(self, e: _Equation) -> bool:
+        """Rule H on each variable of equation e that has no range; True if it ranged any."""
+        try:
+            vs = self._vars_under_solved(e.written)
+        except P.ExpansionLimit:
+            return False
+        ranged = False
+        for y in sorted(vs, key=self.table.name):
+            if y in self._domains or y in self._solved:
+                continue
+            if (y, self._solved_version) in self._hull_tried:
+                continue
+            self._hull_tried.add((y, self._solved_version))
+            ranged |= self._rule_h_var(y)
+        return ranged
+
+    def _rule_h_var(self, y: Var) -> bool:
+        """Rule H (case hull): a range for y, which has none, from every case of a group.
+
+        Uses: the premises that mention y (under the solved equations) and
+        otherwise only variables with a finite set or a range, at least one
+        with a set; the group of those set variables (_case_group, rule
+        C's: the premises that tie them, and their sets); the ranges of the
+        rest. Every model, restricted to the group, is one of its cases.
+        In a case, a premise with the case's values put in may read
+        c0 + sum c_x * x + c_y * y = 0 with every x ranged: IB's open end
+        gives y a range there (_open_end_range); several such premises give
+        the intersection. If every case gives a range, y lies in their hull
+        [min lo, max hi] in every model.
+        Changes the store: y's domain (_narrow_domain), tagged with the
+        group's premises and sets, the premises read and the domains of
+        their ranged variables. A case with no range, no case at all (the
+        premises contradict each other) or a search over the caps: nothing.
+        Example: r - (ptr - shift(f)) / 4 = 0 with r in [0, 16383] and the
+        flags f in four cases, shift 0, 1, 2, 3: ptr in [s, s + 65532] in
+        each, so ptr in [0, 65535].
+        """
+        ids, seeds = [], set()
+        for i in self._coi_premise_ids(y):
+            k = self._premise_key(i)
+            if not k:
+                continue
+            others = P.key_vars(k) - {y}
+            finite = {v for v in others if self._finite(v)}
+            if y in P.key_vars(k) and finite and all(v in self._domains for v in others):
+                ids.append(i)
+                seeds |= finite
+        if not ids:
+            return False
+        group = self._case_group(sorted(seeds, key=self.table.name))
+        if group is None:
+            return False
+        dom, coupling = group
+        self.case_hull_tries += 1
+        hull: list[int] = []  # [lo, hi] over the cases so far
+        used: set[int] = set()  # premises a case read
+        read: set[Var] = set()  # the ranged variables those readings used
+
+        def no_range(case: dict) -> bool:
+            consts = {x: P.const(v, self.p) for x, v in case.items()}
+            lo, hi = 0, self.p - 1
+            found = False
+            for i in ids:
+                k = P.zkey(P.substitute(dict(self._premise_key(i)), consts.get, self.p, self.max_terms), self.p)
+                lin = self._linear(k)
+                if lin is None or y not in lin[0]:
+                    continue
+                if any(x not in self._domains for x in lin[0] if x != y):
+                    continue
+                r = self._open_end_range(lin[0], lin[1], y)
+                if r is None:
+                    continue
+                lo, hi, found = max(lo, r[0]), min(hi, r[1]), True
+                used.add(i)
+                read.update(x for x in lin[0] if x != y)
+            if not found or lo > hi:
+                return True  # no range in this case: stop
+            hull[:] = [min(lo, hull[0]), max(hi, hull[1])] if hull else [lo, hi]
+            return False
+
+        domains = {w: tuple(dom[w]) for w in sorted(dom, key=self.table.name)}
+        keys = [self._premise_key(i) for i in coupling]
+        try:
+            found = find_case(keys, domains, self.p, CASE_SPLIT_NODE_CAP, no_range)
+        except P.ExpansionLimit:
+            return False
+        if not isinstance(found, AllPass):
+            return False
+        tags = [t for i in coupling for t in self._premise_tags(i)]
+        tags += self._domain_tags(domains)
+        tags += [t for i in sorted(used) for t in self._premise_tags(i)]
+        tags += self._domain_tags(sorted(read, key=self.table.name))
+        if not self._narrow_domain(y, hull[0], hull[1], list(dict.fromkeys(tags))):
+            return False
+        self.case_hulls += 1
+        return True
+
+    def _open_end_range(self, coeffs: dict[Var, int], c0: int, y: Var) -> tuple[int, int] | None:
+        """IB's open end on c0 + sum c_x * x + c_y * y = 0, every x ranged: y's range, or None.
+
+        As _rule_ib_open, without one-hot groups: y = k * (c0 + sum c_x * x)
+        with k = -1/c_y, read with signed integers over the ranges, is some
+        integer in [lo, hi]; if that crosses no multiple of p, y lies in
+        [lo - j*p, hi - j*p] with j = lo // p.
+        """
+        p = self.p
+        k = (p - pow(coeffs[y], p - 2, p)) % p
+        lo = hi = _signed(c0 * k % p, p)
+        for x, c in coeffs.items():
+            if x != y:
+                w, d = _signed(c * k % p, p), self._domains[x]
+                lo += min(w * d.lo, w * d.hi)
+                hi += max(w * d.lo, w * d.hi)
+        j = lo // p
+        if hi // p != j or hi - lo >= p - 1:
+            return None
+        return lo - j * p, hi - j * p
 
     def _rule_c_group(self, x: Var) -> tuple[dict, list[int]] | None:
         """Rule C's scan: x's group (_case_group). None if it has no coupling

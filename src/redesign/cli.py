@@ -101,6 +101,12 @@ def _build_parser() -> argparse.ArgumentParser:
         " in a fork with the query's finite-set variables fixed)",
     )
     c.add_argument(
+        "--no-case-hull",
+        action="store_true",
+        help="skip rule H (a rejected hint's variable with no range gets the hull"
+        " of its ranges over the cases of a finite-set group)",
+    )
+    c.add_argument(
         "--no-lookup-ranges",
         action="store_true",
         help="take no ranges from the reference's own range and bitwise lookups"
@@ -211,6 +217,12 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="skip rule QC's fork tier (a case the cheap check misses is checked"
         " in a fork with the query's finite-set variables fixed)",
+    )
+    s.add_argument(
+        "--no-case-hull",
+        action="store_true",
+        help="skip rule H (a rejected hint's variable with no range gets the hull"
+        " of its ranges over the cases of a finite-set group)",
     )
     s.add_argument(
         "--no-lookup-ranges",
@@ -440,6 +452,7 @@ def _sweep(args, directions) -> int:
                 use_query_split=not args.no_query_split,
                 use_gated_ranges=not args.no_gated_ranges,
                 use_query_split_forks=not args.no_query_split_forks,
+                use_case_hull=not args.no_case_hull,
                 trust_x0=not args.no_trust_x0,
                 on_pair=record if db else None,
             )
@@ -542,6 +555,7 @@ def main(argv: list[str] | None = None) -> int:
             use_query_split=not args.no_query_split,
             use_gated_ranges=not args.no_gated_ranges,
             use_query_split_forks=not args.no_query_split_forks,
+            use_case_hull=not args.no_case_hull,
             trust_x0=not args.no_trust_x0,
         )
     except (ResolveError, FileNotFoundError, MissingDefinition) as exc:
