@@ -3,9 +3,10 @@ import ast
 import random
 from pathlib import Path
 
-from src.polysolver import BABYBEAR, Implied, PolySolver, Unknown, VarTable, variables
+from src.polysolver import BABYBEAR, Cond, Implied, PolySolver, Unknown, VarTable, variables
 from src.polysolver import poly
 
+from .test_query_split import PRODUCTS, alignment
 from .test_spec import AFTER, AFTER_GIVEN, BEFORE_C, INVS, add, mul, sub
 
 P = BABYBEAR
@@ -36,6 +37,42 @@ def test_implied_never_becomes_unknown():
     s.add_premise(sub("z", 1), tag="q")
     s.add_range("z", 0, 1, "bit")
     assert s.implies(q).rule == "normalize"
+
+
+def test_a_cheap_unknown_does_not_hide_a_later_full_check():
+    # Rule I reads the guard of c with the cheap rules only (N, S, NZ). Their
+    # Unknown is not cached, so a later query of the guard itself still tries
+    # rule QC, as it does on a fresh solver.
+    s = alignment()
+    d = s.make_defs({"c": Cond(PRODUCTS, "y", "z")})
+    assert isinstance(s.implies(sub("c", "y"), d), Unknown)
+    v = s.implies(PRODUCTS)
+    assert isinstance(v, Implied) and v.rule == "qc-split"
+
+
+def test_a_full_unknown_is_cached():
+    # f0 - f1 is 1 in one case: QC searches once, and the second query reads
+    # the cached Unknown.
+    s = alignment()
+    assert isinstance(s.implies(sub("f0", "f1")), Unknown)
+    assert isinstance(s.implies(sub("f0", "f1")), Unknown)
+    assert s.query_splits == 1
+
+
+def test_rule_l_is_tried_on_a_query_whose_key_has_a_cached_unknown():
+    # x*a + x*b and x*(a + b) have the same key. Only the second is written as
+    # a product, so only it is proved by rule L: the first one's cached
+    # Unknown must not answer it.
+    s = PolySolver(VarTable(), declared=["x", "a", "b"])
+    s.add_premise(mul("x", "a"), "xa")
+    s.add_premise(mul("x", "b"), "xb")
+    s.propagate()
+    expanded = add(mul("x", "a"), mul("x", "b"))
+    assert isinstance(s.implies(expanded), Unknown)
+    v = s.implies(mul("x", add("a", "b")))
+    assert isinstance(v, Implied) and v.rule == "sum" and set(v.premises) == {"xa", "xb"}
+    # L's verdict is about the key's zeros, so it now answers the sum too.
+    assert s.implies(expanded).rule == "sum"
 
 
 def test_verdict_reports_defs_used():
