@@ -171,10 +171,13 @@ class Report:
     case_split_unsat: int = 0  # searches with no fit: the premises contradict each other
     case_split_ms: int = 0  # its own time
     nowrap_pins: int = 0  # variables rule S' pinned to 0 (in the main solver)
-    forks: int = 0  # child solvers rule I made
+    forks: int = 0  # child solvers rules I and QC made
     gated_ranges: int = 0  # lookup bounds kept as gated ranges (mult not a known constant)
     gated_ranges_opened: int = 0  # of those, opened by rule GR (in the main solver)
     gated_ranges_opened_in_forks: int = 0  # opened in forks, while they were made
+    query_splits: int = 0  # groups rule QC searched for a query
+    query_split_forks: int = 0  # forks its fork tier made
+    query_split_fork_proved: int = 0  # of those, forks that proved the query or had no model
     # powdr's hints, in the order tried: (column, accepted, agreed with x's
     # value, rule or reject kind, note, form of t: hint_form).
     hints: list[tuple[str, bool, bool, str, str, str | None]] = field(default_factory=list)
@@ -386,6 +389,9 @@ def sweep(
     report.gated_ranges = solver.gated_ranges
     report.gated_ranges_opened = solver.gated_ranges_opened
     report.gated_ranges_opened_in_forks = solver.gated_ranges_opened_in_forks
+    report.query_splits = solver.query_splits
+    report.query_split_forks = solver.query_split_forks
+    report.query_split_fork_proved = solver.query_split_fork_proved
     report.hints_accepted = solver.solved_accepted
     report.hints_rejected = solver.solved_rejected
     report.hints_on_retry = solver.solved_on_retry

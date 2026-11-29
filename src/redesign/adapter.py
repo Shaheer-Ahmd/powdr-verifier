@@ -31,6 +31,7 @@ def reference_solver(
     range_transfer: bool = True,
     query_split: bool = True,
     gated_ranges: bool = True,
+    query_split_forks: bool = True,
     trust_x0: bool = True,
 ) -> PolySolver:
     """Premises and ranges from the reference side only (the polarity rule).
@@ -62,6 +63,9 @@ def reference_solver(
     With ``gated_ranges``, a lookup's bound whose multiplicity is not a known
     constant is kept as mult != 0 => the bound, and holds once the solver
     shows mult nonzero (rule GR).
+    With ``query_split_forks``, a case of rule QC that the cheap check
+    misses is checked in a fork with the query's finite-set variables fixed
+    (QC's fork tier).
     The reference's own lookups hold for every witness (they are part of
     the reference circuit); lookups.assume reads them by their cases:
     ``use_lookup_ranges`` takes their bounds as ranges (a bare variable or an
@@ -95,6 +99,7 @@ def reference_solver(
         range_transfer=range_transfer,
         query_split=query_split,
         gated_ranges=gated_ranges,
+        query_split_forks=query_split_forks,
     )
     for i, c in enumerate(ref.constraints):
         s.add_premise(c, tag=f"{ref.label}:c{i}")
