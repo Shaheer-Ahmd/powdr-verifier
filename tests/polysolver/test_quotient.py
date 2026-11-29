@@ -17,6 +17,7 @@ from src.polysolver import (
     poly,
 )
 
+from .test_query_split import PRODUCTS, alignment
 from .test_spec import add, mul, sub
 
 P = BABYBEAR
@@ -254,6 +255,16 @@ def test_unit_cancel_rests_only_on_the_facts_it_used():
     v = fork.implies(sub(mul("f", SUM), "cmp"), s.make_defs({"f": Quotient("cmp", SUM)}))
     assert isinstance(v, Implied) and v.rule == "unit-cancel"
     assert "sum != 0" in v.premises and "a0 != 0" not in v.premises
+
+
+def test_unit_cancel_hands_its_cleared_goal_to_the_full_check():
+    # q = 1/y. In rule I's fork for y != 0, rule U clears q * PRODUCTS to
+    # PRODUCTS, which only rule QC proves (each product of two flags is 0 in
+    # every case). In the fork for y = 0, q is 0.
+    s = alignment()
+    v = s.implies(mul("q", PRODUCTS), s.make_defs({"q": Quotient(1, "y")}))
+    assert isinstance(v, Implied) and v.rule == "cond-split"
+    assert {"align", "assume q's guard != 0"} <= set(v.premises)
 
 
 def test_nonzero_contradicted_by_a_zero():
