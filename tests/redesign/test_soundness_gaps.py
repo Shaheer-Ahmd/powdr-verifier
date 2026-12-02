@@ -210,11 +210,11 @@ def test_squared_is_zero_completeness_needs_lookup_ranges():
     # their own bitwise lookup [a_i, a_i, 0, 1].
     for block in ("2103472", "2100224"):
         (cmp,) = check("keccak", block, "047", "048", ("completeness",))
-        assert cmp.verified and cmp.counts("constraint")["quotient-split"] == 1
+        assert cmp.verified and cmp.counts("constraint")["cond-split"] == 1
         (cmp,) = check("keccak", block, "047", "048", ("completeness",),
                        use_lookup_ranges=False)
         assert [o.reason for o in cmp.obligations if o.rung == "undecided"] == [
-            "quotient case not proved"
+            "cond case not proved"
         ]
 
 

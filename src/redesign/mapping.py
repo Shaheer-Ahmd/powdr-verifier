@@ -372,7 +372,7 @@ def _recipe_def(recipe: dict, ref: Circuit) -> Expr | Opaque | Quotient:
     """A recipe as a definition PolySolver accepts. Translation only.
 
     Constants are polynomials. QuotientOrZero(n, d) with n and d over
-    reference columns is PolySolver's Quotient, which rule Q reads. Anything
+    reference columns is PolySolver's Quotient, which rule I reads. Anything
     else (IfEqZero, a quotient over other columns) becomes Opaque: still a
     valid witness, but PolySolver never looks inside.
     """

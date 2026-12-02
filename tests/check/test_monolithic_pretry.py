@@ -7,6 +7,7 @@ whole-script solve refutes in milliseconds (observed on ~55/61 guest-keccak
 ``001_exec_bus`` steps). The pre-try must resolve those without ever chunking,
 and must still fall back to chunking when the monolithic solve is inconclusive.
 """
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -111,9 +112,11 @@ def test_plain_records_unknown_not_bare_timeout(tmp_path, monkeypatch):
     f = tmp_path / "u.smt2"
     f.write_text(UNSAT_OR)
     parse_args(["check", str(f), "--timeout", "30"])
-    from pathlib import Path
 
-    monkeypatch.setattr(checker_mod, "_resolve_pretry_z3", lambda: Path("/bin/true"))
+    # A binary that ignores its arguments and exits; `true` is /bin/true on
+    # Linux but /usr/bin/true on macOS.
+    true = Path(shutil.which("true"))
+    monkeypatch.setattr(checker_mod, "_resolve_pretry_z3", lambda: true)
     monkeypatch.setattr(
         checker_mod, "communicate_with_timeout", lambda *a, **k: ("unknown\n", "", False)
     )
