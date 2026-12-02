@@ -47,6 +47,9 @@ def run_sweep(
     use_recipe_witness: bool = True,
     passes: Iterable[str] = (),
     use_integer_bounds: bool = True,
+    use_nonzero_factors: bool = True,
+    use_range_transfer: bool = True,
+    use_query_split: bool = True,
     trust_x0: bool = True,
     on_pair: Callable[[list[dict], list[Report | None], Circuit, Circuit], None]
     | None = None,
@@ -114,6 +117,9 @@ def run_sweep(
                     use_program_facts,
                     use_recipe_witness,
                     use_integer_bounds=use_integer_bounds,
+                    use_nonzero_factors=use_nonzero_factors,
+                    use_range_transfer=use_range_transfer,
+                    use_query_split=use_query_split,
                     trust_x0=trust_x0,
                 )
             except MissingDefinition as exc:
@@ -140,6 +146,9 @@ def run_sweep(
                         use_program_facts,
                         use_recipe_witness,
                         use_integer_bounds=use_integer_bounds,
+                        use_nonzero_factors=use_nonzero_factors,
+                        use_range_transfer=use_range_transfer,
+                        use_query_split=use_query_split,
                         trust_x0=trust_x0,
                     )
                 pair = [_error(base, "completeness", str(exc))]
@@ -166,6 +175,9 @@ def run_sweep(
         "trust_program": trust_program,
         "nowrap_pins": use_nowrap_pins,
         "integer_bounds": use_integer_bounds,
+        "nonzero_factors": use_nonzero_factors,
+        "range_transfer": use_range_transfer,
+        "query_split": use_query_split,
         "lookup_ranges": use_lookup_ranges,
         "lookup_facts": use_lookup_facts,
         "table_rung": use_table_rung,

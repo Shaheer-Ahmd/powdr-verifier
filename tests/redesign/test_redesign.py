@@ -112,10 +112,12 @@ def test_opcode_flags_pinned_by_one_hot(one_hot, hints, undecided):
     # solver pass: the opcode flags follow only from booleanity, the sum of
     # the flags and the opcode selector together. The pass pins them before
     # the hints (which then agree), and the pins ungate the timestamp checks.
-    # What stays undecided is in the shift chip. Rules C and IB are left out:
-    # C pins the load/store flags too, and IB reads the selector as a sum.
+    # What stays undecided is in the shift chip. Rules C, IB and NZ are left
+    # out: C pins the load/store flags too, IB reads the selector as a sum,
+    # and NZ drops the ADD carry's nonzero factor (20 more hints b := a).
     (cmp,) = check("keccak", "2100224", "002", "003", ("completeness",),
-                   use_one_hot=one_hot, use_case_split=False, use_integer_bounds=False)
+                   use_one_hot=one_hot, use_case_split=False, use_integer_bounds=False,
+                   use_nonzero_factors=False)
     assert (cmp.hints_accepted, cmp.hints_rejected) == hints
     assert cmp.counts("constraint")["undecided"] == undecided
     assert (cmp.pinned > 0) == one_hot
@@ -144,9 +146,11 @@ def test_load_store_flags_pinned_by_rule_c(case_split, hints, undecided):
 def test_load_store_flags_two_fits_agree_on():
     # 2099796 solver pass, instance 3: two flag combinations fit, (1, 0, 1, 0)
     # and (1, 1, 0, 0), both with is_load = 0. Rule C pins f0, f3 and is_load,
-    # which agree, and not f1 or f2; powdr hints exactly those three. Rule IB
-    # is left out: it decides 4 of the 6 constraints rule C leaves.
-    (cmp,) = check("keccak", "2099796", "002", "003", ("completeness",), use_integer_bounds=False)
+    # which agree, and not f1 or f2; powdr hints exactly those three. Rules IB
+    # and QC are left out: IB decides 4 of the 6 constraints rule C leaves,
+    # and QC the 2 that hold in both fits.
+    (cmp,) = check("keccak", "2099796", "002", "003", ("completeness",),
+                   use_integer_bounds=False, use_query_split=False)
     # The one lookup rule C leaves is a PcLookup, a row of the block's program.
     assert (cmp.counts("constraint")["undecided"], cmp.counts("bus")["undecided"]) == (6, 0)
     assert cmp.counts("bus")["evaluated-program"] == 1  # the rest go by congruence

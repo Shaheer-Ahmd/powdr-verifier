@@ -286,3 +286,105 @@ def test_shift_markers_from_a_range_check_on_the_amount():
     s.propagate()
     for x, v in (("b7", 1), ("l3", 1), ("b0", 0)):
         assert isinstance(s.implies(sub(x, v)), Implied), x
+
+
+# ------------------------------------------------------------ the open end
+
+INV4 = pow(4, P - 2, P)
+
+
+@pytest.fixture
+def everywhere(monkeypatch):
+    # The rule itself, on any premise: by default (a policy) the open end reads
+    # only premises that mention a fresh name.
+    from src.polysolver import solver as S
+
+    monkeypatch.setattr(S, "OPEN_END_EVERYWHERE", True)
+
+
+def test_open_end_policy_reads_fresh_names_only():
+    # r - v + 1 = 0 over a caller's r: not read by default; the same through
+    # add_range_of's fresh name: read.
+    s = solver(["r", "v"], [("p", add(sub("r", "v"), 1))], [("r", 0, 255)])
+    assert s.table.var("v") not in s._domains and s.integer_bound_open_ends == 0
+
+
+def test_open_end_gives_the_last_variable_a_range(everywhere):
+    # r - v + 1 = 0 with r in [0, 255]: v = r + 1 lies in [1, 256].
+    s = solver(["r", "v"], [("p", add(sub("r", "v"), 1))], [("r", 0, 255)])
+    assert span(s, "v") == (1, 256) and s.integer_bound_open_ends == 1
+    assert "p" in s._domains[s.table.var("v")].tags
+
+
+def test_open_end_reads_the_premise_scaled(everywhere):
+    # r = (y - 3) / 4, as a range check on (y - 3) / 4 writes it, with r in
+    # [0, 16383]: y = 4 r + 3 lies in [3, 65535].
+    s = solver(["r", "y"], [("p", sub("r", mul(INV4, sub("y", 3))))], [("r", 0, 16383)])
+    assert span(s, "y") == (3, 65535)
+
+
+def test_open_end_through_a_range_on_an_expression():
+    # The caller's v - 1 in [0, 255] (add_range_of): its fresh name's premise
+    # gives v in [1, 256].
+    s = PolySolver(VarTable(), declared=["v"])
+    s.add_range_of(sub("v", 1), 0, 255, "lookup")
+    s.propagate()
+    assert span(s, "v") == (1, 256)
+
+
+def test_open_end_with_a_group_term(everywhere):
+    # v = 2a + 5b + 9c over the one-hot group {a, b, c}: v in [2, 9].
+    premises = [(f"bool:{x}", mul(x, sub(x, 1))) for x in "abc"]
+    premises += [("group", sub(add("a", "b", "c"), 1)),
+                 ("v", sub("v", add(mul(2, "a"), mul(5, "b"), mul(9, "c"))))]
+    s = solver(["a", "b", "c", "v"], premises, [])
+    assert span(s, "v") == (2, 9)
+
+
+@pytest.mark.parametrize(
+    "premise, ranges",
+    [
+        (sub("r", add("v", 1)), [("r", 0, 255)]),  # v = r - 1 in [-1, 254]: v may be p - 1
+        (sub("r", add("v", "w")), [("r", 0, 255)]),  # two variables without a range
+        (sub("r", add("v", 1)), [("r", 0, P - 1)]),  # says nothing
+    ],
+    ids=["crosses", "two-open", "full"],
+)
+def test_open_end_declines(premise, ranges, everywhere):
+    s = solver(["r", "v", "w"], [("p", premise)], ranges)
+    assert s.table.var("v") not in s._domains and s.integer_bound_open_ends == 0
+
+
+def test_open_end_switch(everywhere):
+    s = solver(["r", "v"], [("p", add(sub("r", "v"), 1))], [("r", 0, 255)], integer_bounds=False)
+    assert s.table.var("v") not in s._domains
+
+
+@pytest.mark.parametrize("seed", range(200))
+def test_open_end_sound_on_a_small_field(seed, everywhere):
+    # Over F_101: a random linear premise over ranged x, y and an unranged z.
+    # Every model (z anywhere in F_101) stays inside z's range, if it got one.
+    p = 101
+    rng = random.Random(seed)
+    ranges = {}
+    for x in ("x", "y"):
+        lo = rng.randrange(0, p)
+        ranges[x] = (lo, min(p - 1, lo + rng.choice([0, 1, 3, 10, 40])))
+    w = {x: rng.randrange(1, p) for x in rng.sample(["x", "y"], rng.choice([1, 2]))}
+    w["z"] = rng.choice([1, p - 1, rng.randrange(1, p)])
+    c0 = rng.randrange(0, p)
+    premise = add(c0, *(mul(c, x) for x, c in w.items()))
+    s = solver(["x", "y", "z"], [("p", premise)], [(x, lo, hi) for x, (lo, hi) in ranges.items()], p=p)
+    d = s._domains.get(s.table.var("z"))
+    solved = s._solved.get(s.table.var("z"))
+    for x_ in range(ranges["x"][0], ranges["x"][1] + 1):
+        for y_ in range(ranges["y"][0], ranges["y"][1] + 1):
+            for z_ in range(p):
+                env = {"x": x_, "y": y_, "z": z_}
+                if (c0 + sum(c * env[v] for v, c in w.items())) % p:
+                    continue
+                if d is not None:
+                    assert d.lo <= z_ <= d.hi, (d[:2], w, c0, ranges)
+                if solved is not None:
+                    got = sum(c * _monomial(s, mono, env) for mono, c in solved.items()) % p
+                    assert got == z_, (solved, w, c0, ranges)

@@ -53,7 +53,7 @@ def _build_parser() -> argparse.ArgumentParser:
     c.add_argument(
         "--no-case-split",
         action="store_true",
-        help="skip rule C (a case split over finite sets, started by a hint on a three-valued variable)",
+        help="skip rule C (a case split over finite sets when a hint about a three-valued variable fails its check)",
     )
     c.add_argument(
         "--no-trust-program",
@@ -70,6 +70,23 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="skip rule IB (a linear premise over ranged variables that cannot wrap"
         " narrows their ranges)",
+    )
+    c.add_argument(
+        "--no-nonzero-factors",
+        action="store_true",
+        help="skip rule NZ (a factor whose interval holds no multiple of p is nonzero,"
+        " so the product of the other factors is 0)",
+    )
+    c.add_argument(
+        "--no-range-transfer",
+        action="store_true",
+        help="skip rule RT (an accepted hint x = t carries x's range over to t)",
+    )
+    c.add_argument(
+        "--no-query-split",
+        action="store_true",
+        help="skip rule QC (a query that holds in every case of its finite-set"
+        " variables holds)",
     )
     c.add_argument(
         "--no-lookup-ranges",
@@ -137,7 +154,7 @@ def _build_parser() -> argparse.ArgumentParser:
     s.add_argument(
         "--no-case-split",
         action="store_true",
-        help="skip rule C (a case split over finite sets, started by a hint on a three-valued variable)",
+        help="skip rule C (a case split over finite sets when a hint about a three-valued variable fails its check)",
     )
     s.add_argument(
         "--no-trust-program",
@@ -154,6 +171,23 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="skip rule IB (a linear premise over ranged variables that cannot wrap"
         " narrows their ranges)",
+    )
+    s.add_argument(
+        "--no-nonzero-factors",
+        action="store_true",
+        help="skip rule NZ (a factor whose interval holds no multiple of p is nonzero,"
+        " so the product of the other factors is 0)",
+    )
+    s.add_argument(
+        "--no-range-transfer",
+        action="store_true",
+        help="skip rule RT (an accepted hint x = t carries x's range over to t)",
+    )
+    s.add_argument(
+        "--no-query-split",
+        action="store_true",
+        help="skip rule QC (a query that holds in every case of its finite-set"
+        " variables holds)",
     )
     s.add_argument(
         "--no-lookup-ranges",
@@ -379,6 +413,9 @@ def _sweep(args, directions) -> int:
                 use_recipe_witness=not args.no_recipe_witness,
                 passes=args.passes,
                 use_integer_bounds=not args.no_integer_bounds,
+                use_nonzero_factors=not args.no_nonzero_factors,
+                use_range_transfer=not args.no_range_transfer,
+                use_query_split=not args.no_query_split,
                 trust_x0=not args.no_trust_x0,
                 on_pair=record if db else None,
             )
@@ -476,6 +513,9 @@ def main(argv: list[str] | None = None) -> int:
             not args.no_program_facts,
             not args.no_recipe_witness,
             use_integer_bounds=not args.no_integer_bounds,
+            use_nonzero_factors=not args.no_nonzero_factors,
+            use_range_transfer=not args.no_range_transfer,
+            use_query_split=not args.no_query_split,
             trust_x0=not args.no_trust_x0,
         )
     except (ResolveError, FileNotFoundError, MissingDefinition) as exc:
