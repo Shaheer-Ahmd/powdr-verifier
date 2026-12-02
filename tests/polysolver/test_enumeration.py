@@ -1,10 +1,18 @@
-"""fixed_values against a plain enumeration of every assignment."""
+"""fixed_values and find_case against a plain enumeration of every assignment."""
 import itertools
 import random
 
 import pytest
 
-from src.polysolver.enumeration import Fixed, GaveUp, NoSolution, fixed_values
+from src.polysolver.enumeration import (
+    AllPass,
+    Found,
+    Fixed,
+    GaveUp,
+    NoSolution,
+    find_case,
+    fixed_values,
+)
 
 P = 2013265921  # BabyBear
 HALF = (P + 1) // 2  # 1/2 in F_p
@@ -117,3 +125,61 @@ def test_gave_up_keeps_what_it_proved():
     assert fixed_values(polys, domains, P, CAP).values == {"a": 2, "c": 1}
     got = fixed_values(polys, domains, P, 10)
     assert isinstance(got, GaveUp) and got.values == {"a": 2}
+
+
+# ------------------------------------------------------------ find_case
+
+
+def solutions(polys, domains):
+    names = list(domains)
+    return [
+        dict(zip(names, vs))
+        for vs in itertools.product(*domains.values())
+        if all(value(q, dict(zip(names, vs))) == 0 for q in polys)
+    ]
+
+
+def test_find_case_matches_a_full_enumeration():
+    # bad(a): a random polynomial t is nonzero at a. find_case finds a
+    # solution with t != 0 exactly when the enumeration has one.
+    rng = random.Random(20261123)
+    seen = {"found": 0, "all pass": 0, "none": 0}
+    for _ in range(400):
+        polys, domains = random_instance(rng)
+        t, _ = random_instance(rng)
+        t = t[0]
+        names = list(domains)
+        t = tuple((m, c) for m, c in t if all(x in names for x, _ in m))  # over these variables
+
+        calls = []
+
+        def bad(a):
+            calls.append(a)
+            return value(t, a) != 0
+
+        sols = solutions(polys, domains)
+        got = find_case(polys, domains, P, CAP, bad)
+        if not sols:
+            assert isinstance(got, NoSolution)
+            seen["none"] += 1
+        elif any(value(t, a) != 0 for a in sols):
+            assert isinstance(got, Found) and got.case in sols and value(t, got.case) != 0
+            assert calls[-1] == got.case  # it stops at the first bad one
+            seen["found"] += 1
+        else:
+            assert isinstance(got, AllPass) and got.solutions == len(sols) == len(calls)
+            seen["all pass"] += 1
+    assert all(n > 20 for n in seen.values()), seen
+
+
+def test_find_case_gives_up_over_the_budget():
+    domains = {f"x{i}": (0, 1, 2) for i in range(8)}
+    got = find_case([lin(x0=1, x1=-1)], domains, P, 50, lambda a: False)
+    assert isinstance(got, GaveUp)
+
+
+def test_find_case_with_a_constant():
+    # A nonzero constant polynomial has no solution; a zero one holds everywhere.
+    assert isinstance(find_case([lin(3)], {"a": (0, 1)}, P, CAP, lambda a: True), NoSolution)
+    got = find_case([()], {"a": (0, 1)}, P, CAP, lambda a: False)
+    assert isinstance(got, AllPass) and got.solutions == 2

@@ -37,8 +37,13 @@ def selector(weights, k):
 
 def solver(names, premises, ranges=(), run=True, **kw):
     """Premises tagged by name, then ranges, then propagate() without rule C (test_casesplit)."""
-    # Rule O on its own: rule IB would read some selectors as integer sums first.
-    s = PolySolver(VarTable(), declared=names, **{"case_split": False, "integer_bounds": False, **kw})
+    # Rule O on its own: rule IB would read some selectors as integer sums
+    # first, and rule QC decides some queries O leaves by their cases.
+    s = PolySolver(
+        VarTable(),
+        declared=names,
+        **{"case_split": False, "integer_bounds": False, "query_split": False, **kw},
+    )
     for tag, e in premises:
         s.add_premise(e, tag=tag)
     for x, lo, hi in ranges:

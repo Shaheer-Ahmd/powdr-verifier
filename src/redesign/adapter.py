@@ -27,6 +27,9 @@ def reference_solver(
     program: dict[int, tuple[int, ...]] | None = None,
     use_program_facts: bool = True,
     integer_bounds: bool = True,
+    nonzero_factors: bool = True,
+    range_transfer: bool = True,
+    query_split: bool = True,
     trust_x0: bool = True,
 ) -> PolySolver:
     """Premises and ranges from the reference side only (the polarity rule).
@@ -39,13 +42,22 @@ def reference_solver(
     only those that follow from what it knows (a hint equal to a pin is kept
     too), runs D and O after each one it keeps, and tries a rejected hint
     again when something it reads changes. A hint rejected in the end costs
-    completeness only. With ``case_split``, a hint about a variable with
+    completeness only. The hints come before rule NZ''s own equations: they
+    get the first choice of which variable to replace (also with no hints,
+    the call is made, so NZ' can propose). With ``case_split``, a hint about a variable with
     three values that the check cannot decide gets a case split over the
     variable's group (rule C). With ``nowrap_pins``, a premise that is a sum
     of ranged variables that cannot wrap pins each of them to 0 (rule S').
     With ``integer_bounds``, a linear premise over ranged variables that
     cannot wrap holds over the integers, and narrows each variable's range
     (rule IB).
+    With ``nonzero_factors``, a premise's factor whose interval holds no
+    multiple of p is nonzero, so the product of its other factors is 0, and
+    the factor goes into the nonzero index (rule NZ).
+    With ``range_transfer``, an accepted hint x = t carries x's range or
+    set over to t (rule RT).
+    With ``query_split``, a query that no other rule decides is checked in
+    every case of its variables' finite sets (rule QC, a query rule).
     The reference's own lookups hold for every witness (they are part of
     the reference circuit); lookups.assume reads them by their cases:
     ``use_lookup_ranges`` takes their bounds as ranges (a bare variable and
@@ -74,6 +86,9 @@ def reference_solver(
         case_split=case_split,
         nowrap_pins=nowrap_pins,
         integer_bounds=integer_bounds,
+        nonzero_factors=nonzero_factors,
+        range_transfer=range_transfer,
+        query_split=query_split,
     )
     for i, c in enumerate(ref.constraints):
         s.add_premise(c, tag=f"{ref.label}:c{i}")
@@ -94,7 +109,8 @@ def reference_solver(
         memory_ranges=use_ranges,
         trust_x0=trust_x0,
     )
-    if hints:
-        s.add_solved_all([(x, t, f"{HINT_TAG}{x}") for x, t in hints])
+    # Always, even with no hints: add_solved_all is where rule NZ' proposes
+    # its own equations, after the caller's (an empty list is "no hints").
+    s.add_solved_all([(x, t, f"{HINT_TAG}{x}") for x, t in hints])
     return s
 

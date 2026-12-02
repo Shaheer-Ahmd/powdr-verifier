@@ -49,6 +49,9 @@ def check_step(
     use_program_facts: bool = True,
     use_recipe_witness: bool = True,
     use_integer_bounds: bool = True,
+    use_nonzero_factors: bool = True,
+    use_range_transfer: bool = True,
+    use_query_split: bool = True,
     trust_x0: bool = True,
 ) -> list[Report]:
     """Completeness: Before is the reference. Soundness: After is.
@@ -78,6 +81,9 @@ def check_step(
             use_lookup_ranges,
             use_lookup_facts,
             integer_bounds=use_integer_bounds,
+            nonzero_factors=use_nonzero_factors,
+            range_transfer=use_range_transfer,
+            query_split=use_query_split,
             **trusted,
         )
         m = completeness_mapping(before, after, subs)
@@ -94,6 +100,9 @@ def check_step(
             use_lookup_ranges=use_lookup_ranges,
             use_lookup_facts=use_lookup_facts,
             integer_bounds=use_integer_bounds,
+            nonzero_factors=use_nonzero_factors,
+            range_transfer=use_range_transfer,
+            query_split=use_query_split,
             **trusted,
         )
         # Before's copy of a shared column that gets its first is_new = false
@@ -128,6 +137,9 @@ def check(
     use_program_facts: bool = True,
     use_recipe_witness: bool = True,
     use_integer_bounds: bool = True,
+    use_nonzero_factors: bool = True,
+    use_range_transfer: bool = True,
+    use_query_split: bool = True,
     trust_x0: bool = True,
 ) -> list[Report]:
     before = load_step(group, block, step_from, root)
@@ -153,5 +165,8 @@ def check(
         use_program_facts,
         use_recipe_witness,
         use_integer_bounds=use_integer_bounds,
+        use_nonzero_factors=use_nonzero_factors,
+        use_range_transfer=use_range_transfer,
+        use_query_split=use_query_split,
         trust_x0=trust_x0,
     )
