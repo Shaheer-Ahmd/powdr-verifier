@@ -81,8 +81,9 @@ def test_format_1_files_still_render():
         s["categories"] = {
             k.split("|", 1)[1]: n for k, n in s["categories"].items() if k.startswith("constraint|")
         }
-        for key in ("obligations_by_kind", "cached_by_kind", "unmapped_reasons"):
+        for key in ("obligations_by_kind", "unmapped_reasons"):
             del s[key]
+        s["cached"] = 0  # format 1 counted canonical-cache hits
     data["meta"]["format"] = 1
     console = Console(record=True, width=200)
     render(data, console)

@@ -198,7 +198,7 @@ def test_pc_lookup_rungs():
     assert {o.reason for o in snd.obligations} == {"bus: pc_lookup not trusted"}
     # Congruence needs no table: a PcLookup the reference has is discharged either way.
     (snd,) = check_step(before, before, {}, ("soundness",))
-    assert {o.rung for o in snd.obligations} == {"identical"}
+    assert {o.rung for o in snd.obligations} == {"congruence"}
 
 
 # ------------------------------------------------------------ squared is-zero

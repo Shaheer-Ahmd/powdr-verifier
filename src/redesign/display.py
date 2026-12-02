@@ -27,16 +27,16 @@ KINDS = {
 
 # Display order and meaning of every (rung, subcategory) the sweep produces.
 DISCHARGED_ROWS = [
-    ("trivial", "", "c[w] is identically zero"),
+    ("trivial", "", r"c\[w] expands to 0 (under the solved equations)"),  # \[: not Rich markup
     (
         "identical",
         "direct",
-        "the pass kept it: same canonical form as a reference constraint",
+        "older runs: same canonical form as a reference constraint",
     ),
     (
         "identical",
         "via mapping",
-        "same canonical form once mapped columns are substituted",
+        "older runs: same, once mapped columns are substituted",
     ),
     (
         "normalize",
@@ -60,8 +60,8 @@ DISCHARGED_ROWS = [
     ("quotient-split", "via mapping", "runs before QuotientOrZero became rule I's: its denominator"),
 ]
 RUNG_NOTE = {
-    "trivial": "rung 1",
-    "identical": "rung 2, lens canon_zero",
+    "trivial": "PolySolver",
+    "identical": "lens canon_zero (older runs)",
     "normalize": "PolySolver rule N",
     "nowrap-split": "PolySolver rule S",
     "sum": "PolySolver rule L",
@@ -70,9 +70,9 @@ RUNG_NOTE = {
 }
 # The same for stateless bus interactions.
 BUS_ROWS = [
-    ("trivial", "", "multiplicity is 0: the lookup asserts nothing"),
-    ("identical", "direct", "the reference has the same lookup (bus, mult, args)"),
-    ("identical", "via mapping", "same, once mapped columns are substituted"),
+    ("trivial", "", "older runs: multiplicity written as 0"),
+    ("identical", "direct", "older runs: the reference has the same lookup (bus, mult, args)"),
+    ("identical", "via mapping", "older runs: same, once mapped columns are substituted"),
     ("evaluated", "direct", "constant arguments that form a table row"),
     ("evaluated", "via mapping", "same, once mapped columns are substituted"),
     ("evaluated-program", "direct", "a PcLookup that is the block's own instruction at that pc"),
@@ -85,15 +85,19 @@ BUS_ROWS = [
     ("program-semantics", "via mapping", "same, with mapped columns substituted"),
 ]
 BUS_RUNG_NOTE = {
-    "trivial": "rung 1, canon mult = 0",
-    "identical": "rung 2, lens _bus_exact_key",
-    "evaluated": "rung 3, table row (not PcLookup)",
-    "evaluated-program": "rung 3, PcLookup row; trusts the dump's block as the program",
-    "congruence": "rung 4, PolySolver implies_equal",
-    "table-semantics": "rung 5, lookups.prove: PolySolver.entails on a case's goals"
-    " (split per case by rule I over IfEqZero columns)",
-    "program-semantics": "rung 5, lookups.prove on a PcLookup; trusts the dump's block",
+    "trivial": "lens canon_value (older runs)",
+    "identical": "lens _bus_exact_key (older runs)",
+    "evaluated": "rung 1, table row (not PcLookup)",
+    "evaluated-program": "rung 1, PcLookup row; trusts the dump's block as the program",
+    "congruence": "rung 2, PolySolver implies_equal",
+    "table-semantics": "rung 3, lookups.prove: PolySolver.entails on a case's goals"
+    " (split per case by rule I over IfEqZero columns; or mult = 0)",
+    "program-semantics": "rung 3, lookups.prove on a PcLookup; trusts the dump's block",
 }
+
+# Rungs that only older runs produce; their rows are shown only when present.
+OLDER_RUNGS = {"identical", "quotient-split"}
+OLDER_BUS_RUNGS = {"trivial", "identical"}
 
 LEGEND = """\
 [b]Step pair[/b]  two consecutive dumps of one block: Before -> After, one optimizer pass.
@@ -102,7 +106,8 @@ LEGEND = """\
 [b]Obligation[/b] one candidate constraint c, or one candidate stateless lookup, with
            candidate-only columns replaced by their mapping w. It must follow from
            the reference side's constraints, lookups and byte ranges.
-[b]Discharged[/b] proved without SMT: by a canonical match, or (constraints only) PolySolver.
+[b]Discharged[/b] proved without SMT, by PolySolver; a lookup with constant arguments may
+           also be checked against its table.
 [b]Undecided[/b]  no rule applied. Not a bug: it is what later rungs (SMT, PolySolver for
            lookups) would get. A step is [b]discharged[/b] only if all its obligations are.
 [b]Scope[/b]      constraints and stateless lookups. Stateful buses (memory, execution
@@ -279,8 +284,12 @@ def _obligations(by_dir: dict[str, list[dict]], kind: str) -> Table:
             for d in dirs
         ]
 
+    present = {r for d in dirs for (r, _), n in cats[d].items() if n}
+    older = OLDER_BUS_RUNGS if bus else OLDER_RUNGS
     last = None
     for rung, sub, meaning in rows:
+        if rung in older and rung not in present:
+            continue  # only older runs produce it, and this one has none
         if rung != last:
             if last is not None:
                 t.add_section()
@@ -320,19 +329,21 @@ def _obligations(by_dir: dict[str, list[dict]], kind: str) -> Table:
     t.add_section()
     t.add_row("total", "", *[f"{totals[d]:,}" for d in dirs], "", style="bold")
     cached = [sum(_cached(s, kind) for s in by_dir[d]) for d in dirs]
-    t.add_row(
-        Text("of which cache hits", style="dim"),
-        "",
-        *[Text(f"{c:,}", style="dim") for c in cached],
-        "repeats of an obligation already decided in the same step",
-    )
+    if any(cached):  # older runs only: the canonical cache is gone
+        t.add_row(
+            Text("of which cache hits", style="dim"),
+            "",
+            *[Text(f"{c:,}", style="dim") for c in cached],
+            "repeats of an obligation already decided in the same step",
+        )
     return t
 
 
 def _cached(s: dict, kind: str) -> int:
+    """Canonical-cache hits recorded by an older run; 0 for a newer one."""
     by_kind = s.get("cached_by_kind")
-    if by_kind is None:  # format 1: all obligations were constraints
-        return s["cached"] if kind == "constraint" else 0
+    if by_kind is None:  # format 1 (constraints only), or no canonical cache
+        return s.get("cached", 0) if kind == "constraint" else 0
     return by_kind.get(kind, 0)
 
 

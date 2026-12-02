@@ -17,6 +17,10 @@ def _by_rung(report, rung):
     return [o for o in report.obligations if o.rung == rung]
 
 
+def _via_mapping(report, rung):
+    return [o for o in _by_rung(report, rung) if o.via_mapping]
+
+
 def test_mapping_finds_the_merged_markers():
     _, snd = check("keccak", "2106332", "008", "009")
     markers = [f"diff_inv_marker__{i}_3@{117 + i}" for i in range(4)]
@@ -29,7 +33,7 @@ def test_mapping_finds_the_merged_markers():
 def test_is_zero_soundness_needs_no_solver(block):
     _, snd = check("keccak", block, "008", "009")
     assert snd.verified
-    assert len(_by_rung(snd, "normalize")) == 1  # the gadget sum, via the witness
+    assert len(_via_mapping(snd, "normalize")) == 1  # the gadget sum, via the witness
     assert len(_by_rung(snd, "nowrap-split")) == 4  # (1 - cmp) * a_i, via byte ranges
     assert not _by_rung(snd, "undecided")
 
@@ -49,7 +53,12 @@ def test_is_zero_completeness(block):
     cmp, _ = check("keccak", block, "008", "009")
     assert cmp.verified
     assert len(_by_rung(cmp, "sum")) == len(_by_rung(cmp, "cond-split")) == 1
-    assert all(o.rung in ("identical", "sum", "cond-split") for o in cmp.obligations)
+    # Everything else the pass kept as it was, with no column of the mapping: a
+    # reference constraint (rule N, or 0 once the solved equations are put in)
+    # or a reference lookup (congruence).
+    kept = ("normalize", "trivial", "congruence")
+    rest = [o for o in cmp.obligations if o.rung not in ("sum", "cond-split")]
+    assert all(o.rung in kept and not o.via_mapping for o in rest)
 
 
 @pytest.mark.parametrize("block", IS_ZERO[:2])
@@ -88,7 +97,7 @@ def test_squared_is_zero_soundness(block):
     # rule_based 047 -> 048: f * sum of x_i' - cmp, with some x_i squared.
     (snd,) = check("keccak", block, "047", "048", ("soundness",))
     assert snd.verified and not snd.mapping.unmapped
-    assert len(_by_rung(snd, "normalize")) == 1  # the gadget sum, via the witness
+    assert len(_via_mapping(snd, "normalize")) == 1  # the gadget sum, via the witness
     markers = [c for c, s in snd.mapping.source.items() if s == "witness"]
     assert len(markers) == 4
 

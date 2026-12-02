@@ -40,7 +40,8 @@ SCHEMA_VERSION = 5
 EXPR_CHARS = 2000  # longer expressions are cut (shapes are not: they are hashed)
 KINDS = {"constraint": "c", "bus": "b"}  # obligation kind -> name prefix ("c17", "b3")
 
-# A verdict byte: the rung's code in the low 5 bits, then three flags.
+# A verdict byte: the rung's code in the low 5 bits, then three flags. CACHED
+# was set by the canonical cache; runs since its removal leave it 0.
 RUNG_BITS = 0x1F
 VIA_MAPPING, VIA_HINT, CACHED = 0x20, 0x40, 0x80
 
@@ -77,7 +78,8 @@ CREATE TABLE IF NOT EXISTS steps (
     undecided INTEGER NOT NULL,
     unmapped INTEGER NOT NULL,
     -- One byte per obligation, by index (c0, c1, ... and b0, b1, ...):
-    -- rung code (rung_codes) | 0x20 via mapping | 0x40 via a hint | 0x80 cached.
+    -- rung code (rung_codes) | 0x20 via mapping | 0x40 via a hint | 0x80 cached
+    -- (the canonical cache; 0 since it was removed).
     constraint_verdicts BLOB,
     bus_verdicts BLOB,
     -- Report's counters; a counter added later becomes a column on first sight.
@@ -108,7 +110,7 @@ CREATE TABLE IF NOT EXISTS rungs (
     rung TEXT NOT NULL,         -- a discharging rung, or undecided
     via_mapping INTEGER NOT NULL,
     via_hint INTEGER NOT NULL,  -- discharged with a hint's help (used, maybe not needed)
-    cached INTEGER NOT NULL,
+    cached INTEGER NOT NULL,    -- the canonical cache; 0 since it was removed
     n INTEGER NOT NULL,
     PRIMARY KEY (step_id, kind, rung, via_mapping, via_hint, cached)
 ) WITHOUT ROWID;
@@ -118,7 +120,7 @@ CREATE TABLE IF NOT EXISTS undecided (
     ob TEXT NOT NULL,           -- "c17" or "b3"; full name "<candidate label>:<ob>"
     kind TEXT NOT NULL,
     reason TEXT NOT NULL,
-    cached INTEGER NOT NULL,
+    cached INTEGER NOT NULL,    -- the canonical cache; 0 since it was removed
     via_mapping INTEGER NOT NULL,
     expr TEXT,                  -- c[w] = 0 in canonical form (c itself if c[w] has no key)
     shape TEXT REFERENCES shapes(id),  -- NULL: an opaque or unmapped column
@@ -266,7 +268,8 @@ class SweepDB:
         counts: Counter = Counter()
         for o in obligations:
             hint = o.rung != "undecided" and f"solved {HINT_TAG}" in o.detail
-            counts[(o.kind, o.rung, int(o.via_mapping), int(hint), int(o.cached))] += 1
+            # cached: always 0 now (see CACHED); the column stays for older runs.
+            counts[(o.kind, o.rung, int(o.via_mapping), int(hint), 0)] += 1
             i = int(o.name.rsplit(":", 1)[1][1:])
             v = verdicts[o.kind]
             v.extend(bytes(i + 1 - len(v)))
@@ -274,7 +277,6 @@ class SweepDB:
                 self._code(o.rung)
                 | (VIA_MAPPING if o.via_mapping else 0)
                 | (VIA_HINT if hint else 0)
-                | (CACHED if o.cached else 0)
             )
         row = {
             "run_id": run_id,
@@ -720,9 +722,10 @@ def _undecided_row(
     step: int, ob: str, o: Obligation, cand: Circuit | None, shapes: dict
 ) -> tuple:
     expr = shape_id = None
-    if o.key is not None:
-        expr = render(o.key, o.kind)
-        text = render(o.key, o.kind, rename=True)
+    key = _shape_key(o)
+    if key is not None:
+        expr = render(key, o.kind)
+        text = render(key, o.kind, rename=True)
         shape_id = hashlib.sha1(text.encode()).hexdigest()[:8]
         shapes[shape_id] = text
     elif cand is not None:
@@ -735,12 +738,23 @@ def _undecided_row(
         ob,
         o.kind,
         o.reason,
-        int(o.cached),
+        0,  # cached: see CACHED
         int(o.via_mapping),
         expr,
         shape_id,
         o.detail or None,
     )
+
+
+def _shape_key(o: Obligation) -> tuple | None:
+    """lens's canonical key of c[w] (or I[w]), to show an undecided obligation and
+    group it by shape. A label only: no verdict depends on it."""
+    if o.written is None:
+        return None
+    try:
+        return _bus_exact_key(o.written) if o.kind == "bus" else canon_zero(o.written)
+    except CanonError:
+        return None
 
 
 def _raw(ob: str, kind: str, cand: Circuit) -> str | None:

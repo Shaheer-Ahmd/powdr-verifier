@@ -226,8 +226,6 @@ def _record(base: dict, r: Report) -> dict:
         "obligations_by_kind": dict(Counter(o.kind for o in r.obligations)),
         # "kind|rung|subcategory" -> count; JSON keys must be strings.
         "categories": {"|".join(k): n for k, n in r.categories().items()},
-        "cached": sum(o.cached for o in r.obligations),
-        "cached_by_kind": dict(Counter(o.kind for o in r.obligations if o.cached)),
         "premises_expanded": r.premises_expanded,
         "premises_split": r.premises_split,
         "hints_accepted": r.hints_accepted,
@@ -256,8 +254,6 @@ def _error(base: dict, direction: str, msg: str) -> dict:
         "obligations": 0,
         "obligations_by_kind": {},
         "categories": {},
-        "cached": 0,
-        "cached_by_kind": {},
         "premises_expanded": 0,
         "premises_split": 0,
         "hints_accepted": 0,

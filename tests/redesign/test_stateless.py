@@ -1,4 +1,4 @@
-"""Stateless bus interactions (lookups) as obligations, discharged canonically."""
+"""Stateless bus interactions (lookups) as obligations."""
 
 import collections
 import copy
@@ -30,14 +30,17 @@ def test_stateless_excludes_stateful_buses():
 def test_is_zero_step_lookups_unchanged():
     for r in check("keccak", "2106332", "008", "009"):
         lookups = bus_obligations(r)
-        assert lookups and all(o.rung == "identical" for o in lookups), r.direction
+        # rule_based keeps every lookup as it was: congruence with the reference's.
+        assert lookups and all(
+            o.rung == "congruence" and not o.via_mapping for o in lookups
+        ), r.direction
     _, snd = check("keccak", "2106332", "008", "009")
     assert snd.verified  # adding lookups does not break the soundness result
 
 
 def test_noop_step_verified_with_lookups():
     for r in check("keccak", "2099512", "014", "015"):
-        assert r.verified and r.counts("bus")["identical"] > 0, r.direction
+        assert r.verified and r.counts("bus")["congruence"] > 0, r.direction
 
 
 @pytest.mark.parametrize("trust_program", [False, True])
@@ -83,9 +86,9 @@ def test_lookup_only_columns_get_witness_zero(monkeypatch):
     assert {snd.mapping.source[c] for c in lookup_only} == {"lookup-only zero"}
     assert not snd.mapping.witnesses
     assert not bus_obligations(snd, "undecided")
-    # remove_trivial dropped them because their multiplicity is 0: trivial now
-    # that their columns are mapped (evaluated, had it been nonzero).
-    names = {o.name for o in bus_obligations(snd) if o.rung in ("trivial", "evaluated")}
+    # remove_trivial dropped them because their multiplicity is 0. With their
+    # columns mapped to 0, the arguments are constants that form a table row.
+    names = {o.name for o in bus_obligations(snd) if o.rung == "evaluated"}
     assert len(names) >= 2
     assert not snd.counts("constraint")["undecided"]  # constraints are unaffected
 
@@ -133,7 +136,8 @@ def test_zero_multiplicity_lookup_is_trivial(is_zero_dumps):
         vrc["args"][1] = vrc["args"][1] + 1  # would not match, but asserts nothing
 
     cmp = _completeness_with(is_zero_dumps, edit)
-    assert len(bus_obligations(cmp, "trivial")) == 1
+    (ob,) = [o for o in bus_obligations(cmp) if o.rung != "congruence"]
+    assert (ob.rung, ob.detail) == ("table-semantics", "mult-zero")
     assert not bus_obligations(cmp, "undecided")
 
 

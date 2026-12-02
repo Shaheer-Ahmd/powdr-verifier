@@ -1,20 +1,15 @@
 """Step B: one obligation per candidate constraint or stateless interaction.
 
 For a candidate constraint c the obligation is c[w]: it must follow from the
-reference side's constraints and byte ranges. The rungs, cheapest first:
+reference side's constraints and byte ranges. PolySolver decides every one:
 
-  trivial    - c[w] is identically zero (canonical key is empty)
-  identical  - c[w] has the same canonical key as a reference constraint
-  normalize / nowrap-split / nonzero-factor / sum / cond-split /
-  qc-split - PolySolver proves it (rules N, S, NZ, L, I, QC)
+  trivial / normalize / nowrap-split / nonzero-factor / sum / cond-split /
+  qc-split - PolySolver proves it (c[w] expands to 0; rules N, S, NZ, L, I, QC)
   undecided  - nothing applied; left for the SMT rungs (not built yet)
 
 A stateless bus interaction (a lookup) is the fact "mult != 0 => args in
-table", where the table is an uninterpreted predicate. Its obligation I[w]:
+table". Its obligation I[w], cheapest rung first:
 
-  trivial    - mult[w] is zero, so the lookup asserts nothing
-  identical  - the reference has an interaction with the same bus, mult and
-               args (lens's _bus_exact_key), so it already asserts this fact
   evaluated  - every argument is a constant (under the mapping and the solved
                equations) and the tuple is a table row (lookups.is_row)
   evaluated-program - the same for a PcLookup, whose table is the program:
@@ -25,7 +20,8 @@ table", where the table is an uninterpreted predicate. Its obligation I[w]:
                proving mult_I = mult_J and arg_I,k = arg_J,k for every k: by
                congruence, J's fact gives I's. J is proposed by an index on
                PolySolver's normal forms (untrusted search); only the
-               implies_equal verdicts decide
+               implies_equal verdicts decide. A lookup the pass kept as it
+               was is discharged here
   table-semantics - the table's meaning (lookups.prove, M4i): some exact
                case of lookups.cases has its conditions, bounds (by
                PolySolver.interval) and identities (by implies) proved, e.g.
@@ -33,7 +29,8 @@ table", where the table is an uninterpreted predicate. Its obligation I[w]:
                reference's lookups give premises and ranges from the same
                cases (lookups.assume). Holds whatever the multiplicity is,
                or, with Zero goals gated by a non-constant multiplicity
-               (mult * e), wherever it is nonzero; or mult = 0 is implied.
+               (mult * e), wherever it is nonzero; or mult = 0 is implied,
+               so the lookup asserts nothing.
                A lookup over columns with a conditional definition (mapping
                source "recipe" or "recipe override") comes straight here: PolySolver's rule I
                splits on the guards, and these options are tried per case
@@ -41,9 +38,10 @@ table", where the table is an uninterpreted predicate. Its obligation I[w]:
                proved to be a constant c and every argument equal to the
                program's row at c, with arguments that need not be constant
 
-Results are cached by canonical key. A direction is verified only if no
-obligation is undecided. Stateful buses (memory, execution bridge) are not
-checked yet, so "verified" is not yet "equivalent".
+PolySolver caches its verdicts by normal form, so a repeated obligation is
+decided once. A direction is verified only if no obligation is undecided.
+Stateful buses (memory, execution bridge) are not checked yet, so "verified"
+is not yet "equivalent".
 """
 
 from __future__ import annotations
@@ -51,8 +49,6 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass, field, replace
 
-from src.lens.canon import CanonError, canon_value, canon_zero
-from src.lens.diff import _bus_exact_key
 from src.polysolver import (
     BABYBEAR,
     Cond,
@@ -77,7 +73,6 @@ from .lookups import PC_LOOKUP, constant, is_row, normal_key
 # Rungs that prove an obligation; anything else is "undecided".
 DISCHARGED = (
     "trivial",
-    "identical",
     "normalize",
     "nowrap-split",
     "nonzero-factor",
@@ -101,15 +96,15 @@ class Obligation:
     name: str
     rung: str  # one of DISCHARGED, or "undecided"
     detail: str = ""  # premises used, or why it is undecided
-    cached: bool = False  # answered from an identical earlier obligation
     # Undecided only: a short, fixed category (see REASONS).
     reason: str = ""
     # True if c mentions a column defined by the mapping, so c[w] differs from c.
     via_mapping: bool = False
     kind: str = "constraint"  # or "bus" for a stateless bus interaction
-    # Canonical key of c[w] (or I[w]); None if an opaque or unmapped column
-    # kept the canonical rungs from writing it out. For grouping in reports.
-    key: tuple | None = field(default=None, compare=False, repr=False)
+    # Undecided only: c[w] (or I[w]) written out, for reports to show and
+    # group. None if an opaque, conditional or unmapped column cannot be
+    # written in. Never read by a rung.
+    written: Expr | dict | None = field(default=None, compare=False, repr=False)
 
 
 # Why an obligation can stay undecided. Fixed strings, so reports can group them.
@@ -133,14 +128,17 @@ REASONS = {
     "linear, no match": "linear; may follow from a combination of reference"
     " constraints (elimination rule not built)",
     "nonlinear, no match": "nonlinear; needs several premises or SMT",
-    # Stateless bus interactions (canonical rungs only, so far).
+    # Stateless bus interactions.
     "lookup-only column": "mentions a candidate column used only by lookups, with"
     " no definition (e.g. a dropped range check); needs table semantics",
     "bus: no same-mult reference": "no reference interaction on this bus has the"
-    " same multiplicity",
+    " same multiplicity, in PolySolver's normal form",
     "bus: args differ": "reference interactions with this bus and multiplicity"
-    " exist, but none has the same args",
-    "bus: not canonical": "lens could not canonicalize the interaction",
+    " exist, but none was proved to have the same args",
+    "bus: no normal form": "PolySolver could not put the multiplicity or an"
+    " argument in normal form (too many terms)",
+    "bus: not canonical": "lens could not canonicalize the interaction (older"
+    " runs, from before the canonical rungs were removed)",
     "bus: constant args not a row": "every argument is a constant and the tuple is"
     " not a table row: a real failure if the multiplicity can be nonzero",
     "bus: pc_lookup not trusted": "a program-counter lookup with constant"
@@ -228,25 +226,25 @@ def sweep(
     """
     report = Report(direction, mapping)
     defs = solver.make_defs(mapping.defs)
-    # Polynomial definitions can be written into c to get c[w] for the
-    # canonical rungs. Opaque, quotient, conditional or unmapped columns
-    # cannot, so they skip to PolySolver.
+    # Polynomial definitions can be written into c to show c[w] in a report.
+    # Opaque, quotient, conditional or unmapped columns cannot.
     not_poly = (Opaque, Quotient, Cond)
     poly_defs = {c: d for c, d in mapping.defs.items() if not isinstance(d, not_poly)}
     blocked = mapping.unmapped | {
         c for c, d in mapping.defs.items() if isinstance(d, not_poly)
     }
-    # Canonical keys of the reference constraints, for the "identical" rung.
-    ref_keys = {_key(c) for c in ref.constraints} - {None}
     # Reference columns that no reference constraint mentions: only buses touch them.
     in_constraints = (
         set().union(*map(variables, ref.constraints)) if ref.constraints else set()
     )
     bus_only = ref.columns - in_constraints
-    cache: dict = {}  # canonical key of c[w] -> its verdict
+
+    def written(c: Expr) -> Expr | None:
+        """c[w], for the report; None if a column cannot be written in."""
+        return None if variables(c) & blocked else substitute(c, poly_defs)
 
     def check(name: str, c: Expr) -> Obligation:
-        """Run one obligation up the ladder, cheapest rung first."""
+        """Decide one constraint obligation with PolySolver."""
         cols = variables(c)
         mapped = bool(cols & mapping.defs.keys())
         # No witness for some column: nothing to prove it with.
@@ -255,47 +253,25 @@ def sweep(
             return Obligation(
                 name, "undecided", f"unmapped: {missing}", reason="unmapped column"
             )
-        key = None
-        if not cols & blocked:  # canonical rungs need c[w] written out
-            key = _key(substitute(c, poly_defs))
-            # Rung 0: the same obligation was already decided in this step.
-            if key is not None and key in cache:
-                return replace(cache[key], name=name, cached=True, via_mapping=mapped)
-            # Rung 1: c[w] is identically zero, e.g. a leftover literal 0.
-            if key == ():
-                return _remember(cache, key, Obligation(name, "trivial"))
-            # Rung 2: the reference has this very constraint (up to spelling).
-            if key in ref_keys:
-                ob = Obligation(name, "identical", via_mapping=mapped)
-                return _remember(cache, key, ob)
-        # PolySolver rung. It takes c and the definitions, not c[w]: it
-        # expands the definitions itself and also handles opaque columns.
+        # PolySolver takes c and the definitions, not c[w]: it expands the
+        # definitions itself and also handles opaque and conditional columns.
         try:
             v = solver.implies(c, defs)
         except UndefinedVariable as exc:
             return Obligation(
-                name, "undecided", str(exc), reason="mapping gap", key=key
+                name, "undecided", str(exc), reason="mapping gap", written=written(c)
             )
         if isinstance(v, Implied):
-            ob = Obligation(name, v.rule, _tags(v), via_mapping=mapped)
-            return _remember(cache, key, ob)
+            return Obligation(name, v.rule, _tags(v), via_mapping=mapped)
         # Undecided: record why, so reports can group these.
         reason = _reason(v.kind, cols, mapping)
         if reason == "no single premise":
             reason = _no_match_reason(substitute(c, poly_defs), bus_only)
-        ob = Obligation(name, "undecided", v.note, reason=reason, via_mapping=mapped)
-        return _remember(cache, key, ob)
+        return Obligation(
+            name, "undecided", v.note, reason=reason, via_mapping=mapped,
+            written=written(c),
+        )
 
-    # Reference lookups, for the bus "identical" rung, and their (bus, mult)
-    # pairs, to tell "args differ" from "no same-mult reference" when undecided.
-    ref_bus_keys, ref_bus_mults = set(), set()
-    for r in ref.stateless:
-        try:
-            ref_bus_keys.add(_bus_exact_key(r))
-            ref_bus_mults.add((r["id"], canon_value(r["mult"])))
-        except CanonError:
-            pass  # cannot be matched; costs completeness only
-    bus_cache: dict = {}  # canonical key of I[w] -> its verdict
     # Untrusted index for the congruence rung: reference lookups by their normal
     # form under the solved equations. It only proposes a J; implies_equal decides.
     ref_index: dict = {}
@@ -303,9 +279,12 @@ def sweep(
         k = normal_key(solver, r)
         if k is not None:
             ref_index.setdefault(k, (j, r))
+    # (bus, mult) of the reference lookups, to tell "args differ" from "no
+    # same-mult reference" when a lookup stays undecided.
+    ref_mults = {(bus, mult) for bus, mult, _ in ref_index}
 
     def check_bus(name: str, bi: dict) -> Obligation:
-        """Discharge one stateless interaction by canonical matching."""
+        """Decide one stateless interaction, cheapest rung first."""
         cols = interaction_columns(bi)
         mapped = bool(cols & mapping.defs.keys())
         missing = cols & mapping.unmapped
@@ -316,7 +295,8 @@ def sweep(
             reason = "lookup-only column" if lookup_only else "unmapped column"
             detail = "unmapped: " + ", ".join(sorted(missing))
             return Obligation(name, "undecided", detail, reason=reason, kind="bus")
-        # Opaque columns cannot be written into I, so there is no I[w] to match.
+        # Columns with a non-polynomial definition have no normal form, so the
+        # evaluated and congruence rungs cannot read them.
         opaque = cols & blocked
         if opaque and all(isinstance(mapping.defs.get(c), Cond) for c in opaque):
             # Conditional columns: only the table's meaning can decide it, with
@@ -333,44 +313,31 @@ def sweep(
             detail = "opaque: " + ", ".join(sorted(opaque))
             reason = _reason("opaque", cols, mapping)
             return Obligation(name, "undecided", detail, reason=reason, kind="bus")
-        bw = substitute_interaction(bi, poly_defs)
-        try:
-            key, mult = _bus_exact_key(bw), canon_value(bw["mult"])
-        except CanonError as exc:
-            return Obligation(
-                name, "undecided", str(exc), reason="bus: not canonical", kind="bus"
+        ob = _by_tables_or_congruence(
+            name, bi, defs, solver, ref, ref_index, mapped, program
+        )
+        if ob is None and table_rung:
+            ob = _by_table_semantics(name, bi, defs, solver, mapped, program)
+        if ob is None:
+            ob = Obligation(
+                name,
+                "undecided",
+                f"bus {bi['id']}",
+                reason=bus_reason(bi),
+                via_mapping=mapped,
+                kind="bus",
             )
-        # Rung 0: the same interaction was already decided in this step.
-        if key in bus_cache:
-            return replace(bus_cache[key], name=name, cached=True, via_mapping=mapped)
-        if mult == ():
-            # Rung 1: multiplicity 0, so the lookup asserts nothing.
-            ob = Obligation(name, "trivial", "multiplicity is 0", kind="bus")
-        elif key in ref_bus_keys:
-            # Rung 2: the reference asserts this very fact (same bus, mult, args).
-            ob = Obligation(name, "identical", via_mapping=mapped, kind="bus")
-        else:
-            ob = _by_tables_or_congruence(
-                name, bi, defs, solver, ref, ref_index, mapped, program
-            )
-            if ob is None and table_rung:
-                ob = _by_table_semantics(name, bi, defs, solver, mapped, program)
-            if ob is None:
-                same_mult = (bw["id"], mult) in ref_bus_mults
-                reason = (
-                    "bus: args differ" if same_mult else "bus: no same-mult reference"
-                )
-                ob = Obligation(
-                    name,
-                    "undecided",
-                    f"bus {bw['id']}",
-                    reason=reason,
-                    via_mapping=mapped,
-                    kind="bus",
-                )
-        ob = replace(ob, key=key)
-        bus_cache[key] = ob
+        if ob.rung == "undecided":
+            ob = replace(ob, written=substitute_interaction(bi, poly_defs))
         return ob
+
+    def bus_reason(bi: dict) -> str:
+        """Why a lookup no rung decided is undecided: is there a same-mult reference?"""
+        k = normal_key(solver, bi, defs)
+        if k is None:
+            return "bus: no normal form"
+        bus, mult, _ = k
+        return "bus: args differ" if (bus, mult) in ref_mults else "bus: no same-mult reference"
 
     for i, c in enumerate(cand.constraints):
         report.obligations.append(check(f"{cand.label}:c{i}", c))
@@ -576,19 +543,3 @@ def _no_match_reason(cw: Expr, bus_only: set[str]) -> str:
         return "nonlinear, no match"
     linear = all(poly.degree(m) <= 1 for m in p)
     return "linear, no match" if linear else "nonlinear, no match"
-
-
-def _key(e: Expr):
-    """lens's canonical key of ``e = 0``, or None if lens rejects the expression."""
-    try:
-        return canon_zero(e)
-    except CanonError:
-        return None
-
-
-def _remember(cache: dict, key, ob: Obligation) -> Obligation:
-    """Cache a verdict under its key (when there is one) and return it."""
-    ob = replace(ob, key=key)
-    if key is not None:
-        cache[key] = ob
-    return ob

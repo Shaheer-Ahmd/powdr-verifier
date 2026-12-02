@@ -112,7 +112,8 @@ def test_d_remove_the_byte_ranges(dumps):
     assert not snd.verified
     # The four products need the ranges (Lean: soundness_needs_noWrap).
     assert undecided(snd) == {"c9", "c10", "c11", "c12"}
-    assert snd.counts()["normalize"] == 1  # the witness still works
+    # The witness still works: the gadget sum, the one obligation via the mapping.
+    assert sum(o.rung == "normalize" and o.via_mapping for o in snd.obligations) == 1
 
 
 def test_e_weaken_before(dumps):
