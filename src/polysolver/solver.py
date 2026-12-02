@@ -40,6 +40,10 @@ Rules that add to the store, each a local implication:
   over those sets, so x = v holds if every solution has x = v
   (enumeration.fixed_values). Leaving premises out of Q loses completeness
   only.
+- S' (no-wrap pins): rule S below with G = 1, for the terms a domain can
+  hold. A premise over ranged variables that reads as a sum of non-negative
+  terms whose integer value cannot reach p gives a_i = 0 for each linear
+  term, and x = -t/w for each square (w*x + t)^2 over one variable.
 - Collapse: a domain with one value v gives x = v, which goes into Sol.
 - Checked equation: x = t (add_solved) goes into Sol only once rule N or S
   proves x - t.
@@ -50,8 +54,29 @@ policy is to use nothing (C's are counted).
 Rules that answer a query, q rewritten under Sol and Defs, cheapest first:
 - N (normalize): q has the same zero key as a premise, so they differ by a
   nonzero factor.
-- S (no-wrap split): a premise G * (c1*a1 + ... + cn*an) with ranged a_i
-  whose weighted sum cannot reach p implies G * a_j = 0 for every j.
+- S (no-wrap split): a premise G * (sum c_i*a_i + sum c_j*L_j^2), each L_j
+  an affine form w.x + t, over ranged variables. With every c as its
+  representative in [1, p) and every w and t as a signed integer, each term
+  is a non-negative integer. If their sum cannot reach p (_no_wrap_terms),
+  then where G != 0 the sum is 0, so every term is: the premise implies
+  G * a_i = 0 and G * L_j = 0.
+- L (sum), the reverse of S, with no side condition: q is written
+  G * (t_1 + ... + t_n), and N or S proves G * t_j for every j. Then q, their
+  sum, is 0.
+- Q (quotient split): q mentions one f := Quotient(n, d), which is n / d if
+  d != 0 and 0 otherwise, and is linear in it: q = q1 * f + q0. Let
+  r = q1 * n + q0 * d. In a model with d != 0, f * d = n, so d * q = r; r
+  Implied gives d * q = 0, and q = 0 as F_p has no zero divisors. In a model
+  with d = 0, f = 0, so q = q0; q0 Implied in the fork for d = 0 gives q = 0.
+  Every model is in one of the two cases.
+
+The fork for an assumption a = 0 (_assuming) is a child solver holding a
+slice of this one's store (premises near the query, the solved equations
+they mention, the domains of their variables) plus the premise a. Every
+copied fact holds in every model of P and R (I), so every model of P and R
+with a = 0 is a model of the fork's inputs, and a fork verdict holds there.
+Any slice is sound; a smaller one loses completeness only. Fork verdicts
+serve one query and never enter this solver's caches.
 
 The contract that keeps each rule local:
 - D, O and C change the store only through _narrow_domain, with tags
@@ -59,16 +84,18 @@ The contract that keeps each rule local:
   O's group index only says where its selector part should look, and that
   part re-reads the group.
 - _substitute is called only for pins (_substitute_pins) and for
-  checked equations (_check_solved).
+  checked equations (_check_solved). An equation between several variables
+  (a_i = b_i from a sum of squares) is therefore never a rule's conclusion:
+  it is proposed, and rule S checks it like any other.
 
 Triggers, which are scheduling only:
 - add_premise: D on a premise that mentions one variable as written.
 - The work list (_run_queue), run by propagate() and add_solved_all. It
   holds premises and equations, and empties the premises before each
   equation check:
-  - premises: D and O on every premise whose reading changed: added,
-    rewritten by a substitution, or with a variable newly in [0, 1] or in
-    a new group.
+  - premises: D, O and S' on every premise whose reading changed: added,
+    rewritten by a substitution, or with a variable newly ranged, newly in
+    [0, 1] or in a new group.
   - equations: checked by N and S, lowest index first. If x - t is Unknown
     and x is unsolved with a set of case_split_trigger values (a policy:
     the caller's, 3 by default), C searches x's group;
@@ -95,9 +122,9 @@ from dataclasses import dataclass, field, replace
 from typing import NamedTuple
 
 from . import poly as P
-from .defs import NO_DEFS, Defs, InvalidDefs, Opaque
+from .defs import NO_DEFS, Defs, InvalidDefs, Opaque, Quotient
 from .enumeration import GaveUp, NoSolution, fixed_values
-from .expr import Expr, product_factors, variables
+from .expr import Expr, product_factors, sum_terms, variables
 from .table import Var, VarTable
 
 BABYBEAR = 2013265921
@@ -105,6 +132,10 @@ BABYBEAR = 2013265921
 # more values. keccak's largest group has 243 cases (five variables).
 CASE_SPLIT_GROUP_CAP = 4096
 CASE_SPLIT_NODE_CAP = 100_000
+# Rule Q's fork takes the premises within this many hops of the query's
+# variables, and declines over the cap. Any slice is sound.
+FORK_HOPS = 1
+FORK_PREMISE_CAP = 200
 
 
 class UndefinedVariable(LookupError):
@@ -113,7 +144,7 @@ class UndefinedVariable(LookupError):
 
 @dataclass(frozen=True)
 class Implied:
-    rule: str  # "trivial" | "normalize" | "nowrap-split"
+    rule: str  # "trivial" | "normalize" | "nowrap-split" | "sum" | "quotient-split"
     premises: tuple[str, ...] = ()  # tags of the premises used
     ranges: tuple[str, ...] = ()  # variables whose ranges were used
     defs: tuple[str, ...] = ()  # defined variables that occur in q
@@ -127,7 +158,8 @@ class Implied:
 class Unknown:
     note: str  # why each rule declined, for triage
     # Machine-readable reason: "opaque", "expansion-limit", "nonzero-constant",
-    # "no-match", or a near miss of rule S: "nowrap-missing-range", "nowrap-bound".
+    # "no-match", a near miss of rule S: "nowrap-missing-range", "nowrap-bound",
+    # or "quotient": rule Q applied and one of its two cases was not proved.
     kind: str = "no-match"
 
 
@@ -196,6 +228,7 @@ class PolySolver:
         one_hot: bool = True,
         case_split: bool = True,
         case_split_trigger: int = 3,
+        nowrap_pins: bool = True,
     ):
         # Rule O's group part needs n < p for a sum of n variables. A key has
         # at most max_terms terms, so this makes it hold.
@@ -210,6 +243,7 @@ class PolySolver:
         # several values and rule O (one_hot), add_solved's rule C (case_split).
         self._use_constants, self._use_one_hot = constants, one_hot
         self._use_case_split = case_split
+        self._use_nowrap_pins = nowrap_pins  # rule S'
         # Rule C's policy: which equations start a search (x has a set of
         # this many values). The search itself takes any finite sets.
         self.case_split_trigger = case_split_trigger
@@ -264,6 +298,8 @@ class PolySolver:
         self.case_split_capped = 0  # groups or searches over the caps
         self.case_split_unsat = 0  # searches with no fit: the premises contradict each other
         self.case_split_seconds = 0.0  # its own time
+        self.nowrap_pins = 0  # variables rule S' pinned
+        self.forks = 0  # child solvers made for rule Q
         # (tag, last verdict, agreed with x's value) per equation, in call order
         self.solved_log: list[tuple[str, Verdict, bool]] = []
 
@@ -479,6 +515,8 @@ class PolySolver:
         self._unknown.clear()
         if hi <= 1 and (old is None or old.hi > 1):
             self._requeue_premises_of([v])  # newly in [0, 1]: a premise over v may be a group now
+        elif old is None and self._use_nowrap_pins:
+            self._requeue_premises_of([v])  # newly ranged: a sum over v may not wrap now
         if self._waiting:  # rules S and C read domains
             self._wake(self._coi_premise_ids(v), (v,))
         if lo == hi and v not in self._solved:
@@ -562,28 +600,35 @@ class PolySolver:
         """Number of solved variables: accepted equations and pins."""
         return len(self._solved)
 
-    def make_defs(self, mapping: dict[str, Expr | Opaque]) -> Defs:
-        """Validate definitions (D1 fresh, D2 flat, D3 polynomial or opaque)."""
-        polys, opaque = {}, set()
-        for name, rhs in mapping.items():
-            v = self._var(name)
-            if v in self.declared:
-                raise InvalidDefs(f"D1: {name} is declared, it cannot be defined")
-            if isinstance(rhs, Opaque):
-                opaque.add(v)
-                continue
+    def make_defs(self, mapping: dict[str, Expr | Opaque | Quotient]) -> Defs:
+        """Validate definitions (D1 fresh, D2 flat, D3 polynomial, quotient or opaque)."""
+        polys, opaque, quotients = {}, set(), {}
+
+        def as_written(name: str, rhs: Expr) -> P.Poly | None:
             for n in variables(rhs):  # raises UnsupportedExpr outside the grammar
                 if self._var(n) not in self.declared:  # also rules out chains
                     raise InvalidDefs(f"D2: {name} := ... mentions undeclared {n}")
             # Stored as written: implies applies the solved equations on use,
             # so the Defs stay valid when more equations are solved later.
             try:
-                polys[v] = P.expand(rhs, self._as_written, self.p, self.max_terms)
+                return P.expand(rhs, self._as_written, self.p, self.max_terms)
             except P.ExpansionLimit:
-                polys[v] = None  # queries through v report the limit
-        return Defs(polys, frozenset(opaque), id(self.table))
+                return None  # queries through the variable report the limit
 
-    def extend_defs(self, defs: Defs, name: str, rhs: Expr | Opaque) -> Defs:
+        for name, rhs in mapping.items():
+            v = self._var(name)
+            if v in self.declared:
+                raise InvalidDefs(f"D1: {name} is declared, it cannot be defined")
+            if isinstance(rhs, Opaque):
+                opaque.add(v)
+            elif isinstance(rhs, Quotient):
+                n, d = as_written(name, rhs.n), as_written(name, rhs.d)
+                quotients[v] = None if n is None or d is None else (n, d)
+            else:
+                polys[v] = as_written(name, rhs)
+        return Defs(polys, frozenset(opaque), id(self.table), quotients)
+
+    def extend_defs(self, defs: Defs, name: str, rhs: Expr | Opaque | Quotient) -> Defs:
         """``defs`` with ``name := rhs`` added (or replaced), validated like make_defs.
 
         Only the new right-hand side is expanded, so a caller trying several
@@ -597,7 +642,9 @@ class PolySolver:
         v = self._var(name)
         polys = {x: t for x, t in defs.polys.items() if x != v}
         polys.update(one.polys)
-        return Defs(polys, (defs.opaque - {v}) | one.opaque, defs.owner)
+        quotients = {x: t for x, t in defs.quotients.items() if x != v}
+        quotients.update(one.quotients)
+        return Defs(polys, (defs.opaque - {v}) | one.opaque, defs.owner, quotients)
 
     # ------------------------------------------------------------ query
 
@@ -606,18 +653,21 @@ class PolySolver:
         if defs is not NO_DEFS and defs.owner != id(self.table):
             raise ValueError("defs were made by a solver with another table")
         names = variables(q)
-        # Sort q's non-declared variables into defined (used) and opaque ones;
-        # anything else is a caller error.
-        used, opaque = [], []
+        # Sort q's non-declared variables into defined (used), quotient and
+        # opaque ones; anything else is a caller error.
+        used, opaque, quotients = [], [], []
         for n in sorted(names):
             v = self._var(n)
             if v in self.declared:
                 continue
             if not defs.defines(v):
                 raise UndefinedVariable(f"{n} is neither declared nor defined")
-            (opaque if v in defs.opaque else used).append(n)
+            kind = opaque if v in defs.opaque else quotients if v in defs.quotients else used
+            kind.append(n)
         if opaque:
             return Unknown(f"opaque: {', '.join(opaque)}", "opaque")
+        if quotients:
+            return self._rule_q(q, defs, quotients, used, names)
 
         try:
             k = P.zkey(P.expand(q, self._expander(defs), self.p, self.max_terms), self.p)
@@ -628,6 +678,12 @@ class PolySolver:
         verdict = self._implied.get(k) or self._unknown.get(k)
         if verdict is None:
             verdict = self._decide(k)
+            if isinstance(verdict, Unknown):
+                # Rule L reads q as written. Its verdict is about q's zeros, so
+                # it serves every query with this key.
+                by_sum = self._rule_l(q, defs)
+                if isinstance(by_sum, Implied):
+                    verdict = by_sum
             (self._implied if isinstance(verdict, Implied) else self._unknown)[k] = (
                 verdict
             )
@@ -696,6 +752,45 @@ class PolySolver:
             return None
         return -c * pow(a, self.p - 2, self.p) % self.p
 
+    def interval(
+        self, e: Expr, defs: Defs = NO_DEFS
+    ) -> tuple[int, int, tuple[str, ...]] | None:
+        """(lo, hi, ranged variables) with 0 <= lo <= e's representative <= hi < p, or None.
+
+        ``e`` is read under the Defs and the solved equations. It must then be
+        affine, c + sum w_i * x_i, with every x_i ranged. Reading each w_i and
+        c as a signed integer, the integer sum lies in [lo, hi]; if that is
+        within [0, p), the sum does not wrap, so it is e's representative.
+        """
+        nf = self.normal_form(e, defs)
+        if nf is None:
+            return None
+        p = self.p
+
+        def signed(c: int) -> int:
+            return c - p if c > p // 2 else c
+
+        lo = hi = 0
+        used = []
+        for m, k in nf:
+            k = signed(k)
+            if m == ():
+                lo += k
+                hi += k
+                continue
+            if len(m) != 1 or m[0][1] != 1:
+                return None  # not affine
+            v = m[0][0]
+            d = self._domains.get(v)
+            if d is None:
+                return None
+            lo += k * (d.lo if k > 0 else d.hi)
+            hi += k * (d.hi if k > 0 else d.lo)
+            used.append(self.table.name(v))
+        if lo < 0 or hi >= p:
+            return None
+        return lo, hi, tuple(used)
+
     def premises_mentioning(self, name: str) -> list[Expr]:
         """The premises, as written, that mention the variable ``name``.
 
@@ -704,11 +799,16 @@ class PolySolver:
         """
         return [self._premises[i].expr for i in self._by_var.get(self._var(name), [])]
 
-    def _expander(self, defs: Defs):
-        """Expansion lookup: Defs (reduced on use), then the solved equations."""
+    def _expander(self, defs: Defs, free: frozenset = frozenset()):
+        """Expansion lookup: Defs (reduced on use), then the solved equations.
+
+        A Var in ``free`` stays a plain variable (rule Q's quotient).
+        """
 
         def lookup(n: str) -> P.Poly:
             v = self._var(n)
+            if v in free:
+                return P.var_poly(v)
             if v in defs.polys:
                 if defs.polys[v] is None:
                     raise P.ExpansionLimit
@@ -727,6 +827,14 @@ class PolySolver:
             elif defs.polys.get(v):
                 out |= P.variables_of(defs.polys[v])
         return out
+
+    def _decide_cached(self, k: P.Key) -> Verdict:
+        """_decide through the verdict caches (for the parts of rules L and Q)."""
+        verdict = self._implied.get(k) or self._unknown.get(k)
+        if verdict is None:
+            verdict = self._decide(k)
+            (self._implied if isinstance(verdict, Implied) else self._unknown)[k] = verdict
+        return verdict
 
     def _decide(self, k: P.Key) -> Verdict:
         """Try the rules in order, cheapest first; the first Implied wins."""
@@ -820,11 +928,14 @@ class PolySolver:
     # ------------------------------------------------------------ rule S
 
     def _premise_sums(self, i: int) -> list:
-        """The premise's top-level factors that are sums c1*a1 + ... + cn*an.
+        """The premise's top-level factors that read as a sum of non-negative terms.
 
-        Computed on first use and cached, so only premises that rule S actually
-        looks at are ever split. Each factor is fully expanded, so a factor that
-        becomes a sum only after cancellation (x*y - x*y + a + b) is still found.
+        Each is (factor position, {a_i: c_i}, squares): the factor is
+        sum c_i * a_i + sum c_j * L_j^2 with L_j affine (_nonneg_terms), and
+        has two terms or more, or a square. Computed on first use and cached,
+        so only premises that rule S actually looks at are ever split. Each
+        factor is fully expanded, so a factor that becomes a sum only after
+        cancellation (x*y - x*y + a + b) is still found.
         """
         prem = self._drop_stale(self._premises[i])
         if prem.sums is None:
@@ -836,13 +947,9 @@ class PolySolver:
                 if len(prem.factor_vars[fi]) < 2:
                     continue
                 poly = self._factor_poly(prem, fi)
-                # Linear with no constant: every term is one variable to the power 1.
-                if (
-                    poly
-                    and len(poly) >= 2
-                    and all(len(m) == 1 and m[0][1] == 1 for m in poly)
-                ):
-                    prem.sums.append((fi, poly))
+                terms = self._nonneg_terms(poly) if poly else None
+                if terms is not None and (terms[1] or len(terms[0]) >= 2):
+                    prem.sums.append((fi, *terms))
         return prem.sums
 
     def _factor_poly(self, prem: _Premise, fi: int) -> P.Poly | None:
@@ -857,10 +964,14 @@ class PolySolver:
         return prem.polys[fi]
 
     def _rule_s(self, k: P.Key) -> Verdict:
-        """Rule S: q is G * a, where some premise is G * (sum containing a).
+        """Rule S: q is G * T, where some premise is G * (a sum with the term T).
 
-        If no summand can wrap past p, G * sum = 0 forces G * a = 0 for every
-        summand a. Only ranged variables of q can play the role of a.
+        The sum reads sum c_i * a_i + sum c_j * L_j^2 over ranged variables,
+        and T is an a_i or an L_j. If the integer value of the sum cannot
+        reach p (_no_wrap_terms), then in a model with G != 0 the sum is 0
+        mod p, hence 0, hence every term is 0: a_i = 0 and L_j = 0. In a
+        model with G = 0, G * T is 0 anyway. Only ranged variables of q can
+        occur in T.
         """
         notes, kind = [], "no-match"
         for a in sorted(P.key_vars(k)):
@@ -871,21 +982,22 @@ class PolySolver:
             for idx in self._coi_premise_ids(a):
                 sums = self._premise_sums(idx)
                 prem = self._premises[idx]
-                for fi, s in sums:
-                    if ((a, 1),) not in s:
+                for fi, linear, squares in sums:
+                    term = self._term_with(a, linear, squares)
+                    if term is None:
                         continue
-                    g = self._other_factors_times(prem, fi, a)
+                    g = self._other_factors_times(prem, fi, term)
                     # The shape must match q (up to a constant factor) first.
                     if g is None or P.zkey(g, self.p) != k:
                         continue
                     # The shape matches; only the no-wrap condition is left.
-                    why = self._no_wrap(s)
+                    why = self._no_wrap_terms(linear, squares)
                     if why:
                         kind, msg = why
                         notes.append(f"{prem.tag}: {msg}")
                         continue
-                    # Report every summand: all their ranges were used.
-                    ranged = sorted(self.table.name(v) for ((v, _),) in s)
+                    # Report every variable of the sum: all their ranges were used.
+                    ranged = sorted(self.table.name(v) for v in self._term_vars(linear, squares))
                     return Implied(
                         "nowrap-split",
                         (prem.tag,),
@@ -896,9 +1008,26 @@ class PolySolver:
             "S: " + ("; ".join(notes) if notes else "no ranged sum premise"), kind
         )
 
-    def _other_factors_times(self, prem: _Premise, fi: int, a: Var) -> P.Poly | None:
-        """G * a, where G is the product of the premise's factors other than ``fi``."""
-        g = P.var_poly(a)
+    @staticmethod
+    def _term_with(a: Var, linear: dict, squares: list) -> P.Poly | None:
+        """The term of the sum that mentions a: a itself, or the affine form L_j."""
+        if a in linear:
+            return P.var_poly(a)
+        for _, w, t in squares:
+            if a in w:
+                form = {((v, 1),): c for v, c in w.items()}
+                if t:
+                    form[()] = t
+                return form
+        return None
+
+    @staticmethod
+    def _term_vars(linear: dict, squares: list) -> set[Var]:
+        return set(linear).union(*(w for _, w, _ in squares))
+
+    def _other_factors_times(self, prem: _Premise, fi: int, term: P.Poly) -> P.Poly | None:
+        """G * term, where G is the product of the premise's factors other than ``fi``."""
+        g = term
         try:
             for j in range(len(prem.factors)):
                 if j != fi:
@@ -910,36 +1039,396 @@ class PolySolver:
             return None
         return g
 
-    def _no_wrap(self, s: P.Poly) -> tuple[str, str] | None:
-        """(kind, message) saying why the sum ``s`` might wrap past p, or None."""
-        # Every summand needs an upper bound, or the sum could be anything.
-        missing = [self.table.name(v) for ((v, _),) in s if v not in self._domains]
-        if missing:
-            return "nowrap-missing-range", f"no range for {', '.join(sorted(missing))}"
-        # With 0 <= a_i <= hi_i the integer sum is at most sum c_i * hi_i. If that
-        # stays below p, "sum = 0 mod p" means the integer sum is 0, so each a_i = 0.
-        # Any unit multiple k*s has the same zeros, so one k whose bound fits is
-        # enough. Making s monic alone can hide a small sum: 2a + 3b becomes
-        # a + (3/2)b, and 3/2 is huge in F_p. So try s as written, -s, and s made
-        # monic in each of its terms, and keep the smallest bound.
-        scales = {1, self.p - 1} | {pow(c, self.p - 2, self.p) for c in s.values()}
-        bound = min(
-            sum(c * k % self.p * self._domains[v].hi for ((v, _),), c in s.items())
-            for k in scales
-        )
-        if bound >= self.p:
-            return "nowrap-bound", f"sum of c_i * hi_i is {bound} >= p"
-        return None
+    # ------------------------------------------------------------ rule L
 
-    # ------------------------------------------------------------ rules D and O
+    def _rule_l(self, q: Expr, defs: Defs) -> Verdict:
+        """Rule L: q is written G * (t_1 + ... + t_n), and every G * t_j is implied.
+
+        The reverse of rule S: there one premise G * sum gives each G * a_j
+        (needing ranges); here the G * t_j, each proved by N or S, give
+        G * sum. No side condition: q = sum of the G * t_j, and each is 0 in
+        every model. Read off q's top-level factors as written; G is the
+        product of the other factors, under the Defs and the solved equations.
+        """
+        factors = product_factors(q)
+        if len(factors) < 2:
+            return Unknown("L: not a product")
+        lookup = self._expander(defs)
+        try:
+            polys = [P.expand(f, lookup, self.p, self.max_terms) for f in factors]
+            for fi, f in enumerate(factors):
+                terms = sum_terms(f)
+                if len(terms) < 2:
+                    continue
+                g = P.const(1, self.p)
+                for j, other in enumerate(polys):
+                    if j != fi:
+                        g = P.mul(g, other, self.p, self.max_terms)
+                parts = []
+                for sign, t in terms:
+                    part = P.mul(g, P.expand(t, lookup, self.p, self.max_terms), self.p, self.max_terms)
+                    v = self._decide_cached(P.zkey(part, self.p))
+                    if not isinstance(v, Implied):
+                        break
+                    parts.append(v)
+                else:
+                    return self._merged("sum", parts)
+        except P.ExpansionLimit:
+            return Unknown("L: expansion limit", "expansion-limit")
+        return Unknown("L: no factor is a sum of implied terms")
+
+    @staticmethod
+    def _merged(rule: str, parts: Iterable[Implied], premises: Iterable[str] = ()) -> Implied:
+        """One verdict resting on everything ``parts`` rest on (and ``premises``)."""
+        parts = list(parts)
+        return Implied(
+            rule,
+            tuple(sorted({t for v in parts for t in v.premises} | set(premises))),
+            tuple(sorted({t for v in parts for t in v.ranges})),
+            solved=tuple(sorted({t for v in parts for t in v.solved})),
+        )
+
+    # ------------------------------------------------------------ rule Q
+
+    def _rule_q(
+        self, q: Expr, defs: Defs, quotients: list[str], used: list[str], names: set[str]
+    ) -> Verdict:
+        """Rule Q: q is q1 * f + q0 for one f := Quotient(n, d); split on d.
+
+        With r = q1 * n + q0 * d (all under the solved equations):
+        - d != 0: f * d = n, so d * q = r. r Implied (rules N and S, on this
+          solver) gives d * q = 0, hence q = 0: no zero divisors.
+        - d = 0: f = 0, so q = q0. q0 Implied in the fork for d = 0
+          (_assuming) gives q = 0 there.
+        Every model is in one case. If d reads as a constant, only one case
+        has models and only it is checked. Declines on several quotients, or
+        q not linear in f. Nothing is cached: the verdict depends on f's
+        definition, not only on q's key.
+        """
+        if len(quotients) > 1:
+            return Unknown(f"Q: several quotients: {', '.join(quotients)}", "opaque")
+        (fname,) = quotients
+        f = self._var(fname)
+        if defs.quotients[f] is None:
+            return Unknown("expansion limit", "expansion-limit")
+        try:
+            qp = P.expand(q, self._expander(defs, frozenset((f,))), self.p, self.max_terms)
+            split = P.split_linear(qp, f)
+            if split is None:
+                return Unknown(f"Q: not linear in {fname}", "opaque")
+            q1, q0 = split
+            n, d = (self._apply_solved(x) for x in defs.quotients[f])
+            r = P.add(
+                P.mul(q1, n, self.p, self.max_terms),
+                P.mul(q0, d, self.p, self.max_terms),
+                self.p,
+            )
+        except P.ExpansionLimit:
+            return Unknown("expansion limit", "expansion-limit")
+        parts, assumed = [], []
+        if d:  # some model may have d != 0
+            v = self._decide_cached(P.zkey(r, self.p))
+            if not isinstance(v, Implied):
+                return Unknown(f"Q: case {fname}'s denominator != 0: {v.note}", "quotient")
+            parts.append(v)
+        if not d:  # d = 0 in every model: q = q0 here, no assumption needed
+            v = self._decide_cached(P.zkey(q0, self.p))
+        elif P.is_constant(P.zkey(d, self.p)):  # a nonzero constant: no model has d = 0
+            v = None
+        else:
+            tag = f"assume {fname}'s denominator = 0"
+            fork = self._assuming(d, P.variables_of(q0) | P.variables_of(d), tag)
+            if fork is None:
+                return Unknown(f"Q: case {fname}'s denominator = 0: fork over the cap", "quotient")
+            try:
+                q0_fork = fork._apply_solved(q0)
+            except P.ExpansionLimit:
+                return Unknown("expansion limit", "expansion-limit")
+            v = fork._decide(P.zkey(q0_fork, self.p))
+            if isinstance(v, Implied):
+                # Also the fork's pins that rewrote q0.
+                v = fork._with_solved_tags(v, P.variables_of(q0))
+            assumed.append(tag)
+        if v is not None:
+            if not isinstance(v, Implied):
+                return Unknown(f"Q: case {fname}'s denominator = 0: {v.note}", "quotient")
+            parts.append(v)
+        verdict = self._merged("quotient-split", parts, assumed)
+        mine = self._solved_tags(self._q_vars(names, defs) | P.variables_of(n) | P.variables_of(d))
+        # n and d were read under the solved equations too.
+        written = set().union(*(P.variables_of(x) for x in defs.quotients[f]))
+        mine = set(mine) | set(self._solved_tags(written))
+        return replace(
+            verdict,
+            defs=tuple(sorted([*used, fname])),
+            solved=tuple(sorted(set(verdict.solved) | mine)),
+        )
+
+    def _assuming(self, a: P.Poly, seeds: set[Var], tag: str) -> PolySolver | None:
+        """The fork for the assumption ``a = 0``: a child solver, or None over the cap.
+
+        It gets, on the same table: the premises within FORK_HOPS of
+        ``seeds`` (as written, with their tags), the solved equations those
+        premises mention, the domains of the variables involved, and the
+        premise ``a`` under ``tag``; then its work list runs, and the
+        equations read off ``a``'s squares are checked (add_solved_all). Every copied
+        fact holds in every model of this solver's P and R (invariant I), so
+        every such model with a = 0 is a model of the fork's inputs: what
+        the fork proves holds in all of them. Leaving facts out is sound.
+        A contradiction in the fork means no model has a = 0; nothing is
+        made of that.
+        """
+        ids: set[int] = set()
+        frontier, seen = set(seeds), set()
+        for _ in range(FORK_HOPS):
+            new = {i for v in frontier - seen for i in self._coi_premise_ids(v)} - ids
+            seen |= frontier
+            ids |= new
+            if len(ids) > FORK_PREMISE_CAP:
+                return None
+            frontier = set()
+            for i in new:
+                frontier |= self._vars_under_solved(self._premises[i].vars)
+        self.forks += 1
+        child = PolySolver(
+            self.table,
+            (),
+            self.p,
+            self.max_terms,
+            self._use_constants,
+            self._use_one_hot,
+            self._use_case_split,
+            self.case_split_trigger,
+            self._use_nowrap_pins,
+        )
+        child.declared = self.declared
+        involved = set(seeds)
+        for i in ids:
+            for v in self._premises[i].vars:
+                value = self._solved.get(v)
+                if value is None:
+                    involved.add(v)
+                elif v not in child._solved:
+                    child._solved[v] = value
+                    child._solved_tag[v] = self._solved_tag[v]
+                    for u in P.variables_of(value):
+                        child._occurs_in[u].add(v)
+                        involved.add(u)
+        for v in involved:
+            if v in self._domains:
+                child._domains[v] = self._domains[v]
+        for i in sorted(ids):
+            child.add_premise(self._premises[i].expr, self._premises[i].tag)
+        child.add_premise(self._poly_expr(a), tag)
+        child.propagate()
+        # The assumption may be a sum of squares, e.g. sum (a_i - b_i)^2. Its
+        # equations a_i = b_i are proposed like any hint, and rule S checks them.
+        proposed = child._square_equations(len(child._premises) - 1, tag)
+        if proposed:
+            child.add_solved_all(proposed)
+        return child
+
+    def _poly_expr(self, a: P.Poly) -> Expr:
+        """A polynomial written back as an expression over names."""
+        out: Expr = 0
+        for m, c in sorted(a.items()):
+            term: Expr = c
+            for v, e in m:
+                for _ in range(e):
+                    term = [term, "*", self.table.name(v)]
+            out = term if out == 0 and not isinstance(out, list) else [out, "+", term]
+        return out
+
+    # ------------------------------------------------------------ rules D, O and S'
 
     def _propagate_premise(self, i: int) -> None:
-        """Read premise i under the solved equations, and apply rule D or rule O."""
+        """Read premise i under the solved equations, and apply rule D, or O and S'."""
         vs = self._vars_now(i)
         if len(vs) == 1:
             self._rule_d(i, *vs)
-        elif vs and self._use_one_hot and all(self._in_01(v) for v in vs):
+            return
+        if vs and self._use_one_hot and all(self._in_01(v) for v in vs):
             self._rule_o(i)
+        if vs and self._use_nowrap_pins and all(v in self._domains for v in vs):
+            self._rule_s_pins(i)
+
+    def _rule_s_pins(self, i: int) -> None:
+        """Rule S' on premise i, whose variables are all ranged: pin the one-variable terms.
+
+        Premise: i reads  sum_i c_i * a_i  +  sum_j c_j * L_j^2  with no
+        other term (_nonneg_terms), and its integer value cannot reach p
+        (_no_wrap_terms). As in rule S with G = 1, every term is then 0.
+        Conclusions, through _narrow_domain only: a_i = 0, and x = -t/w for
+        an L_j = w*x + t over one variable. An L_j over several variables is
+        an equation, which no domain holds: rule S proves it as a query, and
+        it enters Sol only as a checked equation (see _square_equations).
+        Tags: the premise and the domains of all its variables.
+        """
+        k = self._premise_key(i)
+        terms = self._nonneg_terms(dict(k)) if k else None
+        if terms is None:
+            return
+        linear, squares = terms
+        if not squares and len(linear) < 2:
+            return  # one variable: rule D's
+        if self._no_wrap_terms(linear, squares):
+            return
+        tags = self._premise_tags(i) + self._domain_tags(sorted(self._term_vars(linear, squares)))
+        for v in linear:
+            self.nowrap_pins += self._narrow_domain(v, 0, 0, tags)
+        for _, w, t in squares:
+            if len(w) == 1:
+                ((x, wx),) = w.items()
+                value = -t * pow(wx, self.p - 2, self.p) % self.p
+                self.nowrap_pins += self._narrow_domain(x, value, value, tags, frozenset((value,)))
+
+    def _square_equations(self, i: int, tag: str) -> list[tuple[str, Expr, str]]:
+        """Candidate equations x = t from premise i's squares over several variables.
+
+        For each L_j = w.x + t of the premise's reading, L_j solved for one
+        variable. Proposals only, for add_solved_all: each is used only once
+        rule S proves x - t, which is where the no-wrap bound is checked.
+        """
+        k = self._premise_key(i)
+        terms = self._nonneg_terms(dict(k)) if k else None
+        out = []
+        for _, w, t in terms[1] if terms else ():
+            if len(w) < 2:
+                continue
+            x = max(w, key=self.table.name)
+            inv = pow(w[x], self.p - 2, self.p)
+            rhs = P.const(-t * inv, self.p)
+            for v, c in w.items():
+                if v != x:
+                    rhs[((v, 1),)] = -c * inv % self.p
+            name = self.table.name(x)
+            out.append((name, self._poly_expr(rhs), f"{tag}: {name}"))
+        return out
+
+    def _nonneg_terms(self, a: P.Poly) -> tuple[dict, list] | None:
+        """Read ``a`` as  sum c_i * a_i + sum c_j * (w_j . x + t_j)^2, or None.
+
+        Returns ({a_i: c_i}, [(pivot coefficients {x: c_j for that pivot}, w_j, t_j)]):
+        field values only; which integers represent them is _no_wrap_terms's
+        business. The variables joined by a product x*y form one square, and
+        a variable in no degree-2 term is a linear term. Each square is
+        checked coefficient by coefficient, so the reading is exact:
+        c * (w.x + t)^2 = c * sum w_x w_y x y + 2 c t * sum w_x x + c t^2,
+        with w normalised to 1 at a pivot. The constant term must be the sum
+        of the c_j * t_j^2. A square is returned once per pivot (c and w
+        differ by the pivot's weight), for the bound to pick from.
+        """
+        p = self.p
+        diag: dict[Var, int] = {}
+        cross: dict[frozenset, int] = {}
+        lin: dict[Var, int] = {}
+        c0 = 0
+        for m, c in a.items():
+            if m == ():
+                c0 = c
+            elif len(m) == 1 and m[0][1] == 1:
+                lin[m[0][0]] = c
+            elif len(m) == 1 and m[0][1] == 2:
+                diag[m[0][0]] = c
+            elif len(m) == 2 and m[0][1] == m[1][1] == 1:
+                cross[frozenset((m[0][0], m[1][0]))] = c
+            else:
+                return None
+        # Components of the variables that occur in degree-2 terms.
+        comp = {v: v for v in diag}
+        for pair in cross:
+            if not pair <= diag.keys():
+                return None  # x*y without x^2 and y^2: no square
+
+        def find(v: Var) -> Var:
+            while comp[v] != v:
+                comp[v] = comp[comp[v]]
+                v = comp[v]
+            return v
+
+        for pair in cross:
+            x, y = pair
+            comp[find(x)] = find(y)
+        groups: dict[Var, list[Var]] = defaultdict(list)
+        for v in diag:
+            groups[find(v)].append(v)
+        half = pow(2, p - 2, p)
+        squares, const = [], 0
+        for members in groups.values():
+            readings = {}
+            for u in members:  # u as the pivot: w_u = 1, c = the coefficient of u^2
+                c = diag[u]
+                c_inv = pow(c, p - 2, p)
+                w = {u: 1}
+                for v in members:
+                    if v != u:
+                        w[v] = cross.get(frozenset((u, v)), 0) * half * c_inv % p
+                t = lin.get(u, 0) * half * c_inv % p
+                ok = all(diag[v] == c * w[v] * w[v] % p for v in members)
+                ok = ok and all(lin.get(v, 0) == 2 * c * t * w[v] % p for v in members)
+                ok = ok and all(
+                    cross.get(frozenset((x, y)), 0) == 2 * c * w[x] * w[y] % p
+                    for j, x in enumerate(members)
+                    for y in members[j + 1 :]
+                )
+                if not ok:
+                    return None
+                readings[u] = (c, w, t)
+            c, w, t = readings[members[0]]
+            const = (const + c * t * t) % p
+            squares.append((readings, w, t))
+        if const != c0:
+            return None
+        linear = {v: c for v, c in lin.items() if v not in diag}
+        return linear, squares
+
+    def _no_wrap_terms(self, linear: dict, squares: list) -> tuple[str, str] | None:
+        """(kind, message) saying why the sum of the terms might reach p, or None.
+
+        Every variable needs a range, or the sum could be anything. Then, for
+        some unit multiple k (any k*s has the same zeros): a linear term
+        counts (k * c_i mod p) * hi_i, and a square, for its best pivot,
+        (k * c mod p) * M^2, where M is the largest |w.x + t| over the ranges
+        with w and t as signed integers in (-p/2, p/2). These integers are
+        congruent to the field values, so the integer sum is congruent to k
+        times the sum, and each of its terms is non-negative. If the total
+        stays below p, "sum = 0 mod p" means the integer sum is 0, so every
+        term is 0. Making the sum monic alone can hide a small one: 2a + 3b
+        becomes a + (3/2)b, and 3/2 is huge in F_p. So k is tried among 1,
+        -1 and the inverse of each coefficient, and the smallest total kept.
+        """
+        p = self.p
+        missing = [
+            self.table.name(v)
+            for v in self._term_vars(linear, squares)
+            if v not in self._domains
+        ]
+        if missing:
+            return "nowrap-missing-range", f"no range for {', '.join(sorted(missing))}"
+
+        def signed(c: int) -> int:
+            return c - p if c > p // 2 else c
+
+        sized = []  # per square: [(c, M^2)] per pivot
+        for readings, _, _ in squares:
+            options = []
+            for c, w, t in readings.values():
+                lo = hi = signed(t)
+                for v, wv in w.items():
+                    d, wv = self._domains[v], signed(wv)
+                    lo += wv * (d.lo if wv > 0 else d.hi)
+                    hi += wv * (d.hi if wv > 0 else d.lo)
+                options.append((c, max(abs(lo), abs(hi)) ** 2))
+            sized.append(options)
+        coeffs = list(linear.values()) + [c for options in sized for c, _ in options]
+        bound = min(
+            sum(c * k % p * self._domains[v].hi for v, c in linear.items())
+            + sum(min(c * k % p * m2 for c, m2 in options) for options in sized)
+            for k in {1, p - 1} | {pow(c, p - 2, p) for c in coeffs}
+        )
+        if bound >= p:
+            return "nowrap-bound", f"the sum can reach {bound} >= p"
+        return None
 
     def _rule_o(self, i: int) -> None:
         """Rule O on premise i, whose variables are all in [0, 1]: group part, then selector part.

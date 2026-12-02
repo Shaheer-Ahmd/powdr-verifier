@@ -54,12 +54,17 @@ DISCHARGED_ROWS = [
         "split of a reference sum constraint, using byte ranges",
     ),
     ("nowrap-split", "via mapping", "same, after substituting mapped columns"),
+    ("sum", "direct", "G * (t1 + ... + tn), with every G * tj implied"),
+    ("sum", "via mapping", "same, after substituting mapped columns"),
+    ("quotient-split", "via mapping", "a QuotientOrZero column: both cases of its denominator"),
 ]
 RUNG_NOTE = {
     "trivial": "rung 1",
     "identical": "rung 2, lens canon_zero",
     "normalize": "PolySolver rule N",
     "nowrap-split": "PolySolver rule S",
+    "sum": "PolySolver rule L",
+    "quotient-split": "PolySolver rule Q",
 }
 # The same for stateless bus interactions.
 BUS_ROWS = [
@@ -72,6 +77,8 @@ BUS_ROWS = [
     ("evaluated-program", "via mapping", "same, once mapped columns are substituted"),
     ("congruence", "direct", "PolySolver proves mult and args equal to a reference lookup's"),
     ("congruence", "via mapping", "same, with mapped columns substituted"),
+    ("table-semantics", "direct", "args in the table's ranges, xor proved (M4i)"),
+    ("table-semantics", "via mapping", "same, with mapped columns substituted"),
 ]
 BUS_RUNG_NOTE = {
     "trivial": "rung 1, canon mult = 0",
@@ -79,6 +86,7 @@ BUS_RUNG_NOTE = {
     "evaluated": "rung 3, table row (not PcLookup)",
     "evaluated-program": "rung 3, PcLookup row; trusts the dump's block as the program",
     "congruence": "rung 4, PolySolver implies_equal",
+    "table-semantics": "rung 5, PolySolver interval + implies_equal",
 }
 
 LEGEND = """\

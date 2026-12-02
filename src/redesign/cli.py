@@ -60,6 +60,27 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="do not evaluate PcLookups against the block's own instructions",
     )
+    c.add_argument(
+        "--no-nowrap-pins",
+        action="store_true",
+        help="skip rule S' (pin the summands of a ranged sum that cannot wrap to 0)",
+    )
+    c.add_argument(
+        "--no-lookup-ranges",
+        action="store_true",
+        help="take no ranges from the reference's own range and bitwise lookups"
+        " (constant nonzero multiplicity, bare columns)",
+    )
+    c.add_argument(
+        "--no-lookup-facts",
+        action="store_true",
+        help="add no polynomial facts from the reference's bitwise and range lookups (M4i)",
+    )
+    c.add_argument(
+        "--no-table-rung",
+        action="store_true",
+        help="do not discharge lookups by table semantics (ranges, xor identities; M4i)",
+    )
     c.add_argument("--root", type=Path, help="dump root (default: powdr-dumps)")
     c.add_argument("--json", action="store_true", help="machine-readable output")
     c.add_argument("-v", "--verbose", action="store_true", help="list every obligation")
@@ -93,6 +114,27 @@ def _build_parser() -> argparse.ArgumentParser:
         "--no-trust-program",
         action="store_true",
         help="do not evaluate PcLookups against the block's own instructions",
+    )
+    s.add_argument(
+        "--no-nowrap-pins",
+        action="store_true",
+        help="skip rule S' (pin the summands of a ranged sum that cannot wrap to 0)",
+    )
+    s.add_argument(
+        "--no-lookup-ranges",
+        action="store_true",
+        help="take no ranges from the reference's own range and bitwise lookups"
+        " (constant nonzero multiplicity, bare columns)",
+    )
+    s.add_argument(
+        "--no-lookup-facts",
+        action="store_true",
+        help="add no polynomial facts from the reference's bitwise and range lookups (M4i)",
+    )
+    s.add_argument(
+        "--no-table-rung",
+        action="store_true",
+        help="do not discharge lookups by table semantics (ranges, xor identities; M4i)",
     )
     s.add_argument(
         "--pass",
@@ -269,6 +311,10 @@ def _sweep(args, directions) -> int:
                 use_one_hot=not args.no_one_hot,
                 use_case_split=not args.no_case_split,
                 trust_program=not args.no_trust_program,
+                use_nowrap_pins=not args.no_nowrap_pins,
+                use_lookup_ranges=not args.no_lookup_ranges,
+                use_lookup_facts=not args.no_lookup_facts,
+                use_table_rung=not args.no_table_rung,
                 passes=args.passes,
                 on_pair=record if db else None,
             )
@@ -358,6 +404,10 @@ def main(argv: list[str] | None = None) -> int:
             not args.no_one_hot,
             not args.no_case_split,
             not args.no_trust_program,
+            not args.no_nowrap_pins,
+            not args.no_lookup_ranges,
+            not args.no_lookup_facts,
+            not args.no_table_rung,
         )
     except (ResolveError, FileNotFoundError, MissingDefinition) as exc:
         print(f"redesign: {type(exc).__name__}: {exc}", file=sys.stderr)

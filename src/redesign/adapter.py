@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from src.polysolver import Expr, PolySolver, VarTable
 
-from .circuit import Circuit, byte_ranges
+from .circuit import Circuit, byte_ranges, lookup_ranges
+from .tables import lookup_facts
 
 HINT_TAG = "hint:"  # tag prefix of powdr's substitutions, in verdicts and solved_log
 
@@ -17,6 +18,9 @@ def reference_solver(
     constants: bool = False,
     one_hot: bool = True,
     case_split: bool = True,
+    nowrap_pins: bool = True,
+    use_lookup_ranges: bool = True,
+    use_lookup_facts: bool = True,
 ) -> PolySolver:
     """Premises and ranges from the reference side only (the polarity rule).
 
@@ -30,7 +34,14 @@ def reference_solver(
     again when something it reads changes. A hint rejected in the end costs
     completeness only. With ``case_split``, a hint about a variable with
     three values that the check cannot decide gets a case split over the
-    variable's group (rule C).
+    variable's group (rule C). With ``nowrap_pins``, a premise that is a sum
+    of ranged variables that cannot wrap pins each of them to 0 (rule S').
+    ``use_lookup_ranges`` also takes ranges from the reference's own range
+    and bitwise lookups with a constant nonzero multiplicity: such a lookup
+    is part of the reference circuit, so it holds for every witness.
+    ``use_lookup_facts`` adds the polynomial identities of the reference's
+    bitwise and range lookups (tables.lookup_facts, M4i), gated by their
+    multiplicity, as premises.
     """
     s = PolySolver(
         table,
@@ -38,12 +49,25 @@ def reference_solver(
         constants=constants,
         one_hot=one_hot,
         case_split=case_split,
+        nowrap_pins=nowrap_pins,
     )
     for i, c in enumerate(ref.constraints):
         s.add_premise(c, tag=f"{ref.label}:c{i}")
     if use_ranges:
         for x, lo, hi in byte_ranges(ref):
             s.add_range(x, lo, hi, tag=f"{ref.label}:bytes:{x}")
+    if use_lookup_ranges:
+        for x, lo, hi in lookup_ranges(ref):
+            s.add_range(x, lo, hi, tag=f"{ref.label}:lookup:{x}")
+    if use_lookup_facts:
+
+        def is_bit(e: Expr) -> bool:  # by the ranges and premises so far
+            iv = s.interval(e)
+            return iv is not None and iv[1] <= 1
+
+        for j, bi in enumerate(ref.stateless):
+            for k, e in enumerate(lookup_facts(bi, s.p, is_bit)):
+                s.add_premise(e, tag=f"{ref.label}:b{j}:fact{k}")
     s.propagate()
     if hints:
         s.add_solved_all([(x, t, f"{HINT_TAG}{x}") for x, t in hints])
