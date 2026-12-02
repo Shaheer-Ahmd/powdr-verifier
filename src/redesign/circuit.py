@@ -143,23 +143,6 @@ def interaction_columns(bi: dict) -> set[str]:
     return set().union(*(variables(e) for e in [bi["mult"], *bi["args"]]))
 
 
-def byte_ranges(c: Circuit, p: int = BABYBEAR) -> list[tuple[str, int, int]]:
-    """Data limbs of memory receives are bytes (the MEMORY_RECV_BYTES consequence).
-
-    Only receives with constant multiplicity -1 and limbs that are bare
-    columns count; a gated receive is skipped, which costs completeness only.
-    """
-    out: dict[str, tuple[str, int, int]] = {}
-    for bi in c.bus_interactions:
-        # Dumps spell -1 both as p - 1 and as ["-", 1].
-        if bi["id"] == MEMORY_BUS and _const_value(bi["mult"], p) == p - 1:
-            # args are [address_space, pointer, data..., timestamp]
-            for limb in bi["args"][2:-1]:
-                if isinstance(limb, str):
-                    out[limb] = (limb, 0, 255)
-    return list(out.values())
-
-
 def _const_value(e: Expr, p: int) -> int | None:
     """The value in [0, p) of an expression with no variables, else None."""
     if isinstance(e, bool):

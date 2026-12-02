@@ -1,8 +1,10 @@
 """Mapping and sweep on real guest-keccak dumps, plus a synthetic mapping gap."""
 import pytest
 
+from src.polysolver import VarTable
+from src.redesign.adapter import reference_solver
 from src.redesign.check import check, check_step
-from src.redesign.circuit import Circuit, byte_ranges, load_step, substitute
+from src.redesign.circuit import Circuit, load_step, substitute
 from src.redesign.mapping import MissingDefinition
 from src.redesign.sweep import hint_form
 
@@ -52,9 +54,10 @@ def test_is_zero_completeness(block):
 
 @pytest.mark.parametrize("block", IS_ZERO[:2])
 def test_is_zero_completeness_without_nowrap_pins(block):
-    # Without rule S' the fork for sum a = 0 cannot pin the bytes, so the
-    # quotient's zero case stays open. Rule L needs no ranges.
-    (cmp,) = check("keccak", block, "008", "009", ("completeness",), use_nowrap_pins=False)
+    # Without rules S' and IB the fork for sum a = 0 cannot pin the bytes, so
+    # the quotient's zero case stays open. Rule L needs no ranges.
+    (cmp,) = check("keccak", block, "008", "009", ("completeness",), use_nowrap_pins=False,
+                   use_integer_bounds=False)
     assert [o.reason for o in _by_rung(cmp, "undecided")] == ["quotient case not proved"]
     assert len(_by_rung(cmp, "sum")) == 1
 
@@ -109,10 +112,10 @@ def test_opcode_flags_pinned_by_one_hot(one_hot, hints, undecided):
     # solver pass: the opcode flags follow only from booleanity, the sum of
     # the flags and the opcode selector together. The pass pins them before
     # the hints (which then agree), and the pins ungate the timestamp checks.
-    # What stays undecided is in the shift chip. Rule C is left out: it pins
-    # the load/store flags too.
+    # What stays undecided is in the shift chip. Rules C and IB are left out:
+    # C pins the load/store flags too, and IB reads the selector as a sum.
     (cmp,) = check("keccak", "2100224", "002", "003", ("completeness",),
-                   use_one_hot=one_hot, use_case_split=False)
+                   use_one_hot=one_hot, use_case_split=False, use_integer_bounds=False)
     assert (cmp.hints_accepted, cmp.hints_rejected) == hints
     assert cmp.counts("constraint")["undecided"] == undecided
     assert (cmp.pinned > 0) == one_hot
@@ -129,8 +132,9 @@ def test_load_store_flags_pinned_by_rule_c(case_split, hints, undecided):
     # instance pins the flags; the data hints then follow by rule N, and with
     # them the lookups. Without rule C the 96 PcLookups still hold: their
     # arguments are constants in After, and rows of the block's program.
+    # Rule IB is left out: it decides some of the flag sums by itself.
     (cmp,) = check("keccak", "2099828", "002", "003", ("completeness",),
-                   use_case_split=case_split)
+                   use_case_split=case_split, use_integer_bounds=False)
     assert (cmp.hints_accepted, cmp.hints_rejected) == hints
     assert (cmp.counts("constraint")["undecided"],
             cmp.counts("bus").get("undecided", 0)) == undecided
@@ -140,8 +144,9 @@ def test_load_store_flags_pinned_by_rule_c(case_split, hints, undecided):
 def test_load_store_flags_two_fits_agree_on():
     # 2099796 solver pass, instance 3: two flag combinations fit, (1, 0, 1, 0)
     # and (1, 1, 0, 0), both with is_load = 0. Rule C pins f0, f3 and is_load,
-    # which agree, and not f1 or f2; powdr hints exactly those three.
-    (cmp,) = check("keccak", "2099796", "002", "003", ("completeness",))
+    # which agree, and not f1 or f2; powdr hints exactly those three. Rule IB
+    # is left out: it decides 4 of the 6 constraints rule C leaves.
+    (cmp,) = check("keccak", "2099796", "002", "003", ("completeness",), use_integer_bounds=False)
     # The one lookup rule C leaves is a PcLookup, a row of the block's program.
     assert (cmp.counts("constraint")["undecided"], cmp.counts("bus")["undecided"]) == (6, 0)
     assert cmp.counts("bus")["evaluated-program"] == 1  # the rest go by congruence
@@ -156,8 +161,10 @@ def test_soundness_opposite_polarity_is_normalized():
 
 def test_byte_ranges_are_bare_receive_limbs():
     after = load_step("keccak", "2106332", "009")
-    names = {x for x, _, _ in byte_ranges(after)}
-    assert {"a__0_3@105", "a__3_3@108"} <= names
+    s = reference_solver(VarTable(), after)
+    for x in ("a__0_3@105", "a__3_3@108"):
+        assert s.interval(x)[:2] == (0, 255)
+    assert reference_solver(VarTable(), after, use_ranges=False).interval("a__0_3@105") is None
 
 
 @pytest.mark.parametrize(
@@ -180,3 +187,13 @@ def test_substitute_does_not_mutate():
     e = [["x", "*", "y"], "+", ["-", "x"]]
     assert substitute(e, {"x": 3}) == [[3, "*", "y"], "+", ["-", 3]]
     assert e == [["x", "*", "y"], "+", ["-", "x"]]
+
+
+def test_beq_against_x0_needs_the_x0_fact():
+    # 2099556 solver pass: a beq against x0. Its rs2 receive is active once
+    # the program pins the opcode, and reads x0, so its limbs are 0 (trusted:
+    # x0 is never written). Before's comparison then reads as After's.
+    (cmp,) = check("keccak", "2099556", "002", "003", ("completeness",))
+    assert cmp.verified
+    (off,) = check("keccak", "2099556", "002", "003", ("completeness",), trust_x0=False)
+    assert off.counts("constraint")["undecided"] == 5

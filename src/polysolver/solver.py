@@ -15,7 +15,9 @@ rule I, and then decided in each case.
 The store:
 - P: premises, polynomials each read as "= 0" (add_premise). Trusted.
 - R: ranges lo <= x <= hi on the integer representative of x (add_range).
-  Trusted.
+  Trusted. A range on an expression e (add_range_of) is kept as a fresh
+  variable r with the premise r - e and the range on r: r is a name for e,
+  so every model extends by r := e.
 - Dom: per variable, lo <= x <= hi and optionally a finite set of values,
   with tags naming the premises, ranges and solved equations it rests on.
 - Sol: solved equations x = t, from a checked equation (add_solved) or
@@ -56,6 +58,17 @@ Rules that add to the store, each a local implication:
   hold. A premise over ranged variables that reads as a sum of non-negative
   terms whose integer value cannot reach p gives a_i = 0 for each linear
   term, and x = -t/w for each square (w*x + t)^2 over one variable.
+- IB (integer bounds): a linear premise over ranged variables that
+  cannot wrap around p is an equation between integers, and each of its
+  terms is then bounded by the others. Example: c0 + 256*c1 + 65536*c2 =
+  16776736 with c0, c1 bytes and c2 in {0, 255}. The left side is at most
+  16777215 < p, so the equation holds over the integers, and its digits
+  follow: c2 = 255, then c1 = 254, then c0 = 32. In general: read each
+  coefficient as a small signed integer; over the ranges the sum lies in
+  some [lo, hi]; if -p < lo and hi < p, the only multiple of p in there is
+  0, so the integer sum is 0. A one-hot group's members count as one term
+  whose value is the weight of the member that is on, so a member whose
+  weight cannot fit is 0.
 - Collapse: a domain with one value v gives x = v, which goes into Sol.
 - Checked equation: x = t (add_solved) goes into Sol only once rule N or S
   proves x - t.
@@ -129,9 +142,10 @@ Triggers, which are scheduling only:
 - The work list (_run_queue), run by propagate() and add_solved_all. It
   holds premises and equations, and empties the premises before each
   equation check:
-  - premises: D, O and S' on every premise whose reading changed: added,
-    rewritten by a substitution, or with a variable newly ranged, newly in
-    [0, 1] or in a new group.
+  - premises: D, O, S' and IB on every premise whose reading changed:
+    added, rewritten by a substitution, or with a variable newly ranged,
+    newly in [0, 1] or in a new group; with IB on, also with a variable
+    whose domain narrowed in any way.
   - equations: checked by N and S, lowest index first. If x - t is Unknown
     and x is unsolved with a set of case_split_trigger values (a policy:
     the caller's, 3 by default), C searches x's group;
@@ -145,7 +159,9 @@ Termination: domains only shrink and a variable is substituted at most
 once, so there are finitely many changes. Each one puts a waiting
 equation back at most once, and an accepted one is done, so the work list
 runs empty. C runs at most once per check, within CASE_SPLIT_GROUP_CAP
-cases and CASE_SPLIT_NODE_CAP values tried.
+cases and CASE_SPLIT_NODE_CAP values tried. IB may narrow a range by
+only 1 at a time, back and forth along a chain of premises, so it
+narrows from one premise at most INTEGER_BOUNDS_CAP times.
 """
 
 from __future__ import annotations
@@ -176,6 +192,15 @@ FORK_PREMISE_CAP = 200
 QUOTIENT_CAP = 3
 # Rule I splits on each open guard: at most this many forks deep.
 COND_CAP = 6
+# Rule IB narrows domains from one premise at most this many times. Each
+# narrowing queues the premises over that variable again, so a chain of
+# premises can pass narrowings back and forth.
+INTEGER_BOUNDS_CAP = 64
+
+
+def _signed(c: int, p: int) -> int:
+    """The integer in (-p/2, p/2) congruent to the field value ``c``."""
+    return c - p if c > p // 2 else c
 
 
 class UndefinedVariable(LookupError):
@@ -288,6 +313,31 @@ class _Domain(NamedTuple):
     tags: list[str]  # the premises and ranges it rests on
 
 
+class _SumTerm(NamedTuple):
+    """One term of rule IB's integer sum, and the interval its integer value lies in.
+
+    A variable term w * x has ``weights`` {x: w} and ``group`` None; its
+    value lies between w * x.lo and w * x.hi. A group term is the part
+    sum w_m * m of the sum over the members of a one-hot group (``group``
+    is the group's premise id; a member not in the sum has weight 0).
+    Exactly one member is 1, so its value is that member's weight.
+    """
+
+    weights: dict[Var, int]  # signed integers
+    group: int | None
+    lo: int
+    hi: int
+
+
+class _IntegerSum(NamedTuple):
+    """A premise read by rule IB as an integer: const + the terms' values."""
+
+    const: int
+    terms: list[_SumTerm]
+    lo: int  # const + the terms' lo: the least value the sum can take
+    hi: int  # const + the terms' hi: the greatest
+
+
 @dataclass
 class _Premise:
     """One premise, kept as given. Its expansion is computed only when needed."""
@@ -342,6 +392,7 @@ class PolySolver:
         case_split: bool = True,
         case_split_trigger: int = 3,
         nowrap_pins: bool = True,
+        integer_bounds: bool = True,
     ):
         # Rule O's group part needs n < p for a sum of n variables. A key has
         # at most max_terms terms, so this makes it hold.
@@ -357,6 +408,7 @@ class PolySolver:
         self._use_constants, self._use_one_hot = constants, one_hot
         self._use_case_split = case_split
         self._use_nowrap_pins = nowrap_pins  # rule S'
+        self._use_integer_bounds = integer_bounds  # rule IB
         # Rule C's policy: which equations start a search (x has a set of
         # this many values). The search itself takes any finite sets.
         self.case_split_trigger = case_split_trigger
@@ -412,6 +464,9 @@ class PolySolver:
         self.case_split_unsat = 0  # searches with no fit: the premises contradict each other
         self.case_split_seconds = 0.0  # its own time
         self.nowrap_pins = 0  # variables rule S' pinned
+        self.integer_bound_narrowings = 0  # domains rule IB narrowed
+        self.integer_bound_contradictions = 0  # premises IB found to have no model
+        self._integer_bound_rounds: dict[int, int] = defaultdict(int)  # per premise, for the cap
         self.forks = 0  # child solvers made for rules Q and I
         # Inverse atoms (poly.py): I -> the monic polynomial D it is the
         # inverse of, and D's zero key -> I. A definition only: it says
@@ -461,6 +516,30 @@ class PolySolver:
         (v,) = self._declared_vars(x, "range")
         self._narrow_domain(v, lo, hi, [tag])
         self._substitute_pins()
+
+    def add_range_of(self, e: Expr, lo: int, hi: int, tag: str) -> str:
+        """Assert ``lo <= e <= hi`` for an expression; return the name that holds the range.
+
+        A bare name gets the range itself (add_range). Otherwise a fresh
+        variable r, named after ``tag``, is declared with the premise
+        r - e = 0 and the range lo <= r <= hi, both under ``tag``. r is a
+        name for e: every model extends by r := e, so the premise removes
+        no model, and the range on r is the caller's fact about e. Rules
+        read it like any premise and range; rule IB, e.g., narrows e's
+        variables from it. Queries never mention r (it is not the caller's).
+        """
+        if isinstance(e, str):
+            self.add_range(e, lo, hi, tag)
+            return e
+        self._declared_vars(e, "range")  # e's variables must be the caller's
+        name = f"#range:{tag}"
+        v = self.table.var(name)
+        if v in self.declared:
+            raise ValueError(f"{name} is already declared")
+        self.declared = self.declared | {v}
+        self.add_premise([name, "-", e], tag)
+        self.add_range(name, lo, hi, tag)
+        return name
 
     def add_solved(self, x: str, t: Expr, tag: str) -> Verdict:
         """add_solved_all with the one equation ``x = t``."""
@@ -644,6 +723,8 @@ class PolySolver:
             self._requeue_premises_of([v])  # newly ranged: a sum over v may not wrap now
         elif lo >= 1 and (old is None or old.lo < 1) and self._in_fork():
             self._requeue_premises_of([v])  # newly nonzero: a factor of a premise may drop now
+        elif self._use_integer_bounds:
+            self._requeue_premises_of([v])  # any narrowing: a sum over v may narrow its other terms
         if self._waiting:  # rules S and C read domains
             self._wake(self._coi_premise_ids(v), (v,))
         if lo == hi and v not in self._solved:
@@ -664,7 +745,7 @@ class PolySolver:
                 self.pinned += 1
 
     def propagate(self) -> int:
-        """Apply rules D and O until nothing changes (_run_queue); return how many pinned."""
+        """Run the store rules (D, O, S', IB) until nothing changes; return how many pinned."""
         before = self.pinned + self.constants_solved
         self._run_queue()
         self.propagate_pins.append(self.pinned + self.constants_solved - before)
@@ -1679,6 +1760,7 @@ class PolySolver:
             self._use_case_split,
             self.case_split_trigger,
             self._use_nowrap_pins,
+            self._use_integer_bounds,
         )
         child.declared = self.declared
         child._inverse_of, child._atom_for = self._inverse_of, self._atom_for
@@ -1779,10 +1861,10 @@ class PolySolver:
             out = term if out == 0 and not isinstance(out, list) else [out, "+", term]
         return out
 
-    # ------------------------------------------------------------ rules D, O and S'
+    # ------------------------------------------------------------ rules D, O, S' and IB
 
     def _propagate_premise(self, i: int) -> None:
-        """Read premise i under the solved equations, and apply rule D, or O and S'."""
+        """Read premise i under the solved equations, and apply rule D, or O, S' and IB."""
         vs = self._vars_now(i)
         if len(vs) == 1:
             self._rule_d(i, *vs)
@@ -1791,8 +1873,169 @@ class PolySolver:
             self._rule_d_nonzero(i)
         if vs and self._use_one_hot and all(self._in_01(v) for v in vs):
             self._rule_o(i)
-        if vs and self._use_nowrap_pins and all(v in self._domains for v in vs):
+        ranged = vs and all(v in self._domains for v in vs)
+        if ranged and self._use_nowrap_pins:
             self._rule_s_pins(i)
+        if ranged and self._use_integer_bounds:
+            self._rule_ib(i)
+
+    def _rule_ib(self, i: int) -> None:
+        """Rule IB: read linear premise i as an integer equation, and narrow its variables.
+
+        Example: x + 2y - 5 = 0 with x in [0, 3] and y in [0, 255]. As an
+        integer, x + 2y - 5 lies in [-5, 508], well inside (-p, p), and it
+        is a multiple of p (it is 0 in F_p), so it is 0. Then 2y = 5 - x
+        lies in [2, 5], so y is in [1, 2]. The premise is queued again, and
+        now x = 5 - 2y lies in [1, 3].
+
+        The steps:
+        1. _integer_sum reads the premise as an integer sum: each
+           coefficient becomes a small signed integer, and each term's value
+           lies in an interval read off the domains, so the sum lies in
+           [lo, hi]. The integer sum is congruent to the premise, so it is
+           a multiple of p. If -p < lo and hi < p, that multiple is 0 (Lean:
+           rule_IB). If 0 is not even in [lo, hi], no model has the
+           premises (a contradiction): nothing is used.
+        2. The sum being 0, each term equals minus the other terms, which
+           lie in [lo - term.lo, hi - term.hi]. So the term lies in
+           [term.hi - hi, term.lo - lo] (term_bounds).
+        3. _narrow_term makes that a domain: for w * x, x's range divided
+           by w, rounded inwards (rule_IB_narrow); for a group term, the
+           members whose weight is outside the bound are 0.
+
+        One-hot groups (rule O's) make shift amounts work: in
+        32 q + bit + 8 limb = 31 with q in [0, 7], bit = sum_i i * b_i and
+        limb = sum_j j * l_j over one-hot markers, step 2 gives q = 0, then
+        8 limb in [24, 31], so l_3 = 1, then bit = 7, so b_7 = 1.
+
+        Every narrowing goes through _narrow_domain, tagged with the
+        premise, the groups used and the domains read, and queues the
+        premises over the variable again: that is how a narrowing passes
+        along a chain of premises. At most INTEGER_BOUNDS_CAP narrowing
+        rounds per premise (a policy).
+        """
+        lin = self._linear(self._premise_key(i))
+        if lin is None or len(lin[0]) < 2:
+            return  # not linear, or one variable (rule D's)
+        if self._integer_bound_rounds[i] >= INTEGER_BOUNDS_CAP:
+            return
+        coeffs, c0 = lin
+        if any(x not in self._domains for x in coeffs):
+            return
+        groups = self._ib_groups(i, coeffs) if self._use_one_hot else []
+        total = self._integer_sum(coeffs, c0, groups)
+        if total is None:
+            return  # it may wrap around p
+        if not total.lo <= 0 <= total.hi:
+            self.integer_bound_contradictions += 1
+            return
+        read = set(coeffs).union(*(members for _, members in groups))
+        tags = self._premise_tags(i) + [t for g, _ in groups for t in self._premise_tags(g)]
+        tags += self._domain_tags(sorted(read, key=self.table.name))
+        narrowed = False
+        for term in total.terms:
+            # term = -(the other terms), and those lie in [total.lo - term.lo, total.hi - term.hi].
+            changed = self._narrow_term(term, term.hi - total.hi, term.lo - total.lo, tags)
+            if changed is None:
+                self.integer_bound_contradictions += 1
+                return
+            narrowed |= changed
+        if narrowed:
+            self._integer_bound_rounds[i] += 1
+
+    def _narrow_term(self, term: _SumTerm, lo: int, hi: int, tags: list[str]) -> bool | None:
+        """Narrow the domains so that rule IB's ``term`` lies in [lo, hi]: True if any changed.
+
+        None if no value fits (the premises contradict each other); then
+        nothing is narrowed.
+        """
+        if term.group is None:
+            ((x, w),) = term.weights.items()
+            # w * x in [lo, hi]: x in [lo / w, hi / w], rounded inwards
+            # (with the ends swapped if w < 0).
+            if w < 0:
+                w, lo, hi = -w, -hi, -lo
+            d = self._domains[x]
+            new_lo, new_hi = max(d.lo, -(-lo // w)), min(d.hi, hi // w)  # ceil, floor
+            if new_lo > new_hi:
+                return None
+            changed = self._narrow_domain(x, new_lo, new_hi, tags)
+            self.integer_bound_narrowings += changed
+            return changed
+        # A group term is the weight of the member that is 1: that member's
+        # weight is in [lo, hi], and every other member is 0.
+        can_be_on = [m for m in term.weights if self._domains[m].hi >= 1]
+        fits = [m for m in can_be_on if lo <= term.weights[m] <= hi]
+        if not fits:
+            return None
+        changed = False
+        for m in can_be_on:
+            if m not in fits:
+                changed |= self._narrow_domain(m, 0, 0, tags)
+        if len(fits) == 1:
+            changed |= self._narrow_domain(fits[0], 1, 1, tags)
+        self.integer_bound_narrowings += changed
+        return changed
+
+    def _ib_groups(self, i: int, coeffs: dict[Var, int]) -> list[tuple[int, list[Var]]]:
+        """The one-hot groups whose members rule IB counts as one term in premise i.
+
+        Returns [(the group's premise id, its members)]. A group counts if
+        two or more of its members are in premise i, it is not premise i
+        itself, and it is still a group when re-read now, as rule O's
+        selector part does (unit weights, sum 1, every member in [0, 1]).
+        Groups must not share members: the first, lowest id, is taken.
+        """
+        out: list[tuple[int, list[Var]]] = []
+        taken: set[Var] = set()
+        for g in sorted({g for x in coeffs for g in self._group_index.get(x, ())} - {i}):
+            group = self._linear(self._premise_key(g))
+            if group is None or group[1] != self.p - 1 or not self._is_group(*group):
+                continue
+            members = sorted(group[0], key=self.table.name)
+            if len(coeffs.keys() & group[0].keys()) < 2 or taken.intersection(members):
+                continue
+            out.append((g, members))
+            taken.update(members)
+        return out
+
+    def _integer_sum(
+        self, coeffs: dict[Var, int], c0: int, groups: list[tuple[int, list[Var]]] = ()
+    ) -> _IntegerSum | None:
+        """The premise c0 + sum c_x * x read as an integer sum that cannot wrap around p, or None.
+
+        Each field value is read as the integer in (-p/2, p/2) congruent to
+        it (_signed), so the integer sum is congruent to the premise. Small
+        coefficients may need a scaling first: x/2 + y/2 - 3 reads with
+        huge integers, but times 2 it is x + y - 6. So the premise is also
+        read times -1 and times the inverse of each coefficient, and the
+        reading whose interval [lo, hi] is narrowest is kept, if it lies
+        within (-p, p). (Ties go to the smallest multiplier, so the choice
+        is deterministic.) The members of ``groups`` form one term each;
+        a group none of whose members can be 1 is a contradiction: None.
+        """
+        p = self.p
+        grouped = {m for _, members in groups for m in members}
+        best = None
+        for k in sorted({1, p - 1} | {pow(c, p - 2, p) for c in coeffs.values()}):
+            terms = []
+            for x, c in coeffs.items():
+                if x not in grouped:
+                    w, d = _signed(c * k % p, p), self._domains[x]
+                    ends = (w * d.lo, w * d.hi)
+                    terms.append(_SumTerm({x: w}, None, min(ends), max(ends)))
+            for g, members in groups:
+                weights = {m: _signed(coeffs.get(m, 0) * k % p, p) for m in members}
+                on = [weights[m] for m in members if self._domains[m].hi >= 1]
+                if not on:
+                    return None
+                terms.append(_SumTerm(weights, g, min(on), max(on)))
+            const = _signed(c0 * k % p, p)
+            lo = const + sum(t.lo for t in terms)
+            hi = const + sum(t.hi for t in terms)
+            if -p < lo and hi < p and (best is None or hi - lo < best.hi - best.lo):
+                best = _IntegerSum(const, terms, lo, hi)
+        return best
 
     def _rule_s_pins(self, i: int) -> None:
         """Rule S' on premise i, whose variables are all ranged: pin the one-variable terms.

@@ -66,6 +66,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="skip rule S' (pin the summands of a ranged sum that cannot wrap to 0)",
     )
     c.add_argument(
+        "--no-integer-bounds",
+        action="store_true",
+        help="skip rule IB (a linear premise over ranged variables that cannot wrap"
+        " narrows their ranges)",
+    )
+    c.add_argument(
         "--no-lookup-ranges",
         action="store_true",
         help="take no ranges from the reference's own range and bitwise lookups"
@@ -80,6 +86,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--no-table-rung",
         action="store_true",
         help="do not discharge lookups by table semantics (ranges, xor identities; M4i)",
+    )
+    c.add_argument(
+        "--no-trust-x0",
+        action="store_true",
+        help="do not trust that register x0 reads 0 (powdr's optimizer assumes it)",
     )
     c.add_argument(
         "--no-trust-execution",
@@ -139,6 +150,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="skip rule S' (pin the summands of a ranged sum that cannot wrap to 0)",
     )
     s.add_argument(
+        "--no-integer-bounds",
+        action="store_true",
+        help="skip rule IB (a linear premise over ranged variables that cannot wrap"
+        " narrows their ranges)",
+    )
+    s.add_argument(
         "--no-lookup-ranges",
         action="store_true",
         help="take no ranges from the reference's own range and bitwise lookups"
@@ -153,6 +170,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--no-table-rung",
         action="store_true",
         help="do not discharge lookups by table semantics (ranges, xor identities; M4i)",
+    )
+    s.add_argument(
+        "--no-trust-x0",
+        action="store_true",
+        help="do not trust that register x0 reads 0 (powdr's optimizer assumes it)",
     )
     s.add_argument(
         "--no-trust-execution",
@@ -356,6 +378,8 @@ def _sweep(args, directions) -> int:
                 use_program_facts=not args.no_program_facts,
                 use_recipe_witness=not args.no_recipe_witness,
                 passes=args.passes,
+                use_integer_bounds=not args.no_integer_bounds,
+                trust_x0=not args.no_trust_x0,
                 on_pair=record if db else None,
             )
         except (ResolveError, FileNotFoundError):
@@ -451,6 +475,8 @@ def main(argv: list[str] | None = None) -> int:
             not args.no_trust_execution,
             not args.no_program_facts,
             not args.no_recipe_witness,
+            use_integer_bounds=not args.no_integer_bounds,
+            trust_x0=not args.no_trust_x0,
         )
     except (ResolveError, FileNotFoundError, MissingDefinition) as exc:
         print(f"redesign: {type(exc).__name__}: {exc}", file=sys.stderr)

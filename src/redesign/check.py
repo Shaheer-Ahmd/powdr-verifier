@@ -48,6 +48,8 @@ def check_step(
     trust_execution: bool = True,
     use_program_facts: bool = True,
     use_recipe_witness: bool = True,
+    use_integer_bounds: bool = True,
+    trust_x0: bool = True,
 ) -> list[Report]:
     """Completeness: Before is the reference. Soundness: After is.
 
@@ -55,13 +57,14 @@ def check_step(
     table (see sweep's evaluated-program rung, and program facts as
     premises); None evaluates no PcLookup and gives no program facts.
     ``entry_pc`` and ``trust_execution``: the APC execution assumption
-    (execution.py), on both sides alike.
+    (execution.py), on both sides alike; ``trust_x0``: register x0 reads 0.
     """
     trusted = dict(
         entry_pc=entry_pc,
         trust_execution=trust_execution,
         program=program,
         use_program_facts=use_program_facts,
+        trust_x0=trust_x0,
     )
     table = VarTable()  # one per step, shared by both directions
     reports = []
@@ -74,6 +77,7 @@ def check_step(
             use_nowrap_pins,
             use_lookup_ranges,
             use_lookup_facts,
+            integer_bounds=use_integer_bounds,
             **trusted,
         )
         m = completeness_mapping(before, after, subs)
@@ -89,6 +93,7 @@ def check_step(
             nowrap_pins=use_nowrap_pins,
             use_lookup_ranges=use_lookup_ranges,
             use_lookup_facts=use_lookup_facts,
+            integer_bounds=use_integer_bounds,
             **trusted,
         )
         # Before's copy of a shared column that gets its first is_new = false
@@ -122,6 +127,8 @@ def check(
     trust_execution: bool = True,
     use_program_facts: bool = True,
     use_recipe_witness: bool = True,
+    use_integer_bounds: bool = True,
+    trust_x0: bool = True,
 ) -> list[Report]:
     before = load_step(group, block, step_from, root)
     after = load_step(group, block, step_to, root)
@@ -145,4 +152,6 @@ def check(
         trust_execution,
         use_program_facts,
         use_recipe_witness,
+        use_integer_bounds=use_integer_bounds,
+        trust_x0=trust_x0,
     )

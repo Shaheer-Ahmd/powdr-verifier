@@ -240,3 +240,79 @@ def test_conditional_mult_is_decided_case_by_case():
 def test_conditional_mult_with_a_wrong_definition_is_not_proved():
     s, bi, defs = one_limb_comparator(flag_if_one=True)
     assert L.prove(s, bi, defs) is None
+
+
+# ------------------------------------------------------------ memory (trusted)
+
+
+def receive(data, mult=("-", 1), aspace=2, ptr="ptr"):
+    """A memory interaction [address_space, pointer, data..., timestamp]."""
+    m = list(mult) if isinstance(mult, tuple) else mult
+    return {"id": L.MEMORY_BUS, "mult": m, "args": [aspace, ptr, *data, "ts"]}
+
+
+def test_memory_cases_need_a_receive():
+    _consts = L._value(solver(["a", "b", "m", "ptr", "ts"]))  # constants only: nothing is known
+    assert [c.name for c in L.memory_cases(receive(["a", "b"], mult=P - 1), _consts)] == ["recv-bytes"]
+    assert L.memory_cases(receive(["a"], mult=1), _consts) == []  # a send
+    assert L.memory_cases(receive(["a"], mult="m"), _consts) == []  # not known to be -1
+    (c,) = L.memory_cases(receive(["a", "b"]), _consts)
+    assert not c.exact and c.row == (Bounded("a", 255), Bounded("b", 255))
+
+
+def test_gated_receive_gives_bytes_once_its_flag_is_pinned():
+    # mult = -f: the receive is active only where the opcode flag f is 1.
+    s = solver(["a", "b", "f"])
+    L.assume(s, "r", [], memory=[receive(["a", "b"], mult=["-", "f"])])
+    assert s.interval("a") is None  # f unknown: no range
+    t = solver(["a", "b", "f"], premises=[["f", "-", 1]])
+    L.assume(t, "r", [], memory=[receive(["a", "b"], mult=["-", "f"])])
+    assert t.interval("a")[:2] == (0, 255) and t.interval("b")[:2] == (0, 255)
+    u = solver(["a", "b", "f"], premises=[["f", "-", 1]])
+    L.assume(u, "r", [], memory=[receive(["a", "b"], mult=["-", "f"])], memory_ranges=False)
+    assert u.interval("a") is None
+
+
+def test_a_fact_from_a_lookup_activates_a_receive():
+    # The PcLookup's program row pins the flag, which makes the receive active.
+    s = solver(["op", "f", "a"], premises=[["f", "-", "op"]])
+    L.assume(s, "r", [lookup(L.PC_LOOKUP, 100, "op", mult=1)], program={100: (1,)},
+             memory=[receive(["a"], mult=["-", "f"])])
+    assert s.interval("a")[:2] == (0, 255)
+
+
+def test_x0_reads_zero_only_when_trusted():
+    consts = L._value(solver(["a", "b", "ts"]))
+    x0 = receive(["a", "b"], aspace=L.REGISTER_AS, ptr=0)
+    assert [c.name for c in L.memory_cases(x0, consts)] == ["recv-bytes"]
+    assert [c.name for c in L.memory_cases(x0, consts, trust_x0=True)] == ["recv-bytes", "x0"]
+    # Another register, or x0's pointer in memory (address space 2): bytes only.
+    for other in (receive(["a"], aspace=L.REGISTER_AS, ptr=4), receive(["a"], aspace=2, ptr=0)):
+        assert [c.name for c in L.memory_cases(other, consts, trust_x0=True)] == ["recv-bytes"]
+
+
+def test_gated_x0_receive_gives_zero_data():
+    # beq against x0: the receive of rs2 = x0 is active once the flag is pinned.
+    s = solver(["a", "b", "f"], premises=[["f", "-", 1]])
+    L.assume(s, "r", [], memory=[receive(["a", "b"], mult=["-", "f"], aspace=1, ptr=0)],
+             trust_x0=True)
+    assert s.implies("a").__class__.__name__ == "Implied"
+    assert any(":x0:" in t for t in s.implies("b").solved)
+    t = solver(["a", "b", "f"], premises=[["f", "-", 1]])
+    L.assume(t, "r", [], memory=[receive(["a", "b"], mult=["-", "f"], aspace=1, ptr=0)])
+    assert t.implies("a").__class__.__name__ == "Unknown"
+
+
+def test_a_range_check_on_an_expression_gives_a_named_range():
+    # [x + 2y, 3]: no column holds x + 2y, so a fresh name does; rule IB then
+    # narrows x and y from it.
+    s = solver(["x", "y"], ranges=[("x", 255), ("y", 255)])
+    L.assume(s, "r", [lookup(L.VARIABLE_RANGE_CHECKER, ["x", "+", [2, "*", "y"]], 3)])
+    assert s.interval("y")[:2] == (0, 3) and s.interval("x")[:2] == (0, 7)
+    # Not for a gated lookup (a range cannot be gated), nor without lookup ranges.
+    t = solver(["x", "y", "m"], ranges=[("x", 255), ("y", 255)])
+    L.assume(t, "r", [lookup(L.VARIABLE_RANGE_CHECKER, ["x", "+", "y"], 3, mult="m")])
+    assert t.interval("x")[:2] == (0, 255)
+    u = solver(["x", "y"], ranges=[("x", 255), ("y", 255)])
+    L.assume(u, "r", [lookup(L.VARIABLE_RANGE_CHECKER, ["x", "+", "y"], 3)], ranges=False)
+    assert u.interval("x")[:2] == (0, 255)
