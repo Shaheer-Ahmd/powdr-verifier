@@ -6,6 +6,13 @@ Sources, in priority order:
   3. substitution  - ``_substitutions.json``, composed down to reference columns
   4. witness       - soundness only: read off a merged constraint, or one shared
                      term found by search
+  5. lookup-only   - soundness only: a constant for a column that only lookups
+                     mention: 0, else the root of a lookup argument
+  6. zero          - soundness only: 0 for a group the witness search could
+                     not map, kept if PolySolver then proves its constraints
+
+In soundness a derived recipe PolySolver cannot read (IfEqZero, QuotientOrZero)
+is skipped, so the column goes on to sources 3 to 6.
 
 Any mapping is sound: a poor choice can only make an obligation unprovable,
 never prove a wrong pass (``flip_quant``). So the heuristics here are free to
@@ -17,7 +24,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from src.polysolver import (
+    Defs,
     Expr,
+    Implied,
+    InvalidDefs,
     Opaque,
     PolySolver,
     find_uniform_witness,
@@ -26,12 +36,13 @@ from src.polysolver import (
 )
 
 from .circuit import (
+    STATELESS_BUSES,
     Circuit,
     interaction_columns,
     recipe_columns,
     substitute,
 )
-from .tables import VARIABLE_RANGE_CHECKER
+from .tables import bound, lookup_holds
 
 
 class MissingDefinition(Exception):
@@ -44,7 +55,8 @@ class Mapping:
 
     # Candidate-only column -> its term over reference columns.
     defs: dict[str, Expr | Opaque] = field(default_factory=dict)
-    # Column -> which source defined it ("derived", "substitution", "witness").
+    # Column -> which source defined it: "derived", "substitution", "witness",
+    # "zero witness", "lookup-only zero" or "lookup-only root".
     source: dict[str, str] = field(default_factory=dict)
     # Columns no source could define; their obligations stay undecided.
     unmapped: set[str] = field(default_factory=set)
@@ -81,26 +93,27 @@ def soundness_mapping(
     left = [
         col
         for col in _needed(before, after)
-        if not _from_derived(m, col, before) and not _from_subs(m, col, subs, after)
+        if not _from_derived(m, col, before, skip_opaque=True)
+        and not _from_subs(m, col, subs, after)
     ]
     # A column used only by lookups (no constraint mentions it) has nothing for
     # the witness search to check against. Typically it is a free column whose
-    # range check the pass dropped. Its value is ours to choose: if every
-    # interaction that mentions it is a range check [col, bits] of the bare
-    # column with a constant width, pick 0, a row of every width, and the sweep
-    # evaluates those lookups. Otherwise (an expression argument, another bus,
-    # a stateful interaction) 0 may be wrong, so leave it unmapped as before.
-    in_constraints = _constraint_columns(before) # all candidate columns in algebraic constraints
+    # range check the pass dropped. Its value is ours to choose, so propose
+    # constants (_lookup_only_value) and keep the first one under which every
+    # lookup that mentions the column holds outright.
+    in_constraints = _constraint_columns(before)  # all candidate columns in algebraic constraints
     lookup_only = [col for col in left if col not in in_constraints]
     interactions = _interactions_by_column(before, lookup_only)
-    for col in left:
-        if col in in_constraints:
-            continue
-        if _only_range_checked(col, interactions[col]):
-            m.defs[col], m.source[col] = 0, "lookup-only zero"
-        else:
+    defs = solver.make_defs(m.defs) if lookup_only else None
+    for col in lookup_only:
+        found = _lookup_only_value(col, interactions[col], solver, defs)
+        if found is None:
             m.unmapped.add(col)
             m.unmapped_reason[col] = "lookup-only"
+            continue
+        value, defs = found
+        m.defs[col] = value
+        m.source[col] = "lookup-only zero" if value == 0 else "lookup-only root"
     left = [col for col in left if col in in_constraints]
     # What is left was merged away with no hint (e.g. the is-zero inverse
     # markers). Each group of such columns gets its own witness.
@@ -113,6 +126,11 @@ def soundness_mapping(
         #     # Fallback: one After column for all of them (e.g. a renamed column).
         #     r = find_uniform_witness(solver, m.defs, group, targets, shortlist)
         #     w = None if r is None else dict.fromkeys(group, r)
+        source = "witness"
+        if w is None:
+            # Last: 0 for every column, e.g. markers whose only constraint is
+            # booleanity (their recipe is an IfEqZero we do not read).
+            w, source = _zero_witness(solver, m.defs, group, targets), "zero witness"
         if w is None:
             m.unmapped |= group  # reported, never guessed
             for col in group:
@@ -120,7 +138,7 @@ def soundness_mapping(
             continue
         m.defs.update(w)
         for col in group:
-            m.source[col] = "witness"
+            m.source[col] = source
         # Report one entry per distinct term: in the linear case all inv_i share
         # f (one entry), in the squared case each has its own f * x_i.
         shared: dict[str, tuple[list[str], Expr]] = {}  # repr(term) -> (columns, term)
@@ -141,21 +159,36 @@ def _interactions_by_column(c: Circuit, cols: list[str]) -> dict[str, list[dict]
     return out
 
 
-def _only_range_checked(col: str, interactions: list[dict]) -> bool:
-    """Every interaction that mentions ``col`` is [col, constant] on the range checker."""
-    seen = False
+def _lookup_only_value(
+    col: str, interactions: list[dict], solver: PolySolver, defs: Defs
+) -> tuple[int, Defs] | None:
+    """A constant for the lookup-only column ``col``, with ``defs`` extended by it, or None.
+
+    Candidates, in order: 0, then for each lookup argument that mentions the
+    column the value that makes that argument 0 (PolySolver.linear_root),
+    tightest table bound first (tables.bound). 0 is a row of every range
+    table, so meeting the tightest check exactly leaves the slack to the wider
+    ones: in the timestamp gadget [low, 17], [(gap - low) / 2^17, 12] the root
+    low = gap is the honest split. The first candidate under which every
+    lookup holds (tables.lookup_holds) is kept. The order is a heuristic; the
+    sweep evaluates every lookup again. A stateful use declines: its value is
+    not ours to choose from the tables alone.
+    """
+    if not interactions or any(bi["id"] not in STATELESS_BUSES for bi in interactions):
+        return None
+    roots = []
     for bi in interactions:
-        args = bi["args"]
-        if not (
-            bi["id"] == VARIABLE_RANGE_CHECKER
-            and len(args) == 2
-            and args[0] == col
-            and isinstance(args[1], int)
-            and col not in variables(bi["mult"])
-        ):
-            return False
-        seen = True
-    return seen
+        for k, arg in enumerate(bi["args"]):
+            if col in variables(arg):
+                root = solver.linear_root(arg, col, defs)
+                if root is not None:
+                    b = bound(bi, k)
+                    roots.append((b is None, b or 0, root))
+    for value in dict.fromkeys([0, *(r for _, _, r in sorted(roots))]):
+        extended = solver.extend_defs(defs, col, value)
+        if all(lookup_holds(solver, bi, extended) for bi in interactions):
+            return value, extended
+    return None
 
 
 def _needed(cand: Circuit, ref: Circuit) -> list[str]:
@@ -175,12 +208,37 @@ def _constraint_columns(c: Circuit) -> set[str]:
     )
 
 
-def _from_derived(m: Mapping, col: str, cand: Circuit) -> bool:
-    """Define ``col`` by its ``derived_columns`` recipe, if it has one."""
+def _zero_witness(
+    solver: PolySolver, base_w: dict, group: set[str], targets: list[Expr]
+) -> dict[str, Expr] | None:
+    """0 for every column of ``group``, if PolySolver then proves every target; else None."""
+    w = dict.fromkeys(group, 0)
+    try:
+        defs = solver.make_defs({**base_w, **w})
+    except InvalidDefs:
+        return None
+    if all(isinstance(solver.implies(t, defs), Implied) for t in targets):
+        return w
+    return None
+
+
+def _from_derived(m: Mapping, col: str, cand: Circuit, skip_opaque: bool = False) -> bool:
+    """Define ``col`` by its ``derived_columns`` recipe, if it has one.
+
+    ``skip_opaque`` (soundness) ignores the recipes PolySolver cannot read.
+    There the witness is ours to choose, and an opaque one proves nothing, so
+    the column goes on to the other sources: a constant for a lookup-only
+    column, the witness search, then 0. Completeness keeps the recipe: it is
+    what After's prover runs.
+    """
     recipes = cand.derived.get(col)
     if not recipes:
         return False
     defs = [_recipe_def(r) for r in recipes]
+    if skip_opaque:
+        defs = [d for d in defs if not isinstance(d, Opaque)]
+        if not defs:
+            return False
     m.defs[col], m.source[col] = defs[0], "derived"
     m.extra += [(col, d) for d in defs[1:]]  # pick one; the rest become obligations
     return True
