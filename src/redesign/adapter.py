@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from src.polysolver import Expr, PolySolver, VarTable
 
-from .circuit import Circuit, byte_ranges, lookup_ranges
-from .tables import lookup_facts
+from . import lookups
+from .circuit import Circuit, byte_ranges
+from .execution import execution_facts
 
 HINT_TAG = "hint:"  # tag prefix of powdr's substitutions, in verdicts and solved_log
 
@@ -21,6 +22,10 @@ def reference_solver(
     nowrap_pins: bool = True,
     use_lookup_ranges: bool = True,
     use_lookup_facts: bool = True,
+    entry_pc: int | None = None,
+    trust_execution: bool = True,
+    program: dict[int, tuple[int, ...]] | None = None,
+    use_program_facts: bool = True,
 ) -> PolySolver:
     """Premises and ranges from the reference side only (the polarity rule).
 
@@ -36,12 +41,18 @@ def reference_solver(
     three values that the check cannot decide gets a case split over the
     variable's group (rule C). With ``nowrap_pins``, a premise that is a sum
     of ranged variables that cannot wrap pins each of them to 0 (rule S').
-    ``use_lookup_ranges`` also takes ranges from the reference's own range
-    and bitwise lookups with a constant nonzero multiplicity: such a lookup
-    is part of the reference circuit, so it holds for every witness.
-    ``use_lookup_facts`` adds the polynomial identities of the reference's
-    bitwise and range lookups (tables.lookup_facts, M4i), gated by their
-    multiplicity, as premises.
+    The reference's own lookups hold for every witness (they are part of
+    the reference circuit); lookups.assume reads them by their cases:
+    ``use_lookup_ranges`` takes their bounds as ranges (a bare variable and
+    a known nonzero multiplicity), ``use_lookup_facts`` their identities as
+    premises, gated by the multiplicity (M4i).
+    ``trust_execution`` adds the APC execution assumption (execution.py):
+    entry at ``entry_pc``, every instruction runs, and each execution-bus
+    send equals the next receive. These are trusted, not derived.
+    ``use_program_facts`` (needs ``program``, the trusted PcLookup table):
+    once a reference PcLookup's pc is known, the program's row at that pc
+    gives mult * (arg - row) = 0 per argument (lookups.assume, which
+    repeats while facts make new pcs known).
     """
     s = PolySolver(
         table,
@@ -56,19 +67,21 @@ def reference_solver(
     if use_ranges:
         for x, lo, hi in byte_ranges(ref):
             s.add_range(x, lo, hi, tag=f"{ref.label}:bytes:{x}")
-    if use_lookup_ranges:
-        for x, lo, hi in lookup_ranges(ref):
-            s.add_range(x, lo, hi, tag=f"{ref.label}:lookup:{x}")
-    if use_lookup_facts:
-
-        def is_bit(e: Expr) -> bool:  # by the ranges and premises so far
-            iv = s.interval(e)
-            return iv is not None and iv[1] <= 1
-
-        for j, bi in enumerate(ref.stateless):
-            for k, e in enumerate(lookup_facts(bi, s.p, is_bit)):
-                s.add_premise(e, tag=f"{ref.label}:b{j}:fact{k}")
+    if trust_execution:
+        for name, e in execution_facts(ref, entry_pc, s.p):
+            s.add_premise(e, tag=f"{ref.label}:exec:{name}")
     s.propagate()
+    # The reference's lookups, read by lookups.cases: identities as premises,
+    # bounds as ranges, PcLookup rows from the trusted program.
+    lookups.assume(
+        s,
+        ref.label,
+        ref.stateless,
+        ranges=use_lookup_ranges,
+        facts=use_lookup_facts,
+        program=program if use_program_facts and program else None,
+    )
     if hints:
         s.add_solved_all([(x, t, f"{HINT_TAG}{x}") for x, t in hints])
     return s
+
