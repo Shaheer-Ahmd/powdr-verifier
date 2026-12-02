@@ -14,8 +14,14 @@ trusts it). Everything else reads the tables through it:
 - ``assume`` (premise side): the reference's lookups into P and R. For each
   Case whose ``when`` the solver entails, its Zero goals become premises
   (gated by mult unless mult is a known nonzero constant), its Bounded goals
-  ranges (only for a bare variable and a known nonzero mult: a range cannot
-  be gated). Sound by the => direction.
+  ranges (only for a known nonzero mult: a range cannot be gated). A bound
+  on an affine expression that is not a bare variable is a range on a fresh
+  name for it (PolySolver.add_range_of), which rule IB reads. Sound by the
+  => direction.
+- ``memory_cases``: memory receives are not lookups, but the trusted facts
+  about them have the same shape (a receive, mult = -1, reads bytes), so
+  ``assume`` reads them in the same loop: a fact that pins a receive's
+  flags makes its data bytes at once. ``prove`` never reads them.
 - ``prove`` (goal side): a candidate lookup holds if the solver entails
   some exact Case's ``when`` and ``row`` goals. Sound by the <= direction.
   When mult is not a known constant, mult = 0 also does, and so does a Case
@@ -52,6 +58,8 @@ PC_LOOKUP = 2  # [pc, opcode, a, ..., g]: the program's instruction at pc
 VARIABLE_RANGE_CHECKER = 3  # [x, bits]: x < 2^bits
 BITWISE_LOOKUP = 6  # [x, y, z, op]: op 0 range-checks x, y; op 1 has z = x xor y
 TUPLE_RANGE_CHECKER = 7  # [x, y]: x < TUPLE_SIZES[0], y < TUPLE_SIZES[1]
+MEMORY_BUS = 1  # [address_space, pointer, data..., timestamp]; a receive has mult -1
+REGISTER_AS = 1  # RV32_REGISTER_AS: register x_i is at pointer 4 i
 # The rv32im default sizes (openvm default_range_tuple_checker_sizes), as in
 # openvm_tuple_range_checker.py. Other extensions (bigint) configure others.
 TUPLE_SIZES = (1 << 8, 8 * (1 << 8))
@@ -215,6 +223,39 @@ def _value(s: PolySolver, defs: Defs = NO_DEFS) -> Callable[[Expr], int | None]:
     return value
 
 
+# ------------------------------------------------------------ memory (trusted, premise side)
+
+
+def memory_cases(
+    bi: dict, value: Callable[[Expr], int | None], trust_x0: bool = False
+) -> list[Case]:
+    """The trusted facts about memory interaction ``bi``, as Cases for ``assume``.
+
+    - recv-bytes: a receive (mult = -1) reads bytes. Every value written to
+      memory is range-checked where it is written, so what is read back is
+      a byte (the SMT pipeline's MEMORY_RECV_BYTES grant, gated the same way
+      by mult = -1: an inactive receive's data is unconstrained).
+    - x0 (with ``trust_x0``): a receive from register x0 (address space 1,
+      pointer 0) reads 0, as x0 is never written. powdr's optimizer assumes
+      the same (openvm-bus-interaction-handler, memory.rs), so its circuits
+      already rest on it; the verifier trusts it only behind this switch.
+
+    Consequences only (not exact), and never for ``prove``: they are about
+    what memory holds, not a table. Proposed only when mult is known to be
+    -1 (``value``); the case states it in ``when``.
+    """
+    args = bi["args"]
+    if bi["id"] != MEMORY_BUS or len(args) < 4 or value([bi["mult"], "+", 1]) != 0:
+        return []
+    receive = (Zero([bi["mult"], "+", 1]),)
+    data = args[2:-1]
+    out = [Case("recv-bytes", receive, tuple(Bounded(d, BYTE) for d in data), exact=False)]
+    if trust_x0 and value(args[0]) == REGISTER_AS and value(args[1]) == 0:
+        x0 = receive + (Zero([args[0], "-", REGISTER_AS]), Zero(args[1]))
+        out.append(Case("x0", x0, tuple(Zero(d) for d in data), exact=False))
+    return out
+
+
 # ------------------------------------------------------------ goal side
 
 
@@ -284,6 +325,9 @@ def assume(
     ranges: bool = True,
     facts: bool = True,
     program: Program | None = None,
+    memory: list[dict] = (),
+    memory_ranges: bool = True,
+    trust_x0: bool = False,
 ) -> None:
     """Add what the reference's ``lookups`` give to ``s``: premises and ranges.
 
@@ -297,40 +341,70 @@ def assume(
     that is a constant says nothing usable (0) or would be a contradiction;
     it is skipped.
 
-    A fact can make another lookup's pc, op or operands known, so this
-    repeats, with propagation, until a round adds nothing.
+    ``memory``: the reference's memory interactions, read by
+    ``memory_cases``; with ``memory_ranges``, a receive's data limbs get
+    byte ranges (tagged "bytes"), and with ``trust_x0``, a receive from
+    x0 gives its data limbs as premises (= 0).
+
+    A fact can make another lookup's pc, op or operands known, or a
+    receive's mult -1, so this repeats, with propagation, until a round
+    adds nothing.
     """
     value = _value(s)
-    done: set[tuple[int, str]] = set()
+    done: set[tuple[str, str]] = set()
+    sources = [(f"b{j}", bi) for j, bi in enumerate(lookups)]
+    sources += [(f"m{j}", bi) for j, bi in enumerate(memory)]
     while True:
         added = False
-        for j, bi in enumerate(lookups):
+        for key, bi in sources:
             if bi["id"] == PC_LOOKUP and program is None:
                 continue
             mult = bi["mult"]
             if isinstance(s.implies(mult), Implied):
                 continue
             known = value(mult) is not None  # and nonzero, as mult = 0 is not implied
-            identities = facts or bi["id"] == PC_LOOKUP
-            for c in cases(bi, value, program):
-                if (j, c.name) in done or not isinstance(s.entails(c.when), Implied):
+            if key[0] == "m":
+                cs = memory_cases(bi, value, trust_x0)
+                identities, use_ranges, kind = True, memory_ranges, "bytes"
+            else:
+                cs, identities, use_ranges, kind = cases(bi, value, program), facts, ranges, "lookup"
+                identities = identities or bi["id"] == PC_LOOKUP
+            for c in cs:
+                if (key, c.name) in done or not isinstance(s.entails(c.when), Implied):
                     continue
-                done.add((j, c.name))
+                done.add((key, c.name))
                 ids = [g.e for g in c.row if isinstance(g, Zero)]
                 for k, e in enumerate(ids if identities else ()):
                     if value(e) is not None:
                         continue
                     s.add_premise(e if known else [mult, "*", e],
-                                  tag=f"{label}:b{j}:{c.name}:{k}")
+                                  tag=f"{label}:{key}:{c.name}:{k}")
                     added = True
-                for g in c.row if ranges and known else ():
-                    x = _bare_variable(s, g.e) if isinstance(g, Bounded) else None
+                for k, g in enumerate(c.row if use_ranges and known else ()):
+                    if not isinstance(g, Bounded):
+                        continue
+                    x = _bare_variable(s, g.e)
                     if x is not None:
-                        s.add_range(x, 0, g.hi, tag=f"{label}:lookup:{x}")
+                        s.add_range(x, 0, g.hi, tag=f"{label}:{kind}:{x}")
+                        added = True
+                    elif _affine(s, g.e):
+                        s.add_range_of(g.e, 0, g.hi, tag=f"{label}:{kind}:{key}:{c.name}:{k}")
                         added = True
         if not added:
             return
         s.propagate()
+
+
+def _affine(s: PolySolver, e: Expr) -> bool:
+    """``e`` (under the solved equations) is affine in at least one variable.
+
+    The ranges on such expressions are the ones rule IB can read; a range on
+    a constant is either true or a contradiction, and says nothing new.
+    """
+    nf = s.normal_form(e)
+    if nf is None or all(mono == () for mono, _ in nf):
+        return False
+    return all(len(mono) <= 1 and (not mono or mono[0][1] == 1) for mono, _ in nf)
 
 
 def _bare_variable(s: PolySolver, e: Expr) -> str | None:

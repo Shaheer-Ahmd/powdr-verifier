@@ -14,3 +14,7 @@ rust-cprofile-*.svg
 
 # z3 writes this when a trace is enabled
 .z3-trace
+
+# Local correctness check for PolySolver rules (not part of the repo)
+lean/
+src/polysolver/LOGIC.md

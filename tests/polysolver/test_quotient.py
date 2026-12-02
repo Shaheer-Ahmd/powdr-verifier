@@ -76,7 +76,7 @@ def test_nowrap_pins_need_the_bound():
 
 
 def test_nowrap_pins_switch():
-    s = PolySolver(VarTable(), declared=["a", "b"], nowrap_pins=False)
+    s = PolySolver(VarTable(), declared=["a", "b"], nowrap_pins=False, integer_bounds=False)
     s.add_premise(add("a", "b"), "p")
     s.add_range("a", 0, 255, "a")
     s.add_range("b", 0, 255, "b")
@@ -182,7 +182,7 @@ def test_quotient_split_on_the_is_zero_gadget():
 def test_quotient_zero_case_needs_the_ranges():
     v = quotient_query(is_zero_gadget(ranges=False))
     assert isinstance(v, Unknown) and v.kind == "quotient" and "= 0" in v.note
-    v = quotient_query(is_zero_gadget(nowrap_pins=False))
+    v = quotient_query(is_zero_gadget(nowrap_pins=False, integer_bounds=False))
     assert isinstance(v, Unknown) and v.kind == "quotient"
 
 

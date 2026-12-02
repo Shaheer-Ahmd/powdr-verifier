@@ -5,7 +5,7 @@ from __future__ import annotations
 from src.polysolver import Expr, PolySolver, VarTable
 
 from . import lookups
-from .circuit import Circuit, byte_ranges
+from .circuit import MEMORY_BUS, Circuit
 from .execution import execution_facts
 
 HINT_TAG = "hint:"  # tag prefix of powdr's substitutions, in verdicts and solved_log
@@ -26,6 +26,8 @@ def reference_solver(
     trust_execution: bool = True,
     program: dict[int, tuple[int, ...]] | None = None,
     use_program_facts: bool = True,
+    integer_bounds: bool = True,
+    trust_x0: bool = True,
 ) -> PolySolver:
     """Premises and ranges from the reference side only (the polarity rule).
 
@@ -41,11 +43,21 @@ def reference_solver(
     three values that the check cannot decide gets a case split over the
     variable's group (rule C). With ``nowrap_pins``, a premise that is a sum
     of ranged variables that cannot wrap pins each of them to 0 (rule S').
+    With ``integer_bounds``, a linear premise over ranged variables that
+    cannot wrap holds over the integers, and narrows each variable's range
+    (rule IB).
     The reference's own lookups hold for every witness (they are part of
     the reference circuit); lookups.assume reads them by their cases:
     ``use_lookup_ranges`` takes their bounds as ranges (a bare variable and
     a known nonzero multiplicity), ``use_lookup_facts`` their identities as
     premises, gated by the multiplicity (M4i).
+    ``use_ranges``: a memory receive's data limbs are bytes (trusted,
+    MEMORY_RECV_BYTES), once its multiplicity is known to be -1. In Before
+    that is -(sum of opcode flags), -1 only after the flags are pinned, so
+    lookups.assume reads the receives with the lookups (memory_cases), in
+    the loop that propagates.
+    ``trust_x0``: a receive from register x0 reads 0 (trusted: x0 is never
+    written, as powdr assumes too), once the receive is known to be active.
     ``trust_execution`` adds the APC execution assumption (execution.py):
     entry at ``entry_pc``, every instruction runs, and each execution-bus
     send equals the next receive. These are trusted, not derived.
@@ -61,12 +73,10 @@ def reference_solver(
         one_hot=one_hot,
         case_split=case_split,
         nowrap_pins=nowrap_pins,
+        integer_bounds=integer_bounds,
     )
     for i, c in enumerate(ref.constraints):
         s.add_premise(c, tag=f"{ref.label}:c{i}")
-    if use_ranges:
-        for x, lo, hi in byte_ranges(ref):
-            s.add_range(x, lo, hi, tag=f"{ref.label}:bytes:{x}")
     if trust_execution:
         for name, e in execution_facts(ref, entry_pc, s.p):
             s.add_premise(e, tag=f"{ref.label}:exec:{name}")
@@ -80,6 +90,9 @@ def reference_solver(
         ranges=use_lookup_ranges,
         facts=use_lookup_facts,
         program=program if use_program_facts and program else None,
+        memory=[bi for bi in ref.bus_interactions if bi["id"] == MEMORY_BUS],
+        memory_ranges=use_ranges,
+        trust_x0=trust_x0,
     )
     if hints:
         s.add_solved_all([(x, t, f"{HINT_TAG}{x}") for x, t in hints])

@@ -49,7 +49,8 @@ def halves(x):
 
 def solver(names, premises, **kw):
     """Premises tagged by their keys, then propagate()."""
-    s = PolySolver(VarTable(), declared=names, **kw)
+    # Rule C on its own: rule IB would decide some of these sums first.
+    s = PolySolver(VarTable(), declared=names, **{"integer_bounds": False, **kw})
     for tag, e in premises.items():
         s.add_premise(e, tag=tag)
     s.propagate()
