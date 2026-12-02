@@ -961,11 +961,13 @@ class PolySolver:
         """Replace x by rhs from now on; rhs is fully reduced and does not mention x.
 
         Earlier solved values that mention x get x replaced too, so every value
-        stays free of solved variables. They are all computed before anything
-        changes, so an expansion limit leaves no trace. The premises that
-        mention x read differently now, so the work list looks at them again,
-        and at the waiting equations that read them or x. If rhs has
-        variables, rule RT then carries x's domain over to rhs.
+        stays free of solved variables; such a value then rests on x's
+        equation as well, so its tags take ``tags`` too. They are all
+        computed before anything changes, so an expansion limit leaves no
+        trace. The premises that mention x read differently now, so the work
+        list looks at them again, and at the waiting equations that read them
+        or x. If rhs has variables, rule RT then carries x's domain over to
+        rhs.
         """
         # Taken before x is replaced: afterwards _occurs_in no longer lists it.
         again = self._coi_premise_ids(xv)
@@ -979,6 +981,8 @@ class PolySolver:
         }
         self._occurs_in.pop(xv, None)
         for y, value in updated.items():
+            if value != self._solved[y]:
+                self._solved_tag[y] = tuple(dict.fromkeys((*self._solved_tag[y], *tags)))
             self._solved[y] = value
             for v in P.variables_of(value):
                 self._occurs_in[v].add(y)

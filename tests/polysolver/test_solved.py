@@ -90,7 +90,22 @@ def test_back_substitution_keeps_values_reduced():
     assert isinstance(s.add_solved("y", mul(2, "x"), tag="h:y"), Implied)
     assert isinstance(s.add_solved("x", add("a", 1), tag="h:x"), Implied)
     v = s.implies(sub("y", add(mul(2, "a"), 2)))
-    assert v.rule == "trivial" and v.solved == ("h:y",)
+    # y's value 2a + 2 rests on both equations.
+    assert v.rule == "trivial" and v.solved == ("h:x", "h:y")
+
+
+def test_back_substitution_keeps_what_the_value_rests_on():
+    # y := x + 1, then a premise pins x to 5: y's value becomes 6, which rests on
+    # the pin's premise too. So does what is read through y, and z's own pin.
+    s = solver({"x", "y", "z"}, [sub(sub("y", "x"), 1)])
+    assert isinstance(s.add_solved("y", add("x", 1), tag="h:y"), Implied)
+    s.add_premise(sub("x", 5), tag="pin")
+    s.add_premise(sub("z", "y"), tag="z")
+    v = s.implies(sub("z", 6))
+    assert v.premises == ("z",) and v.solved == ("h:y", "pin")
+    s.propagate()  # z - y now reads z - 6: rule D pins z
+    v = s.implies(sub("z", 6))
+    assert v.rule == "trivial" and v.solved == ("h:y", "pin", "z")
 
 
 def test_premise_found_through_a_solved_value():
