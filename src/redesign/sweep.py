@@ -5,9 +5,8 @@ reference side's constraints and byte ranges. The rungs, cheapest first:
 
   trivial    - c[w] is identically zero (canonical key is empty)
   identical  - c[w] has the same canonical key as a reference constraint
-  normalize / nowrap-split / nonzero-factor / sum / quotient-split /
-  cond-split / qc-split -
-               PolySolver proves it (rules N, S, NZ, L, Q, I, QC)
+  normalize / nowrap-split / nonzero-factor / sum / cond-split /
+  qc-split - PolySolver proves it (rules N, S, NZ, L, I, QC)
   undecided  - nothing applied; left for the SMT rungs (not built yet)
 
 A stateless bus interaction (a lookup) is the fact "mult != 0 => args in
@@ -83,7 +82,6 @@ DISCHARGED = (
     "nowrap-split",
     "nonzero-factor",
     "sum",
-    "quotient-split",
     "cond-split",
     "qc-split",
     "evaluated",
@@ -119,11 +117,11 @@ REASONS = {
     "unmapped column": "mentions a column the mapping could not define",
     "mapping gap": "mentions a column that is neither shared nor defined",
     "opaque QuotientOrZero": "needs the meaning of a QuotientOrZero column",
-    "quotient case not proved": "rule Q split on a QuotientOrZero column's"
-    " denominator, and one of the two cases does not follow",
+    "quotient case not proved": "rule U could not cancel a QuotientOrZero column's"
+    " n / d where d is known nonzero, or what is left does not follow",
     "opaque IfEqZero": "needs the meaning of an IfEqZero column",
-    "cond case not proved": "rule I split on an IfEqZero column's guard, and one"
-    " of the cases does not follow",
+    "cond case not proved": "rule I split on a guard (an IfEqZero column's, or a"
+    " QuotientOrZero column's denominator), and one of the cases does not follow",
     "opaque other": "needs the meaning of a non-polynomial derived column",
     "opaque extra definition": "a second, non-polynomial definition of a column",
     "near miss: range missing": "rule S fits, but a summand has no range",
@@ -173,7 +171,15 @@ class Report:
     case_split_unsat: int = 0  # searches with no fit: the premises contradict each other
     case_split_ms: int = 0  # its own time
     nowrap_pins: int = 0  # variables rule S' pinned to 0 (in the main solver)
-    forks: int = 0  # child solvers rule Q made
+    forks: int = 0  # child solvers rules I and QC made
+    gated_ranges: int = 0  # lookup bounds kept as gated ranges (mult not a known constant)
+    gated_ranges_opened: int = 0  # of those, opened by rule GR (in the main solver)
+    gated_ranges_opened_in_forks: int = 0  # opened in forks, while they were made
+    query_splits: int = 0  # groups rule QC searched for a query
+    query_split_forks: int = 0  # forks its fork tier made
+    query_split_fork_proved: int = 0  # of those, forks that proved the query or had no model
+    case_hulls: int = 0  # variables rule H gave a range (at rejected hints)
+    case_hull_tries: int = 0  # variables it tried
     # powdr's hints, in the order tried: (column, accepted, agreed with x's
     # value, rule or reject kind, note, form of t: hint_form).
     hints: list[tuple[str, bool, bool, str, str, str | None]] = field(default_factory=list)
@@ -382,6 +388,14 @@ def sweep(
     report.case_split_ms = round(solver.case_split_seconds * 1000)
     report.nowrap_pins = solver.nowrap_pins
     report.forks = solver.forks
+    report.gated_ranges = solver.gated_ranges
+    report.gated_ranges_opened = solver.gated_ranges_opened
+    report.gated_ranges_opened_in_forks = solver.gated_ranges_opened_in_forks
+    report.query_splits = solver.query_splits
+    report.query_split_forks = solver.query_split_forks
+    report.query_split_fork_proved = solver.query_split_fork_proved
+    report.case_hulls = solver.case_hulls
+    report.case_hull_tries = solver.case_hull_tries
     report.hints_accepted = solver.solved_accepted
     report.hints_rejected = solver.solved_rejected
     report.hints_on_retry = solver.solved_on_retry

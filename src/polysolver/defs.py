@@ -2,9 +2,9 @@
 
 A ``Defs`` is built and validated by ``PolySolver.make_defs`` (checks D1-D3).
 A right-hand side is a polynomial, a ``Quotient`` of two, a ``Cond``, or
-``Opaque``. A ``Quotient`` whose denominator is a nonzero constant is a
-polynomial, and is stored as one. It caches the expansion of each
-right-hand side.
+``Opaque``. A ``Quotient(n, d)`` is the ``Cond`` (d, 0, n * inv(d)), and is
+stored as one, with inv(d) an inverse atom (poly.py); if d is a constant,
+it is a polynomial instead. It caches the expansion of each right-hand side.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ class Opaque:
 
 @dataclass(frozen=True)
 class Quotient:
-    """``n / d`` if ``d != 0``, else 0. Rule Q reads it.
+    """``n / d`` if ``d != 0``, else 0: the Cond (d, 0, n * inv(d)).
 
     ``n`` and ``d`` are expressions over declared variables, like any other
     right-hand side.
@@ -49,6 +49,17 @@ class Cond:
     nz: Any
 
 
+@dataclass(frozen=True, eq=False)
+class Expanded:
+    """A branch already expanded: a Poly, or None if it was too big.
+
+    Made by make_defs only, for a Quotient's branch n * inv(d): the inverse
+    atom is not a declared variable, so the branch has no written form.
+    """
+
+    poly: Any
+
+
 @dataclass(frozen=True)
 class Defs:
     """Validated definitions; only valid with the solver that made them."""
@@ -56,14 +67,13 @@ class Defs:
     polys: dict = field(default_factory=dict)  # Var -> Poly, or None if too big
     opaque: frozenset = frozenset()  # Vars defined as Opaque
     owner: int = 0  # id() of the solver's VarTable
-    # Var -> (n, d) as Polys for a Quotient, or None if either is too big
-    quotients: dict = field(default_factory=dict)
-    # Var -> (g as a Poly, or None if too big; z; nz) for a Cond. The branches
-    # stay as written, so rule I can define the variable as either one.
+    # Var -> (g as a Poly, or None if too big; z; nz) for a Cond, a Quotient
+    # among them. The branches stay as written (or Expanded), so rule I can
+    # define the variable as either one.
     conds: dict = field(default_factory=dict)
 
     def defines(self, v: int) -> bool:
-        return v in self.polys or v in self.opaque or v in self.quotients or v in self.conds
+        return v in self.polys or v in self.opaque or v in self.conds
 
 
 NO_DEFS = Defs()

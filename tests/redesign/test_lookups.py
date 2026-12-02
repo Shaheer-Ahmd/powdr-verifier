@@ -164,6 +164,26 @@ def test_gated_lookup_gives_gated_facts_and_no_ranges():
     assert s.implies(["z", "-", "x"]).__class__.__name__ == "Unknown"
 
 
+def test_a_range_check_on_a_product_is_named_and_read_once_linear():
+    # [x * y, 3]: the fresh name r gets [0, 7] with r - x y = 0. Nothing reads
+    # that while y is free; once y = 2, it is r - 2 x = 0, and IB gives x.
+    s = solver(["x", "y"], ranges=[("x", 255)])
+    L.assume(s, "r", [lookup(L.VARIABLE_RANGE_CHECKER, ["x", "*", "y"], 3)])
+    assert s.interval("x")[:2] == (0, 255)
+    s.add_premise(["y", "-", 2], "y2")
+    s.propagate()
+    assert s.interval("x")[:2] == (0, 3)
+
+
+def test_a_gated_bound_on_a_bare_variable_opens_on_its_domain():
+    s = solver(["x", "m"], premises=[["m", "*", ["m", "-", 1]]])
+    L.assume(s, "r", [lookup(L.VARIABLE_RANGE_CHECKER, "x", 3, mult="m")])
+    assert s.interval("x") is None
+    s.add_premise(["m", "-", 1], "on")
+    s.propagate()
+    assert s.interval("x")[:2] == (0, 7)
+
+
 def test_zero_mult_gives_nothing():
     s = solver(["x", "z", "m"], premises=["m"])
     L.assume(s, "r", [lookup(L.BITWISE_LOOKUP, "x", 0, "z", 1, mult="m")])
@@ -309,10 +329,15 @@ def test_a_range_check_on_an_expression_gives_a_named_range():
     s = solver(["x", "y"], ranges=[("x", 255), ("y", 255)])
     L.assume(s, "r", [lookup(L.VARIABLE_RANGE_CHECKER, ["x", "+", [2, "*", "y"]], 3)])
     assert s.interval("y")[:2] == (0, 3) and s.interval("x")[:2] == (0, 7)
-    # Not for a gated lookup (a range cannot be gated), nor without lookup ranges.
+    # Not for a gated lookup while its mult may be 0 (a gated range), nor
+    # without lookup ranges.
     t = solver(["x", "y", "m"], ranges=[("x", 255), ("y", 255)])
     L.assume(t, "r", [lookup(L.VARIABLE_RANGE_CHECKER, ["x", "+", "y"], 3, mult="m")])
-    assert t.interval("x")[:2] == (0, 255)
+    assert t.interval("x")[:2] == (0, 255) and t.gated_ranges == 1
+    # Once m = 1 is known, the gated range opens (rule GR).
+    t.add_premise(["m", "-", 1], "on")
+    t.propagate()
+    assert t.interval("x")[:2] == (0, 7) and t.gated_ranges_opened == 1
     u = solver(["x", "y"], ranges=[("x", 255), ("y", 255)])
     L.assume(u, "r", [lookup(L.VARIABLE_RANGE_CHECKER, ["x", "+", "y"], 3)], ranges=False)
     assert u.interval("x")[:2] == (0, 255)

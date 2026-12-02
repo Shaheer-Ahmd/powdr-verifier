@@ -89,6 +89,24 @@ def _build_parser() -> argparse.ArgumentParser:
         " variables holds)",
     )
     c.add_argument(
+        "--no-gated-ranges",
+        action="store_true",
+        help="skip rule GR (a lookup's bound, gated by a multiplicity that is not"
+        " a known constant, holds once the multiplicity is shown nonzero)",
+    )
+    c.add_argument(
+        "--no-query-split-forks",
+        action="store_true",
+        help="skip rule QC's fork tier (a case the cheap check misses is checked"
+        " in a fork with the query's finite-set variables fixed)",
+    )
+    c.add_argument(
+        "--no-case-hull",
+        action="store_true",
+        help="skip rule H (a rejected hint's variable with no range gets the hull"
+        " of its ranges over the cases of a finite-set group)",
+    )
+    c.add_argument(
         "--no-lookup-ranges",
         action="store_true",
         help="take no ranges from the reference's own range and bitwise lookups"
@@ -188,6 +206,24 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="skip rule QC (a query that holds in every case of its finite-set"
         " variables holds)",
+    )
+    s.add_argument(
+        "--no-gated-ranges",
+        action="store_true",
+        help="skip rule GR (a lookup's bound, gated by a multiplicity that is not"
+        " a known constant, holds once the multiplicity is shown nonzero)",
+    )
+    s.add_argument(
+        "--no-query-split-forks",
+        action="store_true",
+        help="skip rule QC's fork tier (a case the cheap check misses is checked"
+        " in a fork with the query's finite-set variables fixed)",
+    )
+    s.add_argument(
+        "--no-case-hull",
+        action="store_true",
+        help="skip rule H (a rejected hint's variable with no range gets the hull"
+        " of its ranges over the cases of a finite-set group)",
     )
     s.add_argument(
         "--no-lookup-ranges",
@@ -416,6 +452,9 @@ def _sweep(args, directions) -> int:
                 use_nonzero_factors=not args.no_nonzero_factors,
                 use_range_transfer=not args.no_range_transfer,
                 use_query_split=not args.no_query_split,
+                use_gated_ranges=not args.no_gated_ranges,
+                use_query_split_forks=not args.no_query_split_forks,
+                use_case_hull=not args.no_case_hull,
                 trust_x0=not args.no_trust_x0,
                 on_pair=record if db else None,
             )
@@ -516,6 +555,9 @@ def main(argv: list[str] | None = None) -> int:
             use_nonzero_factors=not args.no_nonzero_factors,
             use_range_transfer=not args.no_range_transfer,
             use_query_split=not args.no_query_split,
+            use_gated_ranges=not args.no_gated_ranges,
+            use_query_split_forks=not args.no_query_split_forks,
+            use_case_hull=not args.no_case_hull,
             trust_x0=not args.no_trust_x0,
         )
     except (ResolveError, FileNotFoundError, MissingDefinition) as exc:

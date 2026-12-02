@@ -45,11 +45,11 @@ def test_is_zero_soundness_without_ranges(block):
 def test_is_zero_completeness(block):
     # (1 - cmp) * sum a is the sum of Before's (1 - cmp) * a_i (rule L), and
     # f * sum a - cmp with f := QuotientOrZero(cmp, sum a) splits on sum a
-    # (rule Q; the sum = 0 case needs rule S' to pin the bytes).
+    # (rule I; the sum = 0 case needs rule S' to pin the bytes).
     cmp, _ = check("keccak", block, "008", "009")
     assert cmp.verified
-    assert len(_by_rung(cmp, "sum")) == len(_by_rung(cmp, "quotient-split")) == 1
-    assert all(o.rung in ("identical", "sum", "quotient-split") for o in cmp.obligations)
+    assert len(_by_rung(cmp, "sum")) == len(_by_rung(cmp, "cond-split")) == 1
+    assert all(o.rung in ("identical", "sum", "cond-split") for o in cmp.obligations)
 
 
 @pytest.mark.parametrize("block", IS_ZERO[:2])
@@ -58,7 +58,7 @@ def test_is_zero_completeness_without_nowrap_pins(block):
     # the quotient's zero case stays open. Rule L needs no ranges.
     (cmp,) = check("keccak", block, "008", "009", ("completeness",), use_nowrap_pins=False,
                    use_integer_bounds=False)
-    assert [o.reason for o in _by_rung(cmp, "undecided")] == ["quotient case not proved"]
+    assert [o.reason for o in _by_rung(cmp, "undecided")] == ["cond case not proved"]
     assert len(_by_rung(cmp, "sum")) == 1
 
 
