@@ -342,6 +342,9 @@ class Implied:
     # For an AnyOf: the labels of the options that held (one per case of a
     # split; each label once, in the order first found).
     chosen: tuple[str, ...] = ()
+    # The id of the log entry (proof.Log) whose fact is the goal; None until
+    # the rules behind this verdict record their steps.
+    proof: int | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)

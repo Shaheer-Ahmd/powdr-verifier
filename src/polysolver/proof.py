@@ -1,0 +1,273 @@
+"""Derivations: each fact the solver holds or proves, and the step that gave it.
+
+The log holds one entry per step. An entry names its rule, the entries it
+read (its premises), the data its side condition needs, and the fact it
+concludes. Entries never change. When a record of the store narrows, or is
+read again under new solved equations, a new entry is added and the record
+points at it, so a fact a rule read stays in the log after the record has
+moved on. A certificate is the part of the log that an answer's entry
+reaches.
+
+Rules carry the names of the rule calculus: RULES are its rules, and
+COMBINED are the steps the solver takes as one, each a sound chain of
+RULES. A leaf is an entry that no rule concludes:
+- Input: one of the caller's facts, with the caller's tag;
+- Name: r - e = 0 for an internal name r of e; every model extends by r := e;
+- Def: a query's definition of a variable;
+- Assume: the assumption of a case being argued (Split or Cases);
+- Hole: a step whose rule does not record itself yet. It keeps where it was
+  made and the tags it rests on, so a certificate that reaches a Hole is
+  incomplete, and says where.
+
+The ids of a log and of its children come from one counter, so a premise
+always has a smaller id than the entries that read it. A child log (a fork)
+reads its parent's entries; the parent never sees the child's. Which models
+an entry holds in follows from its leaves, not from the log it is in: one
+that rests on no Def or Assume leaf holds in every model of the caller's
+facts, and one that does holds only where those definitions or assumptions
+do.
+"""
+
+from __future__ import annotations
+
+import itertools
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, field
+
+from .table import Var
+
+FrozenPoly = tuple  # a polynomial as poly.freeze gives it: ((monomial, coeff), ...)
+
+
+# ------------------------------------------------------------ facts
+
+
+@dataclass(frozen=True)
+class EqZero:
+    """e = 0."""
+
+    e: FrozenPoly
+
+
+@dataclass(frozen=True)
+class NonZero:
+    """e != 0."""
+
+    e: FrozenPoly
+
+
+@dataclass(frozen=True)
+class InDomain:
+    """lo <= [[e]] <= hi, and [[e]] in ``values`` if given: what a domain holds.
+
+    [[e]] is e's value as an integer in [0, p). With ``values``, lo and hi
+    are their least and greatest.
+    """
+
+    e: FrozenPoly
+    lo: int
+    hi: int
+    values: frozenset[int] | None = None
+
+
+@dataclass(frozen=True)
+class OneHot:
+    """onehot(x_1, ..., x_n): one x_i is 1, and the others are 0."""
+
+    xs: tuple[Var, ...]
+
+
+@dataclass(frozen=True)
+class Gated:
+    """g != 0 => lo <= [[e]] <= hi: a gated range."""
+
+    g: FrozenPoly
+    e: FrozenPoly
+    lo: int
+    hi: int
+
+
+@dataclass(frozen=True)
+class AnyOf:
+    """AnyOf(G_1, ..., G_k): every fact of some option G_i holds."""
+
+    options: tuple[tuple[Fact, ...], ...]
+
+
+@dataclass(frozen=True)
+class Bottom:
+    """No model: every fact follows."""
+
+
+@dataclass(frozen=True)
+class CaseDef:
+    """f := (c = 0 ? a : b): f is a where c = 0, and b elsewhere."""
+
+    f: Var
+    c: FrozenPoly
+    a: FrozenPoly
+    b: FrozenPoly
+
+
+Fact = EqZero | NonZero | InDomain | OneHot | Gated | AnyOf | Bottom | CaseDef
+
+
+# ------------------------------------------------------------ rules
+
+RULES = frozenset(
+    {
+        # equality
+        "Zero",
+        "Match",
+        "SumSplit",
+        "Rewrite",
+        # ranges
+        "Weaken",
+        "Meet",
+        "Pin",
+        "Invert",
+        "ExcludeRoot",
+        "NonzeroRange",
+        "OpenGate",
+        # definitions
+        "CaseZero",
+        "CaseNonzero",
+        # disjunction and contradiction
+        "AnyOf",
+        "Empty",
+        "Conflict",
+        # no zero divisors
+        "Cancel",
+        "Roots",
+        "UnitCancel",
+        # no wrap
+        "Interval",
+        "NoWrap",
+        "OneHotSum",
+        # case cover
+        "Split",
+        "Cases",
+        "OneHotSelect",
+        "OneHotLast",
+    }
+)
+COMBINED = frozenset({"NonzeroInterval", "IntBound", "IntBoundGroup", "IntBoundOpen"})
+LEAVES = frozenset({"Input", "Name", "Def", "Assume", "Hole"})
+# Leaves that limit where an entry holds: a query's definitions, a case's assumption.
+SCOPED = frozenset({"Def", "Assume"})
+_NONE: frozenset[int] = frozenset()
+
+
+@dataclass(frozen=True)
+class Entry:
+    """One step: ``rule`` concludes ``fact`` from the entries ``premises``.
+
+    ``data`` holds what the side condition needs and is costly to find again
+    (a factorization, a scaling factor, the cases), and for a leaf what
+    names it. It is never changed after the entry is made.
+    """
+
+    rule: str
+    fact: Fact
+    premises: tuple[int, ...] = ()
+    data: dict = field(default_factory=dict)
+
+
+class Log:
+    """The entries of one solver, append-only; a child log is a fork's."""
+
+    def __init__(self, parent: Log | None = None) -> None:
+        self.parent = parent
+        self._ids: Iterator[int] = parent._ids if parent is not None else itertools.count()
+        self._entries: dict[int, Entry] = {}
+        # Each entry's Def and Assume leaves, set when it is added. Only these
+        # are kept per entry: they are few, while all of an entry's leaves
+        # grow along a chain of narrowings, and keeping them for every entry
+        # would cost the square of the chain's length.
+        self._scope: dict[int, frozenset[int]] = {}
+
+    def child(self) -> Log:
+        """A log for a fork: it reads this log's entries, and this log never sees its own."""
+        return Log(self)
+
+    def derive(self, rule: str, fact: Fact, premises: Iterable[int] = (), **data) -> int:
+        """Add the step ``rule`` from ``premises`` to ``fact``; its id."""
+        if rule not in RULES and rule not in COMBINED:
+            raise ValueError(f"not a rule: {rule!r}")
+        premises = tuple(premises)
+        for i in premises:
+            self[i]  # a premise must be an entry this log can read
+        return self._add(Entry(rule, fact, premises, data))
+
+    def leaf(self, kind: str, fact: Fact, **data) -> int:
+        """Add a leaf of ``kind`` (one of LEAVES) for ``fact``; its id."""
+        if kind not in LEAVES:
+            raise ValueError(f"not a leaf: {kind!r}")
+        return self._add(Entry(kind, fact, (), data))
+
+    def hole(self, fact: Fact, site: str, tags: Iterable[str]) -> int:
+        """A leaf for a step whose rule does not record itself yet."""
+        return self.leaf("Hole", fact, site=site, tags=tuple(tags))
+
+    def _add(self, entry: Entry) -> int:
+        i = next(self._ids)
+        if entry.rule in SCOPED:
+            scope = frozenset((i,))
+        else:
+            scopes = [self._owner(k)._scope[k] for k in entry.premises]
+            scope = _NONE
+            for s in scopes:  # the union, sharing a premise's set when it is all of it
+                scope = s if scope <= s else scope if s <= scope else scope | s
+        self._entries[i] = entry
+        self._scope[i] = scope
+        return i
+
+    def _owner(self, i: int) -> Log:
+        log: Log | None = self
+        while log is not None:
+            if i in log._entries:
+                return log
+            log = log.parent
+        raise KeyError(f"no entry {i} in this log")
+
+    def __getitem__(self, i: int) -> Entry:
+        return self._owner(i)._entries[i]
+
+    def __contains__(self, i: int) -> bool:
+        try:
+            self._owner(i)
+        except KeyError:
+            return False
+        return True
+
+    def __len__(self) -> int:
+        """The number of entries this log holds itself, not its parent's."""
+        return len(self._entries)
+
+    def leaves(self, i: int) -> frozenset[int]:
+        """The leaves entry ``i`` rests on (itself, if it is a leaf), found by walking its derivation."""
+        return self.rests_on(i, LEAVES)
+
+    def rests_on(self, i: int, kinds: Iterable[str]) -> frozenset[int]:
+        """The leaves of entry ``i`` whose kind is one of ``kinds``."""
+        kinds = frozenset(kinds)
+        return frozenset(j for j in self.reach(i) if self[j].rule in kinds)
+
+    def scope(self, i: int) -> frozenset[int]:
+        """The Def and Assume leaves of entry ``i``: empty if it holds in every model of the caller's facts."""
+        return self._owner(i)._scope[i]
+
+    def holes(self, i: int) -> frozenset[int]:
+        """The Hole leaves of entry ``i``: empty if its derivation is complete."""
+        return self.rests_on(i, ("Hole",))
+
+    def reach(self, root: int) -> list[int]:
+        """The ids of the entries ``root`` rests on, and root, premises first."""
+        seen = {root}
+        todo = [root]
+        while todo:
+            for k in self[todo.pop()].premises:
+                if k not in seen:
+                    seen.add(k)
+                    todo.append(k)
+        return sorted(seen)

@@ -232,6 +232,14 @@ def zkey(a: Poly, p: int) -> Key:
     return tuple((m, a[m] * inv % p) for m in monos)
 
 
+def freeze(a: Poly) -> Key:
+    """``a`` as a tuple in zkey's fixed order, not made monic: a value that never changes.
+
+    Equal polynomials give equal tuples; ``dict(freeze(a)) == a``.
+    """
+    return tuple((m, a[m]) for m in sorted(a, key=_order))
+
+
 def key_vars(k: Key) -> set[int]:
     """The variables that occur in a key."""
     return {v for m, _ in k for v, _ in m}
