@@ -53,7 +53,7 @@ def test_a_named_range_is_rewritten_from_the_callers():
     s = PolySolver(VarTable(), declared=["a", "b"])
     name = s.add_range_of(["a", "+", "b"], 0, 255, "r")
     d = s._domains[s.table.var(name)]
-    assert rules(s, d.entry) == ("Rewrite", ["Name", "Input"])
+    assert rules(s, d.entry) == ("Rewrite", ["Input", "Name"])
     assert s.log[s._premises[-1].entry].rule == "Name"
 
 

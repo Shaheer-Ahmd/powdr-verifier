@@ -189,6 +189,8 @@ class Entry:
 
     rule: str
     fact: Fact
+    # In the order the rule lists them. Rewrite: the fact rewritten first,
+    # then the equations s - t = 0 it is rewritten by.
     premises: tuple[int, ...] = ()
     data: dict = field(default_factory=dict)
 

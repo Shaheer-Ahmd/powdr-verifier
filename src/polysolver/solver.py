@@ -824,8 +824,8 @@ class PolySolver:
         name = f"#range:{tag}"
         given = self.log.leaf("Input", InDomain(Written.of(e), lo, hi), tag=tag)
         r, named = self._declare_name(name, e, tag)
-        # r - e = 0 and e in [lo, hi] give r in [lo, hi].
-        moved = self.log.derive("Rewrite", InDomain(self._var_term(r), lo, hi), (named, given))
+        # e in [lo, hi] and r - e = 0 give r in [lo, hi].
+        moved = self.log.derive("Rewrite", InDomain(self._var_term(r), lo, hi), (given, named))
         self._add_range(r, lo, hi, tag, moved)
         return name
 
