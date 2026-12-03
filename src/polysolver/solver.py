@@ -298,6 +298,7 @@ from dataclasses import dataclass, field, replace
 from typing import ClassVar, NamedTuple
 
 from . import poly as P
+from .certificate import encode as encode_certificate
 from .defs import NO_DEFS, Cond, Defs, Expanded, InvalidDefs, Opaque, Quotient
 from .enumeration import AllPass, Found, GaveUp, NoSolution, find_case, fixed_values
 from .expr import Expr, product_factors, sum_terms, variables
@@ -1391,6 +1392,20 @@ class PolySolver:
     def solved_count(self) -> int:
         """Number of solved variables: accepted equations and pins."""
         return len(self._solved)
+
+    def certificate(self, answers: Iterable[tuple[str, Verdict]]) -> dict:
+        """The certificate of this run (certificate.py): JSON-ready data.
+
+        ``answers`` are verdicts this solver gave, each with the caller's
+        name for it. An Implied whose rules record their steps brings its
+        proof, and every log entry the proof rests on, each entry once
+        however many answers share it.
+        """
+        rows = [
+            (name, "implied", v.proof) if isinstance(v, Implied) else (name, "unknown", None)
+            for name, v in answers
+        ]
+        return encode_certificate(self.log, self.table, self.p, rows, self._fresh, self._inverse_of)
 
     def make_defs(self, mapping: dict[str, Expr | Opaque | Quotient | Cond]) -> Defs:
         """Validate definitions (D1 fresh, D2 flat, D3 polynomial, quotient, cond or opaque).
