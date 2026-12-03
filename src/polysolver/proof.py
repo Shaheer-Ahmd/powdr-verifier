@@ -39,7 +39,7 @@ from .table import Var
 FrozenPoly = tuple  # a polynomial as poly.freeze gives it: ((monomial, coeff), ...)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Written:
     """An expression as the caller wrote it (expr.Expr), the caller's own object.
 
@@ -62,21 +62,21 @@ Term = FrozenPoly | Written  # a polynomial, expanded and frozen, or as written
 # ------------------------------------------------------------ facts
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class EqZero:
     """e = 0."""
 
     e: Term
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NonZero:
     """e != 0."""
 
     e: Term
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class InDomain:
     """lo <= [[e]] <= hi, and [[e]] in ``values`` if given: what a domain holds.
 
@@ -90,14 +90,14 @@ class InDomain:
     values: frozenset[int] | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OneHot:
     """onehot(x_1, ..., x_n): one x_i is 1, and the others are 0."""
 
     xs: tuple[Var, ...]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Gated:
     """g != 0 => lo <= [[e]] <= hi: a gated range."""
 
@@ -107,19 +107,19 @@ class Gated:
     hi: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class AnyOf:
     """AnyOf(G_1, ..., G_k): every fact of some option G_i holds."""
 
     options: tuple[tuple[Fact, ...], ...]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Bottom:
     """No model: every fact follows."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CaseDef:
     """f := (c = 0 ? a : b): f is a where c = 0, and b elsewhere."""
 
@@ -130,6 +130,13 @@ class CaseDef:
 
 
 Fact = EqZero | NonZero | InDomain | OneHot | Gated | AnyOf | Bottom | CaseDef
+
+
+@dataclass(frozen=True, slots=True)
+class Vars:
+    """Variables in an entry's data, so a certificate can number them as it numbers its polynomials."""
+
+    vs: tuple[Var, ...]
 
 
 # ------------------------------------------------------------ rules
@@ -176,9 +183,10 @@ LEAVES = frozenset({"Input", "Name", "Def", "Assume", "Hole"})
 # Leaves that limit where an entry holds: a query's definitions, a case's assumption.
 SCOPED = frozenset({"Def", "Assume"})
 _NONE: frozenset[int] = frozenset()
+_NO_DATA: dict = {}  # the data of every entry that has none: shared, never changed
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Entry:
     """One step: ``rule`` concludes ``fact`` from the entries ``premises``.
 
@@ -190,7 +198,11 @@ class Entry:
     rule: str
     fact: Fact
     # In the order the rule lists them. Rewrite: the fact rewritten first,
-    # then the equations s - t = 0 it is rewritten by.
+    # then the equations it is rewritten by; its data "replace" (Vars)
+    # names, for each equation, the variable x it replaces: the equation is
+    # c * (x - t) = 0 with x not in t, and the conclusion is the first
+    # premise with an expression e replaced by an e' such that e and e'
+    # agree once every such x is replaced by its t.
     premises: tuple[int, ...] = ()
     data: dict = field(default_factory=dict)
 
@@ -219,7 +231,7 @@ class Log:
         premises = tuple(premises)
         for i in premises:
             self[i]  # a premise must be an entry this log can read
-        return self._add(Entry(rule, fact, premises, data))
+        return self._add(Entry(rule, fact, premises, data or _NO_DATA))
 
     def leaf(self, kind: str, fact: Fact, **data) -> int:
         """Add a leaf of ``kind`` (one of LEAVES) for ``fact``; its id."""

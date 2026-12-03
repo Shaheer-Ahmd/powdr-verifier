@@ -1,25 +1,32 @@
 """After each test, check the log of every PolySolver it made (tests/log_check.py).
 
 Forks included: they are kept alive until the check, as a fork is
-discarded once it answers.
+discarded once it answers. Every answer of implies is checked as it is
+given.
 """
 
 import pytest
 
 from src.polysolver import PolySolver
-from tests.log_check import check_log
+from tests.log_check import check_answer, check_log
 
 
 @pytest.fixture(autouse=True)
 def _polysolver_logs_match_their_stores(monkeypatch):
     made: list = []
-    init = PolySolver.__init__
+    init, implies = PolySolver.__init__, PolySolver.implies
 
     def tracked(self, *args, **kwargs):
         init(self, *args, **kwargs)
         made.append(self)
 
+    def checked(self, q, *args, **kwargs):
+        verdict = implies(self, q, *args, **kwargs)
+        check_answer(self, q, verdict)
+        return verdict
+
     monkeypatch.setattr(PolySolver, "__init__", tracked)
+    monkeypatch.setattr(PolySolver, "implies", checked)
     yield
     for s in made:
         check_log(s)

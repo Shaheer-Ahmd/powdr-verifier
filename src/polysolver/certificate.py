@@ -37,6 +37,15 @@ proof entry. Format, version 1:
 ``rule`` is a rule of proof.RULES or proof.COMBINED, or a leaf kind of
 proof.LEAVES. ``data`` holds the side condition's data, and for a leaf what
 names it: "tag" (Input, Name, Def, Assume), or "site" and "tags" (Hole).
+Variables in data are indices into "variables", as in polynomials. The
+data of each rule:
+- Rewrite: "replace": [i, ...], for each equation premise (after the
+  first premise, the fact rewritten) the variable it replaces;
+- Match: "c", with the conclusion's polynomial c times the premise's;
+- Roots: "c" and "factors": [[a, b], ...], the premise's polynomial being
+  c times the product of the a*x + b;
+- Invert: "a" and "b", the premise being a*y + b in D;
+- Pin, Meet, Zero: none.
 An answer with "proof": null was not proved, or its rules do not record
 their steps yet; one whose proof rests on a Hole is incomplete.
 """
@@ -57,6 +66,7 @@ from .proof import (
     Log,
     NonZero,
     OneHot,
+    Vars,
     Written,
 )
 from .table import Var, VarTable
@@ -130,7 +140,7 @@ def encode(
                 "rule": e.rule,
                 "premises": list(e.premises),
                 "fact": fact(e.fact),
-                "data": {k: _json(v) for k, v in e.data.items()},
+                "data": {k: _json(v, var) for k, v in e.data.items()},
             }
         )
     # An inverse's polynomial may mention variables not seen yet; they are
@@ -156,14 +166,16 @@ def encode(
     }
 
 
-def _json(v):
-    """A data value as JSON: ints, strings, and lists of them (tuples and sets as lists)."""
+def _json(v, var):
+    """A data value as JSON: ints, strings, lists of them, and variables by index (``var``)."""
     if v is None or isinstance(v, (bool, int, str)):
         return v
+    if isinstance(v, Vars):
+        return [var(x) for x in v.vs]
     if isinstance(v, (list, tuple)):
-        return [_json(x) for x in v]
+        return [_json(x, var) for x in v]
     if isinstance(v, (set, frozenset)):
-        return sorted(_json(x) for x in v)
+        return sorted(_json(x, var) for x in v)
     if isinstance(v, dict):
-        return {str(k): _json(x) for k, x in v.items()}
+        return {str(k): _json(x, var) for k, x in v.items()}
     raise TypeError(f"data value not JSON: {v!r}")

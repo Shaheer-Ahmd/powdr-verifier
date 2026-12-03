@@ -293,7 +293,7 @@ import heapq
 import sys
 import time
 from collections import defaultdict, deque
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from typing import ClassVar, NamedTuple
 
@@ -302,7 +302,7 @@ from .certificate import encode as encode_certificate
 from .defs import NO_DEFS, Cond, Defs, Expanded, InvalidDefs, Opaque, Quotient
 from .enumeration import AllPass, Found, GaveUp, NoSolution, find_case, fixed_values
 from .expr import Expr, product_factors, sum_terms, variables
-from .proof import EqZero, Fact, Gated, InDomain, Log, NonZero, OneHot, Written
+from .proof import EqZero, Fact, Gated, InDomain, Log, NonZero, OneHot, Vars, Written
 from .table import Var, VarTable
 
 BABYBEAR = 2013265921
@@ -358,9 +358,10 @@ class Implied:
     # For an AnyOf: the labels of the options that held (one per case of a
     # split; each label once, in the order first found).
     chosen: tuple[str, ...] = ()
-    # The id of the log entry (proof.Log) whose fact is the goal; None until
-    # the rules behind this verdict record their steps.
-    proof: int | None = field(default=None, compare=False)
+    # The id of the log entry (proof.Log) whose fact is the goal, or for an
+    # answer of implies a pending proof that PolySolver.proof_of makes; None
+    # until the rules behind this verdict record their steps.
+    proof: object = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -508,6 +509,9 @@ class _Premise:
     # recomputed when they change (version differs from the solver's).
     version: int = 0
     key: P.Key | None = None  # zero key; None until computed, or if too big
+    lead: int = 0  # the reading's leading coefficient: the reading is lead * key
+    reading: int | None = None  # the log entry for the reading (_premise_reading)
+    key_proof: int | None = None  # the log entry for key = 0 (_key_proof)
     expanded: bool = False  # True once we tried to compute the key
     kvars: set | None = None  # the variables of key
     # The top-level factors as written, their expansions (filled in only as
@@ -582,6 +586,40 @@ class _NZEquation(_Equation):
         return tuple(dict.fromkeys((self.tag, *proof.premises, *proof.solved)))
 
 
+class _PendingProof:
+    """The proof of an implies answer, made on first call (PolySolver._goal_proof).
+
+    It keeps the proof of q's key k, and lead, with q's expansion being
+    lead * k (lead = 0: it expands to 0), not the expansion itself.
+    """
+
+    __slots__ = ("defs", "entry", "k", "key_proof", "lead", "q", "solved", "solver", "used")
+
+    def __init__(self, solver, key_proof, q, k, lead, used, defs, solved) -> None:
+        self.solver, self.key_proof, self.q, self.k, self.lead = solver, key_proof, q, k, lead
+        self.used, self.defs, self.solved = used, defs, solved
+        self.entry: int | None = None
+
+    def __call__(self) -> int:
+        if self.entry is None:
+            self.entry = self._make()
+        return self.entry
+
+    def _make(self) -> int:
+        s = self.solver
+        goal = EqZero(Written.of(self.q))
+        defined = [s._var(n) for n in self.used]
+        solved = sorted(self.solved)
+        if not defined and not solved:
+            if not self.lead:
+                return s.log.derive("Zero", goal)
+            return s.log.derive("Match", goal, (self.key_proof,), c=self.lead)
+        eqs = [s._def_entry(self.defs, f) for f in defined] + [e for _, e in solved]
+        replaced = Vars((*defined, *(v for v, _ in solved)))
+        at = s._match_key(self.key_proof, self.k, self.lead)
+        return s.log.derive("Rewrite", goal, (at, *eqs), replace=replaced)
+
+
 class PolySolver:
     """Premises and ranges only grow; an Implied verdict therefore stays valid."""
 
@@ -649,6 +687,9 @@ class PolySolver:
         self._solved: dict[Var, P.Poly] = {}
         self._solved_tag: dict[Var, tuple[str, ...]] = {}
         self._solved_entry: dict[Var, int] = {}  # x -> the entry for x - t = 0
+        self._zero_entry: int | None = None  # rule Zero's 0 = 0 (_zero_proof)
+        # id(Defs) -> (the Defs, f -> its Def leaf); the Defs is held so its id stays its own.
+        self._def_entries: dict[int, tuple[Defs, dict[Var, int]]] = {}
         # Variable -> solved variables whose t mentions it (for back-substitution
         # and for finding premises that mention a variable only through t).
         # May list a few extra after cancellations; that costs only time.
@@ -825,7 +866,9 @@ class PolySolver:
         given = self.log.leaf("Input", InDomain(Written.of(e), lo, hi), tag=tag)
         r, named = self._declare_name(name, e, tag)
         # e in [lo, hi] and r - e = 0 give r in [lo, hi].
-        moved = self.log.derive("Rewrite", InDomain(self._var_term(r), lo, hi), (given, named))
+        moved = self.log.derive(
+            "Rewrite", InDomain(self._var_term(r), lo, hi), (given, named), replace=Vars((r,))
+        )
         self._add_range(r, lo, hi, tag, moved)
         return name
 
@@ -1017,7 +1060,9 @@ class PolySolver:
             lhs = P.var_poly(e.x)
             if rhs != lhs and e.x in P.variables_of(rhs):
                 return Unknown(f"{self.table.name(e.x)} occurs in its own value", "not-solved")
-        verdict = self._decide(P.zkey(P.add(lhs, rhs, self.p, -1), self.p))
+        diff = P.add(lhs, rhs, self.p, -1)
+        dkey = P.zkey(diff, self.p)
+        verdict = self._decide(dkey)
         if not isinstance(verdict, Implied):
             if already_solved:
                 return Unknown(f"{self.table.name(e.x)} is already solved", "already-solved")
@@ -1026,8 +1071,11 @@ class PolySolver:
         if already_solved or rhs == lhs:
             e.agreed = True
             return verdict
+        # The check proved x - rhs's key = 0; the record is x - rhs = 0.
+        lead = diff[dkey[0][0]] if diff else 0
+        entry = None if verdict.proof is None else self._match_key(verdict.proof, dkey, lead)
         try:
-            self._substitute(e.x, rhs, e.substitution_tags(verdict))
+            self._substitute(e.x, rhs, e.substitution_tags(verdict), entry)
         except P.ExpansionLimit:
             return Unknown("expansion limit (back-substitution)", "expansion-limit")
         return verdict
@@ -1071,7 +1119,7 @@ class PolySolver:
                 self._solved_tag[y] = tuple(dict.fromkeys((*self._solved_tag[y], *tags)))
                 fact = EqZero(self._minus(y, value))
                 self._solved_entry[y] = self.log.derive(
-                    "Rewrite", fact, (self._solved_entry[y], entry)
+                    "Rewrite", fact, (self._solved_entry[y], entry), replace=Vars((xv,))
                 )
             self._solved[y] = value
             for v in P.variables_of(value):
@@ -1116,7 +1164,17 @@ class PolySolver:
             moved = self._rt_move(d, a, b)
             if moved is not None:
                 lo, hi, values = moved
-                self.ranges_carried += self._narrow_domain(y, lo, hi, why, values)
+
+                def carried() -> int:
+                    # x in D and x - t = 0 give t in D; t = a*y + b gives y's set.
+                    on_t = InDomain(P.freeze(t), d.lo, d.hi, d.values)
+                    on_t = self.log.derive(
+                        "Rewrite", on_t, (d.entry, self._solved_entry[x]), replace=Vars((x,))
+                    )
+                    fact = self._domain_fact(y, lo, hi, values)
+                    return self.log.derive("Invert", fact, (on_t,), a=a, b=b)
+
+                self.ranges_carried += self._narrow_domain(y, lo, hi, why, values, entry=carried)
             return
         if any(m != () and (len(m) != 1 or m[0][1] != 1) for m in t):
             return  # not affine: nothing reads a range on it
@@ -1128,8 +1186,15 @@ class PolySolver:
         self._fresh.add(r)
         named = self.log.leaf("Name", EqZero(self._minus(r, t)), tag=name)
         self._add_premise([name, "-", self._poly_expr(t)], name, entry=named)
+
+        def carried() -> int:
+            # x in D, x - t = 0 and r - t = 0 give r in D.
+            fact = self._domain_fact(r, d.lo, d.hi, d.values)
+            eqs = (self._solved_entry[x], named)
+            return self.log.derive("Rewrite", fact, (d.entry, *eqs), replace=Vars((x, r)))
+
         # A pin waits in _new_pins for the caller's _substitute_pins.
-        self._narrow_domain(r, d.lo, d.hi, why, d.values)
+        self._narrow_domain(r, d.lo, d.hi, why, d.values, entry=carried)
         self.ranges_carried += 1
 
     def _rt_single(self, t: P.Poly) -> tuple[Var, int, int] | None:
@@ -1168,13 +1233,14 @@ class PolySolver:
         hi: int,
         tags: list[str],
         values: frozenset[int] | None = None,
-        entry: int | None = None,
+        entry: int | Callable[[], int] | None = None,
     ) -> bool:
         """Intersect v's domain with [lo, hi] and ``values``; True if that narrowed it.
 
         The rules D, O and C change the store only through this, and
         ``tags`` names what they read. ``entry`` is the log entry for v in
-        [lo, hi] (and ``values``); without one, a Hole is made for it, named
+        [lo, hi] (and ``values``), or a function that makes it, called only
+        if the domain changes; without one, a Hole is made for it, named
         after the caller. The new domain's entry is the Meet of the old
         domain's and that one.
         An empty intersection means the premises contradict each other; the
@@ -1199,6 +1265,8 @@ class PolySolver:
             return False
         if entry is None:
             entry = self._hole(self._domain_fact(v, *given), given_tags)
+        elif callable(entry):
+            entry = entry()
         if old is not None:
             met = self._domain_fact(v, lo, hi, values)
             entry = self.log.derive("Meet", met, (old.entry, entry))
@@ -1402,7 +1470,7 @@ class PolySolver:
         however many answers share it.
         """
         rows = [
-            (name, "implied", v.proof) if isinstance(v, Implied) else (name, "unknown", None)
+            (name, "implied", self.proof_of(v)) if isinstance(v, Implied) else (name, "unknown", None)
             for name, v in answers
         ]
         return encode_certificate(self.log, self.table, self.p, rows, self._fresh, self._inverse_of)
@@ -1534,14 +1602,19 @@ class PolySolver:
             return Unknown("expansion limit", "expansion-limit")
         if self._inverse_of and not P.variables_of(a).isdisjoint(self._inverse_of):
             return self._rule_u(a, used, names, defs)
-        verdict = self._decide_full(P.zkey(a, self.p), q, defs)
+        k = P.zkey(a, self.p)
+        verdict = self._decide_full(k, q, defs)
         if isinstance(verdict, Implied):
             # The cached verdict is shared; report this query's own definitions
             # and the solved equations that rewrote q (directly or via a Def).
-            mine = self._solved_tags(self._q_vars(names, defs))
+            qvars = self._q_vars(names, defs)
+            mine = self._solved_tags(qvars)
             solved = tuple(sorted(set(verdict.solved) | set(mine)))
+            proof = verdict.proof
+            if proof is not None:
+                proof = self._goal_proof(proof, q, a, k, qvars, used, defs)
             return Implied(
-                verdict.rule, verdict.premises, verdict.ranges, tuple(used), solved
+                verdict.rule, verdict.premises, verdict.ranges, tuple(used), solved, proof=proof
             )
         return verdict
 
@@ -1828,7 +1901,7 @@ class PolySolver:
     def _rule_n(self, k: P.Key) -> Verdict:
         """Rule N: q has the same zero key as some premise."""
         if k == P.ZERO:
-            return Implied("trivial")
+            return Implied("trivial", proof=self._zero_proof())
         if P.is_constant(k):
             return Unknown("N: nonzero constant", "nonzero-constant")
         # A premise with key k mentions every variable of k, directly or through
@@ -1839,7 +1912,10 @@ class PolySolver:
             if self._premise_key(i) == k:
                 prem = self._premises[i]
                 return Implied(
-                    "normalize", (prem.tag, *prem.basis), solved=self._solved_tags_of(prem.expr)
+                    "normalize",
+                    (prem.tag, *prem.basis),
+                    solved=self._solved_tags_of(prem.expr),
+                    proof=self._key_proof(i),
                 )
         return Unknown("N: no premise with this normal form")
 
@@ -1864,6 +1940,7 @@ class PolySolver:
         if prem.version != self._solved_version:
             prem.version = self._solved_version
             prem.key, prem.expanded, prem.kvars = None, False, None
+            prem.lead, prem.reading, prem.key_proof = 0, None, None
             prem.polys, prem.sums, prem.kept = {}, None, {}
         return prem
 
@@ -1874,12 +1951,94 @@ class PolySolver:
             prem.expanded = True
             self.premises_expanded += 1
             try:
-                prem.key = P.zkey(
-                    P.expand(prem.expr, self._plain, self.p, self.max_terms), self.p
-                )
+                a = P.expand(prem.expr, self._plain, self.p, self.max_terms)
+                prem.key = P.zkey(a, self.p)
+                prem.lead = a[prem.key[0][0]] if a else 0  # the key's first term is a's leading one
             except P.ExpansionLimit:
                 prem.key = None  # too big: this premise never matches
         return prem.key
+
+    def _premise_reading(self, i: int) -> int:
+        """The log entry for premise i as it reads now: e = 0 under the solved equations.
+
+        The premise's own entry if none of its variables is solved (its
+        written form expands to the reading); else Rewrite of it by their
+        equations. For a premise whose key is computed; cached until the
+        solved equations change.
+        """
+        prem = self._drop_stale(self._premises[i])
+        if prem.reading is None:
+            solved = sorted(v for v in prem.vars if v in self._solved)
+            if not solved:
+                prem.reading = prem.entry
+            else:
+                k = self._premise_key(i)
+                fact = EqZero(tuple((m, c * prem.lead % self.p) for m, c in k))
+                eqs = [self._solved_entry[v] for v in solved]
+                prem.reading = self.log.derive(
+                    "Rewrite", fact, (prem.entry, *eqs), replace=Vars(tuple(solved))
+                )
+        return prem.reading
+
+    def _key_proof(self, i: int) -> int:
+        """The log entry for premise i's key = 0: Match from its reading (the reading is lead * key).
+
+        Cached until the solved equations change, as the reading is.
+        """
+        prem = self._drop_stale(self._premises[i])
+        if prem.key_proof is None:
+            reading = self._premise_reading(i)
+            if prem.lead == 1 and self.log[reading].rule != "Input":
+                prem.key_proof = reading  # the reading is the key itself
+            else:
+                c = pow(prem.lead, self.p - 2, self.p)
+                prem.key_proof = self.log.derive("Match", EqZero(prem.key), (reading,), c=c)
+        return prem.key_proof
+
+    def _zero_proof(self) -> int:
+        """The log entry for 0 = 0 (rule Zero), made once."""
+        if self._zero_entry is None:
+            self._zero_entry = self.log.derive("Zero", EqZero(P.ZERO))
+        return self._zero_entry
+
+    def _match_key(self, proof: int, k: P.Key, lead: int) -> int:
+        """From ``proof``, of k = 0, the log entry for lead * k = 0 (a polynomial whose key is k)."""
+        if lead in (0, 1):
+            return proof  # k is the zero key (0 = 0), or the polynomial is k itself
+        fact = EqZero(tuple((m, c * lead % self.p) for m, c in k))
+        return self.log.derive("Match", fact, (proof,), c=lead)
+
+    def _def_entry(self, defs: Defs, f: Var) -> int:
+        """The Def leaf for the query's definition f := t (a polynomial), made once per Defs."""
+        held = self._def_entries.get(id(defs))
+        if held is None or held[0] is not defs:
+            held = self._def_entries[id(defs)] = (defs, {})
+        entry = held[1].get(f)
+        if entry is None:
+            fact = EqZero(self._minus(f, defs.polys[f]))
+            entry = held[1][f] = self.log.leaf("Def", fact, tag=self.table.name(f))
+        return entry
+
+    def _goal_proof(
+        self, proof: int, q: Expr, a: P.Poly, k: P.Key, qvars: set[Var], used: list[str], defs: Defs
+    ) -> _PendingProof:
+        """From ``proof``, of the key of q's expansion a, the proof of q = 0 as asked: pending.
+
+        q expands to a by the query's definitions and the solved equations
+        of the variables it reaches: Rewrite by those, after Match to a = 0.
+        With neither, q itself expands to a: one Match (or Zero, for a = 0).
+        Most answers are never certified, so the entries are made only when
+        proof_of asks; the equations' entries are taken now, as later ones
+        may rewrite them.
+        """
+        solved = [(v, self._solved_entry[v]) for v in qvars if v in self._solved]
+        lead = a[k[0][0]] if a else 0  # a is lead * k: a itself need not be kept
+        return _PendingProof(self, proof, q, k, lead, used, defs, solved)
+
+    def proof_of(self, verdict: Verdict) -> int | None:
+        """The log entry for a verdict's goal, made now if it is pending; None for no proof."""
+        proof = getattr(verdict, "proof", None)
+        return proof() if isinstance(proof, _PendingProof) else proof
 
     def _vars_from_key(self, i: int) -> set[Var]:
         """The variables of the premise's key; empty if it has none or is too big."""
@@ -2971,14 +3130,18 @@ class PolySolver:
         switches say which conclusions are used.
         """
         roots = self._factor_roots(i, x)
-        if roots is None:
+        if roots is not None:
+            factored = None  # the factors as written (_root_factors)
+        else:
             # Not linear factors as written (x*x - x, or a cancellation): the key.
             k = self._premise_key(i)
             pin = self._as_pin(k)
             if pin is not None and pin[0] == x:
                 roots = (pin[1] % self.p,)
+                factored = [(1, -pin[1] % self.p)]  # the key is x - c
             elif self._boolean_var(k) == x:
                 roots = (0, 1)
+                factored = [(1, 0), (1, self.p - 1)]  # the key is x^2 - x
             else:
                 return
         # With constants off, one value is still used for a variable in
@@ -2990,8 +3153,39 @@ class PolySolver:
             return
         values = frozenset(roots)
         tags = self._premise_tags(i)
-        if self._narrow_domain(x, min(values), max(values), tags, values) and len(roots) == 1:
+
+        def roots_entry() -> int:
+            # The reading is c * prod (a_j * x + b_j): from the factors as
+            # written, or lead * the key.
+            if factored is None:
+                c, factors = self._root_factors(i)
+            else:
+                c, factors = self._premises[i].lead, factored
+            fact = self._domain_fact(x, min(values), max(values), values)
+            reading = self._premise_reading(i)
+            return self.log.derive("Roots", fact, (reading,), c=c, factors=tuple(factors))
+
+        if self._narrow_domain(
+            x, min(values), max(values), tags, values, entry=roots_entry
+        ) and len(roots) == 1:
             self._pinned_by_constant.add(x)  # counted as a constant, not a one-hot pin
+
+    def _root_factors(self, i: int) -> tuple[int, list[tuple[int, int]]]:
+        """Premise i's factors as written, read now, as Roots states them: c and each (a, b) of a*x + b.
+
+        For a premise _factor_roots read: each factor is a nonzero constant
+        (into c) or a*x + b.
+        """
+        prem = self._premises[i]
+        c, factors = 1, []
+        for fi in range(len(prem.factors)):
+            f = self._factor_poly(prem, fi)
+            if f.keys() <= {()}:
+                c = c * f[()] % self.p
+            else:
+                (lin,) = (m for m in f if m)
+                factors.append((f[lin], f.get((), 0)))
+        return c, factors
 
     def _rule_d_nonzero(self, i: int) -> None:
         """Rule D for premise i over several variables, once its nonzero factors are dropped.
