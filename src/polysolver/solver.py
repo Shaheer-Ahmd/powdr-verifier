@@ -216,6 +216,15 @@ The contract that keeps each rule local:
   way, tagged with the gated range and the gate's proof.
   O's group index only says where its selector part should look, and that
   part re-reads the group.
+- Every record of the store points at the entry of the log (proof.py)
+  whose fact it is, and the methods that write records take that entry:
+  _add_premise, _narrow_domain, _substitute, and the non-zero index, the
+  groups and the gated ranges. The caller's facts are Input leaves, a
+  fresh name's premise a Name leaf, a fork's assumption an Assume leaf.
+  A narrowed domain is the Meet of the old one and the new fact, a pin is
+  Pin from its domain, and a back-substituted value is Rewrite by the new
+  equation. A rule that does not record its own step yet gets a Hole,
+  named after it and resting on its tags.
 - _substitute is called only for pins (_substitute_pins) and for
   checked equations (_check_solved); for the latter it
   runs RT. An equation between several variables (a_i = b_i from a sum of
@@ -281,6 +290,7 @@ range at most once, and tests one again only after a premise was read.
 from __future__ import annotations
 
 import heapq
+import sys
 import time
 from collections import defaultdict, deque
 from collections.abc import Iterable, Iterator
@@ -291,6 +301,7 @@ from . import poly as P
 from .defs import NO_DEFS, Cond, Defs, Expanded, InvalidDefs, Opaque, Quotient
 from .enumeration import AllPass, Found, GaveUp, NoSolution, find_case, fixed_values
 from .expr import Expr, product_factors, sum_terms, variables
+from .proof import EqZero, Fact, Gated, InDomain, Log, NonZero, OneHot, Written
 from .table import Var, VarTable
 
 BABYBEAR = 2013265921
@@ -315,6 +326,10 @@ INTEGER_BOUNDS_CAP = 64
 # everywhere, it ranges every variable an equality ties to a ranged one, which
 # cost the keccak solver pass 16% and decided nothing more.
 OPEN_END_EVERYWHERE = False
+
+
+# Var -> the variable as a frozen polynomial (_var_term); the same for every table.
+_VAR_TERMS: dict[Var, tuple] = {}
 
 
 def _signed(c: int, p: int) -> int:
@@ -432,6 +447,7 @@ class _Domain(NamedTuple):
     hi: int
     values: frozenset[int] | None  # a finite set; lo and hi are then its min and max
     tags: list[str]  # the premises and ranges it rests on
+    entry: int  # the log entry whose fact this domain is
 
 
 class _SumTerm(NamedTuple):
@@ -486,6 +502,7 @@ class _Premise:
     # A premise a rule derived: the tags of the facts it rests on, reported
     # with its own tag. Empty for the caller's premises.
     basis: tuple[str, ...] = ()
+    entry: int = -1  # the log entry for e = 0 (as written): an Input, Name or Assume leaf
     # Everything below is derived from expr under the solved equations, and
     # recomputed when they change (version differs from the solver's).
     version: int = 0
@@ -515,6 +532,7 @@ class _Gated:
     tag: str  # the caller's name for it
     vars: frozenset  # the variables of g and e, as written
     opened: bool = False
+    entry: int = -1  # the log entry for the gated range: an Input leaf
 
 
 @dataclass
@@ -610,6 +628,9 @@ class PolySolver:
         # this many values). The search itself takes any finite sets.
         self.case_split_trigger = case_split_trigger
         self.declared: frozenset[Var] = frozenset(table.var(n) for n in declared)
+        # Every record of the store points at the log entry whose fact it
+        # is (proof.py). A fork's log is a child of this one (_assuming).
+        self.log = Log()
         self._premises: list[_Premise] = []
         # Premise index for rule N: variable -> ids of the premises that mention it.
         # Built from the syntax alone, so adding a premise costs no expansion.
@@ -626,6 +647,7 @@ class PolySolver:
         # mentions a solved variable, so one lookup replaces x for good.
         self._solved: dict[Var, P.Poly] = {}
         self._solved_tag: dict[Var, tuple[str, ...]] = {}
+        self._solved_entry: dict[Var, int] = {}  # x -> the entry for x - t = 0
         # Variable -> solved variables whose t mentions it (for back-substitution
         # and for finding premises that mention a variable only through t).
         # May list a few extra after cancellations; that costs only time.
@@ -633,6 +655,7 @@ class PolySolver:
         self._solved_version = 0  # bumped on every substitution; stales premise caches
         # Rule O: variable -> the groups (premise ids) it is a member of.
         self._group_index: dict[Var, set[int]] = defaultdict(set)
+        self._group_entry: dict[int, int] = {}  # group (premise id) -> the entry for onehot(...)
         self._new_pins: list[Var] = []  # domains with one value, not yet substituted
         self._pinned_by_constant: set[Var] = set()  # pinned by rule D from x - c
         # The work list's premises while it runs; between runs, what the next
@@ -714,7 +737,7 @@ class PolySolver:
         # rule NZ' proved nonzero by their interval, and in a fork the != 0
         # assumptions of rule I. Rules U, I, NZ and NZ' read them, and
         # in a fork so do the domains and rule D's nonzero factors.
-        self._nonzero: list[tuple[P.Poly, tuple[str, ...]]] = []
+        self._nonzero: list[tuple[P.Poly, tuple[str, ...], int]] = []  # (e, tags, entry for e != 0)
         # _nonzero_keys, with the (solved version, index size) it was read at.
         self._nonzero_keys_cache: tuple[tuple[int, int] | None, dict] = (None, {})
         self._i_depth = 0  # how many rule I forks deep this solver is
@@ -732,15 +755,26 @@ class PolySolver:
         """
         self._add_premise(e, tag)
 
-    def _add_premise(self, e: Expr, tag: str, basis: tuple[str, ...] = ()) -> int:
+    def _add_premise(
+        self, e: Expr, tag: str, basis: tuple[str, ...] = (), entry: int | None = None
+    ) -> int:
         """add_premise, also for a premise a rule derived (``basis``: what it rests on).
 
-        The premise goes on the work list: into the run if one is going on,
-        else into the next one. Returns its id.
+        ``entry`` is the log entry for e = 0: a Name or Assume leaf, or a
+        parent's entry in a fork. Without one, e is the caller's: an Input
+        leaf (a Hole, if it has a basis). The premise goes on the work list:
+        into the run if one is going on, else into the next one. Returns its
+        id.
         """
         vs = self._declared_vars(e, "premise")
+        if entry is None:
+            fact = EqZero(Written.of(e))
+            if basis:
+                entry = self._hole(fact, (tag, *basis))
+            else:
+                entry = self.log.leaf("Input", fact, tag=tag)
         idx = len(self._premises)
-        prem = _Premise(tag, e, frozenset(vs), basis)
+        prem = _Premise(tag, e, frozenset(vs), basis, entry=entry)
         self._premises.append(prem)
         # Index by the variables as written. Rules N and S expand a premise
         # only when a query first needs it.
@@ -761,7 +795,12 @@ class PolySolver:
         if not 0 <= lo <= hi < self.p:
             raise ValueError(f"bad range [{lo}, {hi}] for {x}")
         (v,) = self._declared_vars(x, "range")
-        self._narrow_domain(v, lo, hi, [tag])
+        given = self.log.leaf("Input", InDomain(self._var_term(v), lo, hi), tag=tag)
+        self._add_range(v, lo, hi, tag, given)
+
+    def _add_range(self, v: Var, lo: int, hi: int, tag: str, entry: int) -> None:
+        """Narrow v's domain to [lo, hi], ``entry`` being the log entry for that fact."""
+        self._narrow_domain(v, lo, hi, [tag], entry=entry)
         self._substitute_pins()
 
     def add_range_of(self, e: Expr, lo: int, hi: int, tag: str) -> str:
@@ -778,10 +817,15 @@ class PolySolver:
         if isinstance(e, str):
             self.add_range(e, lo, hi, tag)
             return e
+        if not 0 <= lo <= hi < self.p:
+            raise ValueError(f"bad range [{lo}, {hi}] for {tag}")
         self._declared_vars(e, "range")  # e's variables must be the caller's
         name = f"#range:{tag}"
-        self._declare_name(name, e, tag)
-        self.add_range(name, lo, hi, tag)
+        given = self.log.leaf("Input", InDomain(Written.of(e), lo, hi), tag=tag)
+        r, named = self._declare_name(name, e, tag)
+        # r - e = 0 and e in [lo, hi] give r in [lo, hi].
+        moved = self.log.derive("Rewrite", InDomain(self._var_term(r), lo, hi), (named, given))
+        self._add_range(r, lo, hi, tag, moved)
         return name
 
     def add_gated_range(self, g: Expr, e: Expr, lo: int, hi: int, tag: str) -> None:
@@ -800,7 +844,8 @@ class PolySolver:
             return
         if any(gr.tag == tag for gr in self._gated):
             raise ValueError(f"gated range {tag} is already given")
-        self._add_gated(_Gated(g, e, lo, hi, tag, vs))
+        given = self.log.leaf("Input", Gated(Written.of(g), Written.of(e), lo, hi), tag=tag)
+        self._add_gated(_Gated(g, e, lo, hi, tag, vs, entry=given))
         self.gated_ranges += 1
 
     def _add_gated(self, gr: _Gated) -> None:
@@ -811,19 +856,50 @@ class PolySolver:
             self._gates_by_var[self._var(v)].add(gi)
         self._gates_to_test.add(gi)
 
-    def _declare_name(self, name: str, e: Expr, tag: str) -> Var:
+    def _declare_name(self, name: str, e: Expr, tag: str) -> tuple[Var, int]:
         """Declare the fresh variable ``name`` with the premise name - e (under ``tag``).
 
         It is a name for e: every model extends by name := e, so the
-        premise removes no model. Queries never mention it.
+        premise removes no model. Queries never mention it. Returns the
+        variable and the premise's log entry, a Name leaf.
         """
         v = self.table.var(name)
         if v in self.declared:
             raise ValueError(f"{name} is already declared")
         self.declared = self.declared | {v}
         self._fresh.add(v)
-        self.add_premise([name, "-", e], tag)
-        return v
+        written = [name, "-", e]
+        entry = self.log.leaf("Name", EqZero(Written.of(written)), tag=tag)
+        self._add_premise(written, tag, entry=entry)
+        return v, entry
+
+    @staticmethod
+    def _var_term(v: Var) -> tuple:
+        """The variable v as a frozen polynomial, for a fact about v."""
+        term = _VAR_TERMS.get(v)
+        if term is None:
+            term = _VAR_TERMS[v] = P.freeze(P.var_poly(v))
+        return term
+
+    def _domain_fact(
+        self, v: Var, lo: int, hi: int, values: frozenset[int] | None
+    ) -> InDomain:
+        """v in [lo, hi], and in ``values`` if given, as a domain keeps it (_narrow_domain)."""
+        if values is not None:
+            values = frozenset(x for x in values if lo <= x <= hi)
+            lo, hi = min(values), max(values)
+        return InDomain(self._var_term(v), lo, hi, values)
+
+    def _hole(self, fact: Fact, tags: Iterable[str], site: str | None = None) -> int:
+        """A Hole leaf for ``fact``, resting on what ``tags`` name.
+
+        For the write methods (_narrow_domain, _substitute, _add_premise),
+        whose caller is the rule that has not recorded its step: the Hole is
+        named after it. A rule that makes a Hole itself passes ``site``.
+        """
+        if site is None:
+            site = sys._getframe(2).f_code.co_name
+        return self.log.hole(fact, site, tags)
 
     def add_solved(self, x: str, t: Expr, tag: str) -> Verdict:
         """add_solved_all with the one equation ``x = t``."""
@@ -960,7 +1036,9 @@ class PolySolver:
         solved = set(verdict.solved) | set(self._solved_tags(vs))
         return replace(verdict, solved=tuple(sorted(solved)))
 
-    def _substitute(self, xv: Var, rhs: P.Poly, tags: tuple[str, ...]) -> None:
+    def _substitute(
+        self, xv: Var, rhs: P.Poly, tags: tuple[str, ...], entry: int | None = None
+    ) -> None:
         """Replace x by rhs from now on; rhs is fully reduced and does not mention x.
 
         Earlier solved values that mention x get x replaced too, so every value
@@ -970,7 +1048,9 @@ class PolySolver:
         trace. The premises that mention x read differently now, so the work
         list looks at them again, and at the waiting equations that read them
         or x. If rhs has variables, rule RT then carries x's domain over to
-        rhs.
+        rhs. ``entry`` is the log entry for x - rhs = 0; without one, a Hole
+        is made for it, named after the caller. A value rewritten by x's gets
+        a Rewrite entry from its own and x's.
         """
         # Taken before x is replaced: afterwards _occurs_in no longer lists it.
         again = self._coi_premise_ids(xv)
@@ -982,15 +1062,22 @@ class PolySolver:
             y: P.substitute(self._solved[y], by_rhs, self.p, self.max_terms)
             for y in self._occurs_in.get(xv, ())
         }
+        if entry is None:
+            entry = self._hole(EqZero(self._minus(xv, rhs)), tags)
         self._occurs_in.pop(xv, None)
         for y, value in updated.items():
             if value != self._solved[y]:
                 self._solved_tag[y] = tuple(dict.fromkeys((*self._solved_tag[y], *tags)))
+                fact = EqZero(self._minus(y, value))
+                self._solved_entry[y] = self.log.derive(
+                    "Rewrite", fact, (self._solved_entry[y], entry)
+                )
             self._solved[y] = value
             for v in P.variables_of(value):
                 self._occurs_in[v].add(y)
         self._solved[xv] = rhs
         self._solved_tag[xv] = tags
+        self._solved_entry[xv] = entry
         for v in P.variables_of(rhs):
             self._occurs_in[v].add(xv)
         self._solved_version += 1  # premise keys and splits are now stale
@@ -999,6 +1086,10 @@ class PolySolver:
         self._wake(again, (xv,))
         if self._use_range_transfer and xv in self._domains and P.variables_of(rhs):
             self._rule_rt(xv, rhs, tags)
+
+    def _minus(self, x: Var, t: P.Poly) -> tuple:
+        """x - t, frozen: the polynomial of the fact x - t = 0."""
+        return P.freeze(P.add(P.var_poly(x), t, self.p, -1))
 
     def _rule_rt(self, x: Var, t: P.Poly, tags: tuple[str, ...]) -> None:
         """Rule RT: x = t was just accepted, so x's domain carries over to t.
@@ -1034,7 +1125,8 @@ class PolySolver:
             return
         self.declared = self.declared | {r}
         self._fresh.add(r)
-        self._add_premise([name, "-", self._poly_expr(t)], name)
+        named = self.log.leaf("Name", EqZero(self._minus(r, t)), tag=name)
+        self._add_premise([name, "-", self._poly_expr(t)], name, entry=named)
         # A pin waits in _new_pins for the caller's _substitute_pins.
         self._narrow_domain(r, d.lo, d.hi, why, d.values)
         self.ranges_carried += 1
@@ -1075,15 +1167,21 @@ class PolySolver:
         hi: int,
         tags: list[str],
         values: frozenset[int] | None = None,
+        entry: int | None = None,
     ) -> bool:
         """Intersect v's domain with [lo, hi] and ``values``; True if that narrowed it.
 
         The rules D, O and C change the store only through this, and
-        ``tags`` names what they read.
+        ``tags`` names what they read. ``entry`` is the log entry for v in
+        [lo, hi] (and ``values``); without one, a Hole is made for it, named
+        after the caller. The new domain's entry is the Meet of the old
+        domain's and that one.
         An empty intersection means the premises contradict each other; the
         domain is then left as it was. When one value is left, v is queued for
         _substitute_pins (the listener).
         """
+        given = (lo, hi, values)
+        given_tags = tags
         old = self._domains.get(v)
         if old is not None:
             # Both hold, so v lies in their intersection.
@@ -1098,7 +1196,12 @@ class PolySolver:
             return False
         if old is not None and (lo, hi, values) == old[:3]:
             return False
-        self._domains[v] = _Domain(lo, hi, values, list(tags))
+        if entry is None:
+            entry = self._hole(self._domain_fact(v, *given), given_tags)
+        if old is not None:
+            met = self._domain_fact(v, lo, hi, values)
+            entry = self.log.derive("Meet", met, (old.entry, entry))
+        self._domains[v] = _Domain(lo, hi, values, list(tags), entry)
         self._unknown.clear()
         if hi <= 1 and (old is None or old.hi > 1):
             self._requeue_premises_of([v])  # newly in [0, 1]: a premise over v may be a group now
@@ -1123,7 +1226,9 @@ class PolySolver:
             if v in self._solved:
                 continue
             d = self._domains[v]
-            self._substitute(v, P.const(d.lo, self.p), tuple(dict.fromkeys(d.tags)))
+            value = P.const(d.lo, self.p)
+            pin = self.log.derive("Pin", EqZero(self._minus(v, value)), (d.entry,))
+            self._substitute(v, value, tuple(dict.fromkeys(d.tags)), pin)
             if v in self._pinned_by_constant:
                 self.constants_solved += 1
             else:
@@ -1189,7 +1294,7 @@ class PolySolver:
         if isinstance(gr.e, str) and self._var(gr.e) not in self._solved:
             self._narrow_domain(self._var(gr.e), gr.lo, gr.hi, tags)
         else:
-            r = self._declare_name(f"#gated:{gr.tag}", gr.e, gr.tag)
+            r, _ = self._declare_name(f"#gated:{gr.tag}", gr.e, gr.tag)
             self._narrow_domain(r, gr.lo, gr.hi, tags)
         return True
 
@@ -2114,7 +2219,7 @@ class PolySolver:
 
         The verdict rests on e = 0 and the tags of the entry.
         """
-        for e, tags in self._nonzero:
+        for e, tags, _ in self._nonzero:
             try:
                 k = P.zkey(self._apply_solved(e), self.p)
             except P.ExpansionLimit:
@@ -2136,7 +2241,7 @@ class PolySolver:
         if self._nonzero_keys_cache[0] == stamp:
             return self._nonzero_keys_cache[1]
         out: dict[P.Key, tuple[str, ...]] = {}
-        for e, tags in self._nonzero:
+        for e, tags, _ in self._nonzero:
             try:
                 k = P.zkey(self._apply_solved(e), self.p)
             except P.ExpansionLimit:
@@ -2241,6 +2346,7 @@ class PolySolver:
             self._use_qc_forks,
             self._use_case_hull,
         )
+        child.log = self.log.child()
         child.declared = self.declared
         child._fresh = set(self._fresh)
         child._inverse_of, child._atom_for = self._inverse_of, self._atom_for
@@ -2258,6 +2364,7 @@ class PolySolver:
                 elif v not in child._solved:
                     child._solved[v] = value
                     child._solved_tag[v] = self._solved_tag[v]
+                    child._solved_entry[v] = self._solved_entry[v]
                     for u in P.variables_of(value):
                         child._occurs_in[u].add(v)
                         involved.add(u)
@@ -2276,17 +2383,18 @@ class PolySolver:
                 child._domains[v] = self._domains[v]
         for i in sorted(ids):
             prem = self._premises[i]
-            child._add_premise(prem.expr, prem.tag, prem.basis)
+            child._add_premise(prem.expr, prem.tag, prem.basis, entry=prem.entry)
         for gr in gated:
             child._add_gated(replace(gr))
         if nonzero:
-            child._nonzero.append((a, (tag,)))
+            assumed = child.log.leaf("Assume", NonZero(P.freeze(a)), tag=tag)
+            child._nonzero.append((a, (tag,), assumed))
             child._settle()
         else:
             ai = len(child._premises)
-            child.add_premise(self._poly_expr(a), tag)
-            for b in also:
-                child.add_premise(self._poly_expr(b), tag)
+            for b in (a, *also):
+                assumed = child.log.leaf("Assume", EqZero(P.freeze(b)), tag=tag)
+                child._add_premise(self._poly_expr(b), tag, entry=assumed)
             child._settle()
             # The assumption may be a sum of squares, e.g. sum (a_i - b_i)^2. Its
             # equations a_i = b_i are proposed like any hint, and rule S checks
@@ -2323,7 +2431,7 @@ class PolySolver:
         any_change, changed = False, True
         while changed:
             changed = False
-            for e, tags in self._nonzero:
+            for e, tags, _ in self._nonzero:
                 try:
                     a = self._apply_solved(e)
                 except P.ExpansionLimit:
@@ -2817,6 +2925,9 @@ class PolySolver:
                 new = [x for x in w if i not in self._group_index[x]]
                 for x in new:
                     self._group_index[x].add(i)
+                if new:
+                    onehot = OneHot(tuple(sorted(w)))
+                    self._group_entry[i] = self._hole(onehot, tags, "_rule_o")
                 self._requeue_premises_of(new)  # their selectors can use this group now
         self._rule_o_selector(i, w, c0)
 
@@ -3076,7 +3187,8 @@ class PolySolver:
         for f, k, tags in split.proved:
             if k not in self._nz_index_keys:
                 self._nz_index_keys.add(k)
-                self._nonzero.append((f, tags))
+                hole = self._hole(NonZero(P.freeze(f)), tags, "_rule_nz_prime")
+                self._nonzero.append((f, tags, hole))
                 self.nonzero_facts += 1
         if not split.kept:
             self.nonzero_factor_contradictions += 1  # every factor nonzero: no model

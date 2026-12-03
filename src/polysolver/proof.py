@@ -39,6 +39,26 @@ from .table import Var
 FrozenPoly = tuple  # a polynomial as poly.freeze gives it: ((monomial, coeff), ...)
 
 
+@dataclass(frozen=True)
+class Written:
+    """An expression as the caller wrote it (expr.Expr), the caller's own object.
+
+    A caller's fact is kept as written: the solver expands a premise only
+    when a query first needs it, and some never are. It is not copied: the
+    solver keeps the same object for the premise, and relies on it not
+    changing either way.
+    """
+
+    expr: object
+
+    @staticmethod
+    def of(e: object) -> Written:
+        return Written(e)
+
+
+Term = FrozenPoly | Written  # a polynomial, expanded and frozen, or as written
+
+
 # ------------------------------------------------------------ facts
 
 
@@ -46,14 +66,14 @@ FrozenPoly = tuple  # a polynomial as poly.freeze gives it: ((monomial, coeff), 
 class EqZero:
     """e = 0."""
 
-    e: FrozenPoly
+    e: Term
 
 
 @dataclass(frozen=True)
 class NonZero:
     """e != 0."""
 
-    e: FrozenPoly
+    e: Term
 
 
 @dataclass(frozen=True)
@@ -64,7 +84,7 @@ class InDomain:
     are their least and greatest.
     """
 
-    e: FrozenPoly
+    e: Term
     lo: int
     hi: int
     values: frozenset[int] | None = None
@@ -81,8 +101,8 @@ class OneHot:
 class Gated:
     """g != 0 => lo <= [[e]] <= hi: a gated range."""
 
-    g: FrozenPoly
-    e: FrozenPoly
+    g: Term
+    e: Term
     lo: int
     hi: int
 

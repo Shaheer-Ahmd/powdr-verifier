@@ -406,7 +406,7 @@ def test_sound_on_a_small_field(seed):
         for m in models:
             got = sum(c * _monomial(s, mono, m) for mono, c in t.items()) % p
             assert m[s.table.name(v)] == got, (s.table.name(v), t, m, premises, ranges)
-    for e, _ in s._nonzero:
+    for e, *_ in s._nonzero:
         for m in models:
             got = sum(c * _monomial(s, mono, m) for mono, c in e.items()) % p
             assert got != 0, (e, m, premises, ranges)

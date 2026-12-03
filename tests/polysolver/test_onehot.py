@@ -274,7 +274,7 @@ def test_domains_only_intersect():
     assert not s._narrow_domain(x, 0, 10, ["t"], values=frozenset({7}))  # contradiction: kept
     # A range filters the set too, down to one value.
     assert s._narrow_domain(x, 2, 10, ["u"])
-    assert s._domains[x] == (5, 5, frozenset({5}), ["r_x", "s", "u"])
+    assert s._domains[x][:4] == (5, 5, frozenset({5}), ["r_x", "s", "u"])
     assert s._new_pins == [x]
 
 
