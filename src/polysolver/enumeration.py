@@ -3,7 +3,7 @@
 Stdlib only, and standalone: polynomials and finite domains, nothing else.
 
 Let S be the assignments a in the product of the domains with q(a) = 0 mod p
-for every q in polys. Two questions about S, with one search:
+for every q in polys. Three questions about S, with one search:
 
 fixed_values(polys, domains, p, max_nodes): which variables take one value
 across all of S.
@@ -18,6 +18,11 @@ find_case(polys, domains, p, max_nodes, bad): some a in S with bad(a).
 - AllPass: S is not empty and bad(a) is False for every a in S.
 - NoSolution: S is empty. GaveUp({}): more than max_nodes values tried.
   ``bad`` is called once per a in S, until it says True.
+
+all_cases(polys, domains, p, max_nodes): S itself.
+- Solutions(cases): every a in S, each once (an empty list if S is empty).
+  GaveUp({}): more than max_nodes values tried. It tries the values
+  find_case tries when bad is never True.
 
 Every variable of polys must have a domain, a tuple of field values. A
 variable with a domain but in no polynomial is free.
@@ -74,6 +79,14 @@ class AllPass:
     """There are solutions, and ``bad`` is False for every one of them."""
 
     solutions: int
+    nodes: int
+
+
+@dataclass(frozen=True)
+class Solutions:
+    """Every solution, as {variable: value}, in the search's order."""
+
+    cases: list[dict[Hashable, int]]
     nodes: int
 
 
@@ -212,3 +225,23 @@ def find_case(
     if not solutions:
         return NoSolution(s.nodes)
     return AllPass(solutions, s.nodes)
+
+
+def all_cases(
+    polys: Iterable[Iterable[tuple[tuple, int]]],
+    domains: Mapping[Hashable, Sequence[int]],
+    p: int,
+    max_nodes: int,
+) -> Solutions | GaveUp:
+    """Every solution; see the module docstring."""
+    s = _Search(polys, domains, p, max_nodes)
+    if s.unsat:
+        return Solutions([], 0)
+    every = 1
+    for c in s.choices:
+        every *= len(c)
+    try:
+        found = s.run(s.choices, every + 1)
+    except _OverBudget:
+        return GaveUp({}, s.nodes)
+    return Solutions([dict(zip(s.order, vals)) for vals in found], s.nodes)

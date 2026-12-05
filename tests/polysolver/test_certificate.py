@@ -7,6 +7,8 @@ from src.polysolver import poly as P
 from src.polysolver.certificate import encode
 from src.polysolver.proof import LEAVES, RULES, EqZero, IntRange, InSet, Log, NonZero, Range, Written
 
+from .test_query_split import PRODUCTS, alignment
+
 p = 2013265921
 
 
@@ -53,6 +55,12 @@ def well_formed(cert: dict) -> None:
         if e["rule"] == "Split":  # one Assume leaf per premise, listed before it
             gone = e["data"]["discharges"]
             assert len(gone) == len(e["premises"]) and all(seen[d]["rule"] == "Assume" for d in gone), e
+        if e["rule"] == "Cases":  # per case, one Assume leaf per variable, listed before it
+            vs, cases, gone = e["data"]["vars"], e["data"]["cases"], e["data"]["discharges"]
+            assert all(0 <= v < len(cert["variables"]) for v in vs), e
+            assert len(gone) == len(cases) <= len(e["premises"]) - len(vs), e
+            assert all(len(a) == len(ls) == len(vs) for a, ls in zip(cases, gone, strict=True)), e
+            assert all(seen[d]["rule"] == "Assume" for ls in gone for d in ls), e
         seen[e["id"]] = e
     for a in cert["answers"]:
         assert a["proof"] is None or a["proof"] in seen
@@ -255,3 +263,22 @@ def test_a_discharged_leaf_is_listed_even_if_its_premise_does_not_reach_it():
     well_formed(cert)
     assert [e["id"] for e in cert["entries"]] == [psi0, psi1, p0, p1, split]
     assert cert["entries"][-1]["data"] == {"discharges": [psi0, psi1]}
+
+
+def test_cases_lists_its_cases_and_every_leaf_it_discharges():
+    # A8's second Cases example by rule QC: the Cases names its variables by
+    # index, its four cases, and per case the Assume leaves it discharges,
+    # all listed, though each case reads only some of them.
+    s = alignment()
+    v = s.implies(PRODUCTS)
+    cert = s.certificate([("products", v)])
+    well_formed(cert)
+    (cases,) = [e for e in cert["entries"] if e["rule"] == "Cases"]
+    names = [cert["variables"][i] for i in cases["data"]["vars"]]
+    assert names == ["f0", "f1", "f2", "f3"]
+    assert cases["data"]["cases"] == [[0, 0, 0, 2], [0, 0, 1, 0], [0, 1, 0, 0], [1, 0, 0, 0]]
+    by_id = {e["id"]: e for e in cert["entries"]}
+    for a, leaves in zip(cases["data"]["cases"], cases["data"]["discharges"], strict=True):
+        for i, c, leaf in zip(cases["data"]["vars"], a, leaves, strict=True):
+            fact = by_id[leaf]["fact"]
+            assert fact["kind"] == "eq0" and sorted(fact["e"]) == sorted([[1, [[i, 1]]], *([[p - c, []]] if c else [])])

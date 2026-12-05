@@ -4,8 +4,9 @@ Every record must point at a log entry whose fact is what the record holds:
 a variable's range and its finite set are two records, and with a set the
 range is the set's least and greatest values.
 Its leaves must be the caller's facts (Input), internal names (Name) or
-rules not converted yet (Hole), and inside a fork also the fork's
-assumptions (Assume); never a query's definitions (Def). Every Rewrite must
+rules not converted yet (Hole), and the assumptions (Assume) of a fork it
+is in, or of a case a Cases below it discharges; never a query's
+definitions (Def). Every Rewrite must
 be one: one equation x - t = 0, then the fact it rewrites, and a conclusion
 that agrees with that fact once x is replaced by t. The other rules of the
 cheap check, the non-zero index, the integer ranges, the one-hot groups and
@@ -16,13 +17,16 @@ and expanded, to stay fast. No internal name may stand for two
 expressions among a solver and its forks (check_names). An answer of
 implies must have, as its proof's fact, the goal exactly as asked. Rule
 I's, U's and the contradictions' entries are checked in full (they are
-few): Split, CaseZero, CaseNonzero, UnitCancel, Conflict and ExFalso. A
-fork's Assume leaf may be in the log of a solver that is no fork only as
-the assumption a Split discharges, and an answer there rests on no Assume
-leaf (no Split below it left one undischarged).
+few): Split, CaseZero, CaseNonzero, UnitCancel, Conflict and ExFalso; so
+is Cases, whose list of cases is found again from its constraints and
+sets. An Assume leaf may be in the log of a solver that is no fork only
+as an assumption a Split or Cases discharges, and an answer or a record
+there rests on no Assume leaf that none below it discharged.
 """
 
 from __future__ import annotations
+
+import itertools
 
 from src.polysolver import poly as P
 from src.polysolver.proof import (
@@ -48,11 +52,13 @@ _CHECK_LIMIT = 1 << 20
 
 def check_log(s) -> None:
     log = s.log
-    allowed = {"Input", "Name", "Hole"} if s._i_depth == 0 else {"Input", "Name", "Hole", "Assume"}
 
     def rests_well(entry: int, what: str) -> None:
         kinds = {log[j].rule for j in log.leaves(entry)}
-        assert kinds <= allowed, f"{what}: rests on {sorted(kinds - allowed)}"
+        assert kinds <= {"Input", "Name", "Hole", "Assume"}, f"{what}: rests on {sorted(kinds)}"
+        if s._i_depth == 0:  # a fork's assumptions hold there; elsewhere only a case's, discharged
+            left = [j for j in log.scope(entry) if log[j].rule == "Assume"]
+            assert not left, f"{what}: rests on assumptions {left} nothing discharges"
 
     def check(entry: int, fact, what: str) -> None:
         assert log[entry].fact == fact, f"{what}: entry {entry} says {log[entry].fact}, store {fact}"
@@ -91,11 +97,11 @@ def check_log(s) -> None:
             check_rewrite(s, i)
         elif e.rule in _SHAPES:
             check_shape(s, i)
-        discharged.update(e.data.get("discharges", ()))
+        discharged.update(e.discharged())
     if s._i_depth == 0:
-        # A fork's Assume leaf is here only because a Split adopted it.
+        # An Assume leaf is here only as a case's assumption: a Split's or a Cases'.
         assumed = {i for i, e in log._entries.items() if e.rule == "Assume"}
-        assert assumed <= discharged, f"Assume leaves {sorted(assumed - discharged)} no Split discharges"
+        assert assumed <= discharged, f"Assume leaves {sorted(assumed - discharged)} no Split or Cases discharges"
 
 
 # Rule -> (the premises' fact kinds, the conclusion's); None: their number varies, and the
@@ -124,6 +130,7 @@ _SHAPES = {
     "ExcludeHigh": ((NonZero, Range), Range),
     "OpenGate": ((Gated, NonZero), Range),
     "Split": (None, object),
+    "Cases": (None, object),
     "CaseZero": ((CaseDef, EqZero), object),
     "CaseNonzero": ((CaseDef, NonZero), object),
     "UnitCancel": (None, EqZero),
@@ -289,6 +296,33 @@ def check_shape(s, i: int) -> None:
         assert isinstance(zero.fact, EqZero) and isinstance(nonzero.fact, NonZero), f"Split {i}"
         assert _expand(s, zero.fact.e) == _expand(s, nonzero.fact.e), f"Split {i}: {zero.fact}, {nonzero.fact}"
         assert not log.scope(i) & set(e.data["discharges"]), f"Split {i}: rests on its assumptions"
+    elif e.rule == "Cases":
+        # C (e = 0 over V), v in D_v for each v of V, then Gamma, V = a |- phi for each a in
+        # cases(V, C), found again: the product of the D_v, each ascending, kept where C holds.
+        vs = [x.v for x in e.data["vars"]]
+        cases, gone = e.data["cases"], e.data["discharges"]
+        n, m = len(vs), len(cases)
+        nc = len(facts) - n - m
+        assert nc >= 0 and len(gone) == m, f"Cases {i}: {len(facts)} premises, data {e.data}"
+        cons, sets, subs = facts[:nc], facts[nc : nc + n], facts[nc + n :]
+        assert all(isinstance(f, EqZero) for f in cons), f"Cases {i}: constraints {cons}"
+        assert all(isinstance(f, InSet) and f.e == var(v) for v, f in zip(vs, sets, strict=True)), f"Cases {i}"
+        polys = [_expand(s, f.e) for f in cons]
+        assert all(P.variables_of(c) <= set(vs) for c in polys), f"Cases {i}: a constraint not over {vs}"
+        domains = [sorted(f.values) for f in sets]
+        found = [list(a) for a in itertools.product(*domains) if all(_at(c, dict(zip(vs, a)), p) == 0 for c in polys)]
+        assert cases == found, f"Cases {i}: cases {cases}, not cases(V, C) = {found}"
+        assert all(f == e.fact for f in subs), f"Cases {i}: a case proves another fact than {e.fact}"
+        every = {j for leaves in gone for j in leaves}
+        for a, leaves, j in zip(cases, gone, e.premises[nc + n :], strict=True):
+            assert len(leaves) == n, f"Cases {i}: discharges {leaves} for {a}"
+            for v, c, leaf in zip(vs, a, leaves, strict=True):
+                assert log[leaf].rule == "Assume", f"Cases {i}: discharges {log[leaf]}"
+                want = P.add(P.var_poly(v), P.const(c, p), p, -1)
+                assert _expand(s, log[leaf].fact.e) == want, f"Cases {i}: {log[leaf].fact} is not v - {c} = 0"
+            # A case rests only on its own case's assumptions among these.
+            assert not (log.scope(j) & every) - set(leaves), f"Cases {i}: case {a} rests on another's"
+        assert not log.scope(i) & every, f"Cases {i}: rests on its assumptions"
     elif e.rule in ("CaseZero", "CaseNonzero"):
         # f := (c = 0 ? a : b) and c = 0 (c != 0) give f := a (b): f - a = 0 for a polynomial a.
         case, guard = facts
@@ -361,6 +395,16 @@ def check_rewrite(s, i: int) -> None:
     assert before[0] == after[0], f"Rewrite {i}: {phi} and {e.fact} differ in more than polynomials"
     for a, b in zip(before[1], after[1], strict=True):
         assert at_t(a) == at_t(b), f"Rewrite {i}: {phi} and {e.fact} differ with x := t"
+
+
+def _at(a: P.Poly, values: dict, p: int) -> int:
+    """a's value where each variable has its value in ``values``."""
+    total = 0
+    for m, c in a.items():
+        for v, k in m:
+            c = c * pow(values[v], k, p) % p
+        total += c
+    return total % p
 
 
 def _expand(s, term) -> P.Poly:

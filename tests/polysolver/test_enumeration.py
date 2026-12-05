@@ -1,4 +1,4 @@
-"""fixed_values and find_case against a plain enumeration of every assignment."""
+"""fixed_values, find_case and all_cases against a plain enumeration of every assignment."""
 import itertools
 import random
 
@@ -10,6 +10,8 @@ from src.polysolver.enumeration import (
     Fixed,
     GaveUp,
     NoSolution,
+    Solutions,
+    all_cases,
     find_case,
     fixed_values,
 )
@@ -183,3 +185,24 @@ def test_find_case_with_a_constant():
     assert isinstance(find_case([lin(3)], {"a": (0, 1)}, P, CAP, lambda a: True), NoSolution)
     got = find_case([()], {"a": (0, 1)}, P, CAP, lambda a: False)
     assert isinstance(got, AllPass) and got.solutions == 2
+
+
+def test_all_cases_is_the_full_enumeration():
+    # Every solution once, in any order, and as many values tried as find_case
+    # tries when no case is bad.
+    rng = random.Random(20261205)
+    for _ in range(300):
+        polys, domains = random_instance(rng)
+        got = all_cases(polys, domains, P, CAP)
+        assert isinstance(got, Solutions)
+        key = sorted(domains)
+        want = sorted(tuple(a[x] for x in key) for a in solutions(polys, domains))
+        assert sorted(tuple(a[x] for x in key) for a in got.cases) == want
+        passed = find_case(polys, domains, P, CAP, lambda a: False)
+        assert got.nodes == passed.nodes
+
+
+def test_all_cases_gives_up_over_the_budget_and_has_none_for_a_constant():
+    domains = {f"x{i}": (0, 1, 2) for i in range(8)}
+    assert isinstance(all_cases([lin(x0=1, x1=-1)], domains, P, 50), GaveUp)
+    assert all_cases([lin(3)], {"a": (0, 1)}, P, CAP).cases == []

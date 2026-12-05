@@ -19,6 +19,9 @@ from src.polysolver.proof import (
 )
 from tests.log_check import check_rewrite
 
+from .test_query_split import PRODUCTS, alignment
+from .test_query_split_forks import chain
+
 
 def rules(s, i):
     """(rule, [premises' rules]) of entry i."""
@@ -1109,3 +1112,150 @@ def test_a_gate_opens_only_on_the_cheap_check():
     s.add_premise(["m", "-", 1], "on")
     s.propagate()
     assert s.gated_ranges_opened == 1
+
+
+# ------------------------------------------------------------ Cases: rules C, H and QC
+
+
+def cases_of(s, root):
+    """The one Cases entry root's derivation uses: (its id, its entry)."""
+    (at,) = entries(s, root, "Cases")
+    return at, s.log[at]
+
+
+def case_premises(s, cases):
+    """A Cases entry's premises split as the rule lists them: constraints, sets, cases."""
+    n, m = len(cases.data["vars"]), len(cases.data["cases"])
+    k = len(cases.premises) - n - m
+    return cases.premises[:k], cases.premises[k : k + n], cases.premises[k + n :]
+
+
+def minus(s, name, c):
+    """The frozen polynomial name - c."""
+    return poly(s, {name: 1}, -c)
+
+
+def mul3(name):
+    """name (name - 1) (name - 2): name in {0, 1, 2}."""
+    return [[name, "*", [name, "-", 1]], "*", [name, "-", 2]]
+
+
+def test_cases_pins_a8s_first_example():
+    # A8: x, y in {0, 1, 2} and x y - 4 = 0 have the one case (2, 2). The
+    # rejected equation x = z starts rule C, which pins x and y: each pin is
+    # Cases over that case, whose premise is Roots of its Assume leaf
+    # x - 2 = 0, and Narrow's set line (MeetSet, Filter, Hull) stores it.
+    s = PolySolver(VarTable(), declared=["x", "y", "z"])
+    for name in ("x", "y"):
+        s.add_premise(mul3(name), f"set:{name}")
+    s.add_premise([["x", "*", "y"], "-", 4], "xy")
+    s.propagate()
+    s.add_solved_all([("x", "z", "hint")])
+    assert s.case_splits == 1
+    x, y = s.table.var("x"), s.table.var("y")
+    pin = s._solved_entry[x]
+    assert rules(s, pin) == ("Pin", ["Filter"])
+    assert rules(s, s.log[pin].premises[0]) == ("Filter", ["MeetSet", "Hull"])
+    at, cases = cases_of(s, pin)
+    assert cases.fact == InSet(var(s, "x"), frozenset({2}))
+    assert cases.data["vars"] == [Variable(x), Variable(y)] and cases.data["cases"] == [[2, 2]]
+    cons, sets, (case,) = case_premises(s, cases)
+    assert [s.log[j].fact for j in cons] == [EqZero(P.freeze({((x, 1), (y, 1)): 1, (): s.p - 4}))]
+    assert [s.log[j].fact for j in sets] == [InSet(var(s, n), frozenset({0, 1, 2})) for n in ("x", "y")]
+    (leaves,) = cases.data["discharges"]
+    assert [s.log[j].fact for j in leaves] == [EqZero(minus(s, "x", 2)), EqZero(minus(s, "y", 2))]
+    assert rules(s, case) == ("Roots", ["Assume"]) and s.log[case].premises == (leaves[0],)
+    assert s.log.scope(case) == {leaves[0]} and not s.log.scope(at) and not s.log.holes(pin)
+
+
+def test_cases_proves_a8s_second_example():
+    # A8: f0, ..., f3 in {0, 1, 2} with f0 + f1 + f2 + f3/2 - 1 = 0 have four
+    # cases, one flag nonzero in each; rule QC proves the products' sum is 0
+    # in each. Its constraints are the alignment and the flags' own sets (a
+    # premise over one variable of the group is checked too). In each case
+    # the sum with the case's values put in is 0: Zero, then one Rewrite per
+    # flag by the case's Assume leaf writes the flag back.
+    s = alignment()
+    v = s.implies(PRODUCTS)
+    root = s.proof_of(v)
+    at, cases = cases_of(s, root)
+    fs = [s.table.var(f) for f in ("f0", "f1", "f2", "f3")]
+    assert cases.data["vars"] == [Variable(f) for f in fs]
+    assert cases.data["cases"] == [[0, 0, 0, 2], [0, 0, 1, 0], [0, 1, 0, 0], [1, 0, 0, 0]]
+    cons, sets, proofs = case_premises(s, cases)
+    assert len(cons) == 5 and len(sets) == 4 and len(proofs) == 4
+    for a, leaves, j in zip(cases.data["cases"], cases.data["discharges"], proofs, strict=True):
+        names = ("f0", "f1", "f2", "f3")
+        assert [s.log[k].fact for k in leaves] == [EqZero(minus(s, f, c)) for f, c in zip(names, a, strict=True)]
+        assert s.log[j].fact == cases.fact and s.log.scope(j) == set(leaves)
+        assert {s.log[k].rule for k in s.log.reach(j)} == {"Rewrite", "Assume", "Zero"}
+    assert not s.log.scope(root) and not s.log.holes(root)
+
+
+def test_cases_ranges_a8s_third_example():
+    # A8: s in {0, 1, 2}, r in [0, 10] and u - r - s^2 = 0. Rule H, from the
+    # rejected equation u = z: in the case s = c, Rewrite by s - c = 0 gives
+    # r - u + c^2 = 0, and the open end (Match, Interval, Reduce, Rewrite)
+    # u in [c^2, 10 + c^2]; Weaken widens each to [0, 14], the Cases
+    # concludes it, and Narrow's Meet stores it.
+    s = PolySolver(VarTable(), declared=["s", "r", "u", "z"])
+    s.add_premise(mul3("s"), "set:s")
+    s.add_range("r", 0, 10, "r")
+    s.add_premise([["u", "-", "r"], "-", ["s", "*", "s"]], "u")
+    s.propagate()
+    s.add_solved_all([("u", "z", "hint")])
+    d = s._domains[s.table.var("u")]
+    assert (d.lo, d.hi) == (0, 14) and s.case_hulls == 1
+    assert rules(s, d.range_entry) == ("Meet", ["FullRange", "Cases"])
+    at, cases = cases_of(s, d.range_entry)
+    assert cases.fact == Range(var(s, "u"), 0, 14) and cases.data["cases"] == [[0], [1], [2]]
+    cons, sets, proofs = case_premises(s, cases)
+    assert not cons and [s.log[j].fact for j in sets] == [InSet(var(s, "s"), frozenset({0, 1, 2}))]
+    for c, j in zip((0, 1, 2), proofs, strict=True):
+        assert rules(s, j) == ("Weaken", ["Rewrite"])
+        moved = s.log[j].premises[0]
+        assert s.log[moved].fact == Range(var(s, "u"), c * c, 10 + c * c)
+        assert rules(s, moved) == ("Rewrite", ["Match", "Reduce"])
+        assert rules(s, s.log[moved].premises[1]) == ("Reduce", ["Interval"])
+        put = s.log[s.log[moved].premises[0]].premises[0]
+        assert rules(s, put) == ("Rewrite", ["Assume", "Match"])
+        assert s.log[s.log[put].premises[0]].fact == EqZero(minus(s, "s", c))
+    assert not s.log.scope(d.range_entry) and not s.log.holes(d.range_entry)
+
+
+def test_a_qc_case_proved_in_a_fork_is_adopted():
+    # c in {0, 1}, c (1 - a) = 0 and a x = 0: the goal c x = 0 holds where
+    # c = 0 (Zero, read back), and where c = 1 only in a fork, whose
+    # propagation pins a = 1 and then x = 0. The fork's proof rests on its
+    # own Assume leaf c - 1 = 0, through c's pin; the parent adopts it, and
+    # the Cases discharges that leaf for the case c = 1.
+    s = chain()
+    v = s.implies(["c", "*", "x"])
+    root = s.proof_of(v)
+    at, cases = cases_of(s, root)
+    assert cases.data["cases"] == [[0], [1]]
+    _, _, (zero, one) = case_premises(s, cases)
+    (mine,), (forks,) = cases.data["discharges"]
+    assert s.log[mine].fact == EqZero(var(s, "c")) and s.log[forks].fact == EqZero(minus(s, "c", 1))
+    assert s.log.scope(zero) == {mine} and s.log.scope(one) == {forks}
+    assert s.log[forks].data["tag"] == "assume case c = 1"  # the fork's own leaf
+    assert "Pin" in reached(s, one) and s.forks == 1
+    assert not s.log.scope(root) and not s.log.holes(root)
+
+
+def test_unit_cancel_reads_q_prime_by_cases():
+    # In a fork with s != 0, f := x (y - z) / s and the goal f = 0: rule U
+    # clears the inverse, and q' = x (y - z) holds by rule QC (x in {0, 1};
+    # x = 1 leaves y - z, a premise). UnitCancel cites the Cases.
+    t = PolySolver(VarTable(), declared=["s", "x", "y", "z"])
+    t.add_premise(["x", "*", ["x", "-", 1]], "bool:x")
+    t.add_premise(["y", "-", "z"], "yz")
+    t.propagate()
+    seeds = {t.table.var(n) for n in ("s", "x", "y", "z")}
+    fork = t._assuming(P.var_poly(t.table.var("s")), seeds, "s != 0", nonzero=True)
+    v = fork.implies("f", t.make_defs({"f": Quotient(["x", "*", ["y", "-", "z"]], "s")}))
+    assert isinstance(v, Implied) and v.rule == "unit-cancel"
+    root = fork.proof_of(v)
+    (unit,) = entries(fork, root, "UnitCancel")
+    assert "Cases" in reached(fork, unit) and not fork.log.holes(root)
+    assert {fork.log[j].rule for j in fork.log.scope(root)} == {"Def", "Assume"}

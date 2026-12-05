@@ -54,13 +54,24 @@ A Def leaf is one of the query's definitions: f - t = 0 for f := t, or a
 "case" fact for a Case. f := n/d is the Case (d = 0 ? 0 : n * inv / c),
 with c the coefficient of d's term that a zero key makes 1, and inv the
 variable that "inverses" gives as the inverse of d / c. An Assume leaf is
-a case's assumption; Split discharges it, and it holds nowhere else.
+a case's assumption; a Split or Cases discharges it, and it holds nowhere
+else. A leaf a Split or Cases discharges is listed among the entries,
+whether or not a premise reaches it.
 The data of each rule the solver records so far:
 - Split: "discharges": [id_0, id_1], the Assume leaves c = 0 and c != 0
   (one polynomial c), one per premise in that order: premise i, of the
-  conclusion's fact, may rest on leaf id_i, which the Split discharges.
-  Both leaves are listed among the entries, whether or not a premise
-  reaches its own;
+  conclusion's fact, may rest on leaf id_i, which the Split discharges;
+- Cases: "vars": [i, ...], the variables V; "cases": [[a_1, ...], ...],
+  each case a its values, in the order of "vars"; "discharges":
+  [[id, ...], ...], per case the Assume leaves v - a(v) = 0, one per
+  variable of V in that order. The premises are the constraints C (facts
+  e = 0, each e over V), then one set premise v in D_v per variable of V
+  in its order, then one premise per case, in the order of "cases", whose
+  fact is the conclusion's: it may rest on its own case's leaves, which
+  the Cases discharges. The number of constraints is what is left of the
+  premises. "cases" is cases(V, C), in the order of the product of the
+  D_v with each D_v ascending: every assignment of a value of D_v to each
+  v that makes every e of C 0 mod p, and no other;
 - UnitCancel: "inverses": [i, ...], the variable whose inverse each d != 0
   premise's polynomial d is ("inverses" above), in order, and
   "cofactors": [h, ...], one per d: with q the conclusion's polynomial and
@@ -168,8 +179,8 @@ def encode(
     for _, _, root in answers:
         if root is not None:
             reached.update(log.reach(root))
-    # The Assume leaves a Split discharges, even one its premise does not reach.
-    reached.update(j for i in list(reached) for j in log[i].data.get("discharges", ()))
+    # The Assume leaves a Split or Cases discharges, even one its premise does not reach.
+    reached.update(j for i in list(reached) for j in log[i].discharged())
     index: dict[Var, int] = {}
     order: list[Var] = []  # the variables in index order
 

@@ -7,6 +7,7 @@ from src.polysolver.proof import (
     RULES,
     Bottom,
     EqZero,
+    InSet,
     Log,
     NonZero,
     Range,
@@ -154,3 +155,37 @@ def test_a_split_discharges_each_premises_own_assumption_only():
     outer.adopt(nonzero, p1)
     split = outer.derive("Split", EqZero(poly((1, Y), (1, X))), (p0, p1), discharges=[psi0, psi1])
     assert outer.scope(split) == {a}
+
+
+def test_cases_discharges_a_list_of_leaves_per_case():
+    # x, y in {0, 1} with x + y - 1 = 0: the cases (0, 1) and (1, 0). Each
+    # case proves x y = 0 from its leaves x - a(x) = 0 and y - a(y) = 0 (one
+    # it reads, one it does not); the Cases discharges both lists, and its
+    # scope keeps only what a case rests on besides them: here a fork's
+    # assumption z = 0. (The log checks no rule's arithmetic.)
+    log = Log()
+    outer = log.child()
+    other = outer.leaf("Assume", EqZero(poly((1, 2))), tag="assume z = 0")
+    c = outer.leaf("Input", EqZero(poly((1, X), (1, Y), (-1, None))), tag="sum")
+    sets = [outer.leaf("Input", InSet(poly((1, v)), frozenset({0, 1})), tag=f"set {v}") for v in (X, Y)]
+    goal = EqZero(P.freeze({((X, 1), (Y, 1)): 1}))
+    leaves = {
+        (v, a): outer.leaf("Assume", EqZero(poly((1, v), (-a, None))), tag=f"{v} = {a}")
+        for v in (X, Y)
+        for a in (0, 1)
+    }
+    p0 = outer.hole(goal, site="_rule_s", tags=())
+    p0 = outer.derive("Rewrite", goal, (leaves[(X, 0)], p0), x=Variable(X))
+    p1 = outer.derive("Rewrite", goal, (leaves[(Y, 0)], other), x=Variable(Y))
+    gone = [[leaves[(X, 0)], leaves[(Y, 1)]], [leaves[(X, 1)], leaves[(Y, 0)]]]
+    data = {"vars": [Variable(X), Variable(Y)], "cases": [[0, 1], [1, 0]], "discharges": gone}
+    cases = outer.derive("Cases", goal, (c, *sets, p0, p1), **data)
+    assert outer.scope(p1) == {leaves[(Y, 0)], other} and outer.scope(cases) == {other}
+    # Per case a list of Assume leaves, one list per case.
+    for bad in ([gone[0]], [*gone, gone[0]], [leaves[(X, 0)], leaves[(X, 1)]], [gone[0], [c, leaves[(Y, 0)]]]):
+        with pytest.raises(ValueError):
+            outer.derive("Cases", goal, (c, *sets, p0, p1), **{**data, "discharges": bad})
+    # Adopting the Cases brings every leaf it discharges, read by a case or not.
+    log.adopt(outer, cases)
+    assert all(j in log for j in leaves.values()) and other in log
+    assert sorted(log[cases].discharged()) == sorted(leaves.values())

@@ -230,7 +230,9 @@ The contract that keeps each rule local:
   Rewrite by the new equation. An entry of the nonzero index that NZ'
   puts in is Interval and NonzeroInterval. A group's record is
   OneHotSum over the members its premise has now, made again when they
-  change. A rule that does not record its own step yet gets a Hole,
+  change. C's pin and H's range rest on Cases over their group's cases,
+  each case argued from its Assume leaves v - a(v) = 0, which the Cases
+  discharges. A rule that does not record its own step yet gets a Hole,
   named after it and resting on its tags.
 - The rules that answer a query give, with an Implied, the proof of its
   zero key = 0: rule N at once, rules S, NZ and L pending (_LazyProof),
@@ -240,9 +242,10 @@ The contract that keeps each rule local:
   UnitCancel, rule I's on CaseZero and CaseNonzero from the Case's Def
   leaf (the definitions rule I resolved carry those proofs, _Resolved), on
   Split over its two forks, or, in a fork with no model, on Conflict and
-  ExFalso. A fork's entries stay in its own log; Split makes those its
-  proof reaches entries of the parent's (Log.adopt), and discharges the
-  fork's Assume leaf.
+  ExFalso. Rule QC's (pending) is Cases over its group's cases. A fork's
+  entries stay in its own log; Split and Cases make those their proof
+  reaches entries of the parent's (Log.adopt), and discharge the fork's
+  Assume leaves.
 - _substitute is called only for pins (_substitute_pins) and for
   checked equations (_check_solved); for the latter it
   runs RT. An equation between several variables (a_i = b_i from a sum of
@@ -319,7 +322,16 @@ from typing import ClassVar, NamedTuple
 from . import poly as P
 from .certificate import encode as encode_certificate
 from .defs import NO_DEFS, Cond, Defs, Expanded, InvalidDefs, Opaque, Quotient
-from .enumeration import AllPass, Found, GaveUp, NoSolution, find_case, fixed_values
+from .enumeration import (
+    AllPass,
+    Found,
+    GaveUp,
+    NoSolution,
+    Solutions,
+    all_cases,
+    find_case,
+    fixed_values,
+)
 from .expr import Expr, product_factors, sum_terms, variables
 from .proof import (
     Bottom,
@@ -736,7 +748,7 @@ class _PendingProof:
 
 
 class _LazyProof:
-    """A verdict's proof of its key = 0, made on first call: most verdicts are never certified.
+    """A log entry made on first call: a verdict's proof of its key = 0, as most verdicts are never certified, or a record's entry, made only if the record changes (_narrow_domain).
 
     ``make(*args)`` makes it. ``args`` hold what the rule read of the store
     when it gave the verdict (entries, values, domains), as the store moves
@@ -2349,15 +2361,10 @@ class PolySolver:
         return verdict
 
     def _proof_or_hole(self, verdict: Implied, fact: Fact, site: str) -> int:
-        """The log entry for ``verdict``'s proof, whose fact is ``fact``; a Hole if its rules do not record their steps.
-
-        The Hole is named after rule QC for its verdicts, which do not
-        record theirs yet, and after ``site`` otherwise.
-        """
+        """The log entry for ``verdict``'s proof, whose fact is ``fact``; a Hole named after ``site`` if it has none."""
         entry = self.proof_of(verdict)
         if entry is not None:
             return entry
-        site = "_rule_qc" if verdict.rule == "qc-split" else site
         return self.log.hole(fact, site, (*verdict.premises, *verdict.solved))
 
     def _decide_full(self, k: P.Key, q: Expr | None = None, defs: Defs = NO_DEFS) -> Verdict:
@@ -3262,8 +3269,7 @@ class PolySolver:
         for fork, v in cases:
             root = fork.proof_of(v)
             if root is None:
-                site = "_rule_qc" if v.rule == "qc-split" else "_rule_i_split"
-                root = self.log.hole(goal, site, (*v.premises, *v.solved))
+                root = self.log.hole(goal, "_rule_i_split", (*v.premises, *v.solved))
             else:
                 self.log.adopt(fork.log, root)
             (leaf,) = fork._assumed
@@ -5187,7 +5193,8 @@ class PolySolver:
         every solution has x = v. Conclusion: x = v, tagged with Q and the
         sets. No solution: the premises contradict each other; counted, and
         nothing is used. True if it pinned any; they wait in _new_pins to
-        be substituted.
+        be substituted. Each w in {v} rests on Cases over the solutions
+        (_fixed_entry), then the set line of Narrow.
         """
         start = time.perf_counter()
         try:
@@ -5209,12 +5216,101 @@ class PolySolver:
                 self.case_split_capped += 1  # what was proved before stays proved
             tags = [t for i in coupling for t in self._premise_tags(i)]
             tags += self._domain_tags(domains)
+            held = {w: self._domains[w] for w in domains}
+            made: dict = {}  # what every pin's Cases shares, made with the first
             pinned = False
             for w, v in found.values.items():
-                pinned |= self._narrow_domain(w, v, v, tags, frozenset((v,)))
+                entry = _LazyProof(self._fixed_entry, w, v, coupling, held, made)
+                pinned |= self._narrow_domain(w, v, v, tags, frozenset((v,)), entry=entry)
             return pinned
         finally:
             self.case_split_seconds += time.perf_counter() - start
+
+    def _fixed_entry(self, w: Var, v: int, coupling: list[int], held: dict[Var, _Domain], made: dict) -> int:
+        """Rule C's proof of w in {v}: Cases over every solution of the coupling premises, each with w = v.
+
+        ``held`` holds the group's variables, by name, with the domains
+        the search read; ``made`` what the pins of one search share, filled
+        in by the first: the solutions (all_cases), the log entries for the
+        premises' keys = 0 and the Assume leaves. In each case, Roots of its
+        leaf w - v = 0 gives w in {v}. A Hole if the solutions are over the
+        search's cap (fixed_values may give up after proving a value) or,
+        by the search never, one has w != v.
+        """
+        goal = InSet(self._var_term(w), frozenset((v,)))
+        if not made:
+            keys = [self._premise_key(i) for i in coupling]
+            domains = {u: tuple(sorted(d.values)) for u, d in held.items()}
+            found = all_cases(keys, domains, self.p, CASE_SPLIT_NODE_CAP)
+            made["cases"] = found.cases if isinstance(found, Solutions) else None
+            made["cons"] = [self._key_proof(i) for i in coupling]
+            made["leaves"] = {}
+        cases = made["cases"]
+        if cases is None or any(a[w] != v for a in cases):
+            tags = [t for i in coupling for t in self._premise_tags(i)]
+            return self.log.hole(goal, "_rule_c", tags + self._domain_tags(held))
+        roots: list[int] = []
+
+        def case_proof(a: Mapping[Var, int], leaf: Callable[[Var, int], int]) -> tuple[int, dict]:
+            if not roots:
+                roots.append(self.log.derive("Roots", goal, (leaf(w, v),), c=1, factors=((1, -v % self.p),)))
+            return roots[0], {}
+
+        return self._cases_entry(goal, made["cons"], held, cases, case_proof, made["leaves"])
+
+    def _cases_entry(
+        self,
+        goal: Fact,
+        cons: list[int],
+        held: Mapping[Var, _Domain],
+        cases: Iterable[Mapping[Var, int]],
+        case_proof: Callable[[Mapping[Var, int], Callable[[Var, int], int]], tuple[int, Mapping[Var, int]]],
+        leaves: dict[tuple[Var, int], int] | None = None,
+    ) -> int:
+        """Cases: the log entry for ``goal``, which holds in every case of a group.
+
+        ``cons`` are the log entries for the group's constraints e = 0, each
+        e over its variables; ``held`` holds those variables V, in their
+        order, with the domains whose sets the cases take their values from;
+        ``cases`` holds every assignment a of a value of its set to each v
+        that makes every e 0, which the entry lists in the order of the
+        product of the sets (cases(V, C)). ``case_proof(a, leaf)`` gives the
+        log entry for ``goal`` where V = a, and the Assume leaves it rests
+        on in place of leaf(v, a(v)), by variable (a fork's own); leaf(v, c)
+        is the Assume leaf v - c = 0, made once per v and c (``leaves`` holds
+        those made so far, for entries that share them). The entry's
+        premises: the constraints, v in its set for each v (its set record,
+        or Enumerate of its range), and the case premises; it discharges,
+        per case, one leaf per variable of V.
+        """
+        p = self.p
+        vs = list(held)
+        leaves = {} if leaves is None else leaves
+
+        def leaf(v: Var, c: int) -> int:
+            at = leaves.get((v, c))
+            if at is None:
+                fact = EqZero(self._minus(v, P.const(c, p)))
+                at = leaves[(v, c)] = self.log.leaf("Assume", fact, tag=f"assume case {self.table.name(v)} = {c}")
+            return at
+
+        sets = []
+        for v in vs:
+            d = held[v]
+            if d.set_entry is not None:
+                sets.append(d.set_entry)
+            else:
+                fact = InSet(self._var_term(v), frozenset(range(d.lo, d.hi + 1)))
+                sets.append(self.log.derive("Enumerate", fact, (d.range_entry,)))
+        rows = sorted(tuple(a[v] for v in vs) for a in cases)
+        proofs, gone = [], []
+        for row in rows:
+            a = dict(zip(vs, row, strict=True))
+            at, own = case_proof(a, leaf)
+            proofs.append(at)
+            gone.append([own[v] if v in own else leaf(v, a[v]) for v in vs])
+        data = {"vars": [Variable(v) for v in vs], "cases": [list(r) for r in rows], "discharges": gone}
+        return self.log.derive("Cases", goal, (*cons, *sets, *proofs), **data)
 
     def _rule_h(self, e: _Equation) -> bool:
         """Rule H on each variable of equation e that has no range; True if it ranged any."""
@@ -5249,6 +5345,7 @@ class PolySolver:
         group's premises and sets, the premises read and the domains of
         their ranged variables. A case with no range, no case at all (the
         premises contradict each other) or a search over the caps: nothing.
+        The range rests on Cases over the group's cases (_hull_entry).
         Example: r - (ptr - shift(f)) / 4 = 0 with r in [0, 16383] and the
         flags f in four cases, shift 0, 1, 2, 3: ptr in [s, s + 65532] in
         each, so ptr in [0, 65535].
@@ -5273,14 +5370,19 @@ class PolySolver:
         hull: list[int] = []  # [lo, hi] over the cases so far
         used: set[int] = set()  # premises a case read
         read: set[Var] = set()  # the ranged variables those readings used
+        # Each case's values, in the group's order -> the premises that range
+        # y there: (premise id, it with the case's values put in, y's range
+        # lo, hi and the j that Reduce takes).
+        ranged: dict[tuple[int, ...], list[tuple[int, P.Poly, int, int, int]]] = {}
 
         def no_range(case: dict) -> bool:
             consts = {x: P.const(v, self.p) for x, v in case.items()}
             lo, hi = 0, self.p - 1
             found = False
+            mine = []
             for i in ids:
-                k = P.zkey(P.substitute(dict(self._premise_key(i)), consts.get, self.p, self.max_terms), self.p)
-                lin = self._linear(k)
+                put = P.substitute(dict(self._premise_key(i)), consts.get, self.p, self.max_terms)
+                lin = self._linear(P.zkey(put, self.p))
                 if lin is None or y not in lin[0]:
                     continue
                 if any(x not in self._domains for x in lin[0] if x != y):
@@ -5291,9 +5393,11 @@ class PolySolver:
                 lo, hi, found = max(lo, r[0]), min(hi, r[1]), True
                 used.add(i)
                 read.update(x for x in lin[0] if x != y)
+                mine.append((i, put, *r))
             if not found or lo > hi:
                 return True  # no range in this case: stop
             hull[:] = [min(lo, hull[0]), max(hi, hull[1])] if hull else [lo, hi]
+            ranged[tuple(case[w] for w in domains)] = mine
             return False
 
         domains = {w: tuple(dom[w]) for w in sorted(dom, key=self.table.name)}
@@ -5308,13 +5412,67 @@ class PolySolver:
         tags += self._domain_tags(domains)
         tags += [t for i in sorted(used) for t in self._premise_tags(i)]
         tags += self._domain_tags(sorted(read, key=self.table.name))
-        if not self._narrow_domain(y, hull[0], hull[1], list(dict.fromkeys(tags))):
+        held = {w: self._domains[w] for w in domains}
+        entry = _LazyProof(self._hull_entry, y, tuple(hull), coupling, held, ranged)
+        if not self._narrow_domain(y, hull[0], hull[1], list(dict.fromkeys(tags)), entry=entry):
             return False
         self.case_hulls += 1
         return True
 
-    def _open_end_range(self, coeffs: dict[Var, int], c0: int, y: Var) -> tuple[int, int] | None:
-        """IB's open end on c0 + sum c_x * x + c_y * y = 0, every x ranged: y's range, or None.
+    def _hull_entry(
+        self,
+        y: Var,
+        hull: tuple[int, int],
+        coupling: list[int],
+        held: dict[Var, _Domain],
+        ranged: dict[tuple[int, ...], list[tuple[int, P.Poly, int, int, int]]],
+    ) -> int:
+        """Rule H's proof of y in ``hull``: Cases over the group's cases, each giving y a range in the hull.
+
+        ``held`` holds the group's variables, by name, with their domains;
+        ``coupling`` the premises that tie them; ``ranged`` each case's
+        values (in that order) -> the premises that range y there, with the
+        case's values put in, y's range and Reduce's j. In a case, each such
+        premise's key = 0, with the case's values put in by Rewrites with
+        its Assume leaves, gives y's range by the open end (_open_end_entry:
+        Match, Interval, Reduce, Rewrite); Meet joins the premises' ranges,
+        and Weaken widens the result to the hull.
+        """
+        p = self.p
+        term = self._var_term(y)
+        goal = Range(term, *hull)
+        vs = list(held)
+        ends: dict[tuple, int] = {}  # (premise, its group variables' values) -> y's range there
+
+        def open_end(i: int, put: P.Poly, j: int, a: Mapping[Var, int], leaf: Callable[[Var, int], int]) -> int:
+            key = self._premise_key(i)
+            own = sorted(P.key_vars(key) & held.keys())
+            at = ends.get((i, *(a[x] for x in own)))
+            if at is None:
+                values = tuple((x, leaf(x, a[x]), P.const(a[x], p)) for x in own)
+                reading = self._read_under(self._key_proof(i), self._poly_expr(dict(key)), values, last=EqZero(P.freeze(put)))
+                at = ends[(i, *(a[x] for x in own))] = self._open_end_entry(reading, put, y, j)
+            return at
+
+        def case_proof(a: Mapping[Var, int], leaf: Callable[[Var, int], int]) -> tuple[int, dict]:
+            at, lo, hi = None, 0, p - 1
+            for i, put, r_lo, r_hi, j in ranged[tuple(a[v] for v in vs)]:
+                end = open_end(i, put, j, a, leaf)
+                if at is None:
+                    at, lo, hi = end, r_lo, r_hi
+                else:
+                    lo, hi = max(lo, r_lo), min(hi, r_hi)
+                    at = self.log.derive("Meet", Range(term, lo, hi), (at, end))
+            if (lo, hi) != hull:
+                at = self.log.derive("Weaken", goal, (at,))
+            return at, {}
+
+        cons = [self._key_proof(i) for i in coupling]
+        rows = [dict(zip(vs, row, strict=True)) for row in ranged]
+        return self._cases_entry(goal, cons, held, rows, case_proof)
+
+    def _open_end_range(self, coeffs: dict[Var, int], c0: int, y: Var) -> tuple[int, int, int] | None:
+        """IB's open end on c0 + sum c_x * x + c_y * y = 0, every x ranged: y's range and its j, or None.
 
         As _rule_ib_open, without one-hot groups: y = k * (c0 + sum c_x * x)
         with k = -1/c_y, read with signed integers over the ranges, is some
@@ -5333,7 +5491,7 @@ class PolySolver:
         j = lo // p
         if hi // p != j or hi - lo >= p - 1:
             return None
-        return lo - j * p, hi - j * p
+        return lo - j * p, hi - j * p, j
 
     def _rule_c_group(self, x: Var) -> tuple[dict, list[int]] | None:
         """Rule C's scan: x's group (_case_group). None if it has no coupling
@@ -5361,6 +5519,8 @@ class PolySolver:
         prove q or find no model there.
         Changes the store: nothing. It answers q. A group with no case (a
         contradiction) or over the caps: counted, nothing used.
+        Its proof (pending, _qc_entry): Cases over the group's cases, each
+        proved as the search proved it.
         Example: load flags f0..f3, each in {0, 1, 2}, with premises that
         allow four cases (one flag nonzero in each): 2 f0 f2 + f1 f2 + 2 f1 f3
         + 3 f2 f3 is 0 in each, so it holds.
@@ -5376,14 +5536,17 @@ class PolySolver:
         self.query_splits += 1
         q = dict(k)
         used: list[Implied] = []  # rules N, S and NZ on what a case leaves, and the forks
-        forks: dict[tuple, Implied | None] = {}  # the seeds' values -> the fork's verdict
+        # The seeds' values -> the fork and its verdict on q there.
+        forks: dict[tuple, tuple[PolySolver, Implied] | None] = {}
+        # The seeds' values -> how q holds there: None (q is 0 with them put
+        # in), the cheap check's verdict on what is left, or the fork's.
+        how: dict[tuple, Implied | tuple[PolySolver, Implied] | None] = {}
         can_fork = self._use_qc_forks and self._i_depth < COND_CAP
         near = (P.key_vars(k) | set(dom)) & self.declared  # the fork's slice starts here
 
-        def by_fork(case: dict) -> bool:
+        def by_fork(pins: tuple) -> bool:
             # The fork fixes only the seeds, so its verdict serves every case
             # that gives them these values.
-            pins = tuple((x, case[x]) for x in seeds)
             if pins not in forks:
                 if len(forks) >= QC_FORK_CAP:
                     self.query_split_capped += 1
@@ -5391,21 +5554,27 @@ class PolySolver:
                 else:
                     forks[pins] = self._qc_fork(q, pins, near)
                     if forks[pins] is not None:
-                        used.append(forks[pins])
+                        used.append(forks[pins][1])
             return forks[pins] is not None
 
         def bad(case: dict) -> bool:
             consts = {x: P.const(v, self.p) for x, v in case.items()}
             left = P.zkey(P.substitute(q, consts.get, self.p, self.max_terms), self.p)
+            pins = tuple((x, case[x]) for x in seeds)
             if left == P.ZERO:
+                how[pins] = None
                 return False
             if P.is_constant(left):
                 return True  # q is a nonzero constant in this case
             v = self._decide_cached(left)
             if isinstance(v, Implied):
                 used.append(v)
+                how[pins] = v
                 return False
-            return not (can_fork and by_fork(case))
+            if can_fork and by_fork(pins):
+                how[pins] = forks[pins]
+                return False
+            return True
 
         # Ties in the search order go by name: Var ids depend on interning order.
         domains = {w: tuple(dom[w]) for w in sorted(dom, key=self.table.name)}
@@ -5425,9 +5594,90 @@ class PolySolver:
             return None
         self.query_split_proved += 1
         tags = [t for i in coupling for t in self._premise_tags(i)]
-        return self._merged("qc-split", used, tags + self._domain_tags(domains))
+        held = {w: self._domains[w] for w in domains}
+        cons = [(self._premise_now(i), self._premise_key(i), self._premises[i].lead) for i in coupling]
+        proof = _LazyProof(self._qc_entry, k, seeds, held, cons, how)
+        return replace(self._merged("qc-split", used, tags + self._domain_tags(domains)), proof=proof)
 
-    def _qc_fork(self, q: P.Poly, pins: tuple[tuple[Var, int], ...], near: set[Var]) -> Implied | None:
+    def _qc_entry(
+        self,
+        k: P.Key,
+        seeds: list[Var],
+        held: dict[Var, _Domain],
+        cons: list[tuple[tuple[int, Expr, tuple], P.Key, int]],
+        how: dict[tuple, Implied | tuple[PolySolver, Implied] | None],
+    ) -> int:
+        """Rule QC's proof of k = 0: Cases over every case of the group, each proved as the search proved it.
+
+        ``held`` holds the group's variables, by name, with the domains
+        the search read; ``cons`` each coupling premise's reading then
+        (_premise_now), key and the reading's leading coefficient (the
+        reading is lead * key); ``how`` how k = 0 holds for each value of
+        the seeds (the goal's variables with a set). The cases are found
+        again (all_cases): the search found each and passed it. In a case,
+        with the seeds' Assume leaves x - v = 0: k with v put in for each x
+        is 0 (Zero), or the cheap check proved its key (Match of that proof),
+        and Rewrites by the leaves write each x back; or a fork with the
+        seeds fixed proved k = 0 (its entries adopted), resting on its own
+        Assume leaves, which the Cases discharges for that case.
+        """
+        p = self.p
+        goal = EqZero(k)
+        domains = {v: tuple(sorted(d.values)) for v, d in held.items()}
+        found = all_cases([key for _, key, _ in cons], domains, p, CASE_SPLIT_NODE_CAP)
+        if not isinstance(found, Solutions):  # by the search that proved k, never
+            return self.log.hole(goal, "_rule_qc", ())
+        made: dict[tuple, tuple[int, dict]] = {}
+
+        def case_proof(a: Mapping[Var, int], leaf: Callable[[Var, int], int]) -> tuple[int, dict]:
+            pins = tuple((x, a[x]) for x in seeds)
+            if pins not in made:
+                answer = how[pins]
+                if isinstance(answer, tuple):
+                    fork, v = answer
+                    root = fork.proof_of(v)
+                    self.log.adopt(fork.log, root)
+                    for j in fork._assumed:
+                        self.log.adopt(fork.log, j)
+                    made[pins] = root, dict(zip(seeds, fork._assumed, strict=True))
+                else:
+                    values = tuple((x, leaf(x, c), P.const(c, p)) for x, c in pins)
+                    made[pins] = self._key_read_back(answer, dict(k), values, "_rule_qc"), {}
+            return made[pins]
+
+        readings = [self._key_entry(*c) for c in cons]
+        return self._cases_entry(goal, readings, held, found.cases, case_proof)
+
+    def _key_entry(self, reading: tuple[int, Expr, tuple], key: P.Key, lead: int) -> int:
+        """The log entry for key = 0 from a premise's reading taken earlier (_premise_now's), lead * key: as _key_proof."""
+        at, written, values = reading
+        if values:
+            at = self._read_under(at, written, values, last=EqZero(tuple((m, c * lead % self.p) for m, c in key)))
+        if lead == 1 and self.log[at].rule != "Input":
+            return at  # the reading is the key itself
+        return self.log.derive("Match", EqZero(key), (at,), c=pow(lead, self.p - 2, self.p))
+
+    def _key_read_back(self, verdict: Implied | None, q: P.Poly, values: tuple, site: str) -> int:
+        """The log entry for q = 0 from ``verdict``, a proof of q's key with ``values`` put in.
+
+        ``values`` holds (x, the log entry for x - t = 0, t) for variables of
+        q, whose t mention none of them. q with them put in is 0 (Zero;
+        ``verdict`` is then not read), or lead * its key (Match of the
+        verdict's proof; a Hole named after ``site`` if it has none); then
+        Rewrites by each equation write its x back (_read_back).
+        """
+        p = self.p
+        a = P.substitute(q, {x: t for x, _, t in values}.get, p, self.max_terms)
+        if not a:
+            at = self._zero_proof()
+        else:
+            left = P.zkey(a, p)
+            at = self._match_key(self._proof_or_hole(verdict, EqZero(left), site), left, a[left[0][0]])
+        return self._read_back(at, q, values, EqZero)
+
+    def _qc_fork(
+        self, q: P.Poly, pins: tuple[tuple[Var, int], ...], near: set[Var]
+    ) -> tuple[PolySolver, Implied] | None:
         """Rule QC's fork tier: q holds where every x of ``pins`` is its value v.
 
         A fork (_assuming) with the premises x - v, sliced from ``near``:
@@ -5435,7 +5685,11 @@ class PolySolver:
         rules N, S and NZ prove q there, under the fork's solved equations.
         Its propagation (D, O, S', IB, NZ', GR) does the work the cheap
         check alone cannot. The fork is asked only cheap checks, so it
-        makes no fork itself. None if neither, or the fork is over its cap.
+        makes no fork itself. The fork and its verdict, whose proof (pending,
+        in the fork's log) is of q = 0: ExFalso from the contradiction, or
+        the cheap check's proof read back through the fork's solved
+        equations (_key_read_back). None if neither, or the fork is over its
+        cap.
         """
         polys = [P.add(P.var_poly(x), P.const(v, self.p), self.p, -1) for x, v in pins]
         tag = "assume case " + ", ".join(f"{self.table.name(x)} = {v}" for x, v in pins)
@@ -5444,7 +5698,9 @@ class PolySolver:
             return None
         self.query_split_forks += 1
         verdict = fork._nonzero_contradicted()
-        if verdict is None:
+        if verdict is not None:
+            proof = _LazyProof(fork._ex_falso, verdict.proof, EqZero(P.freeze(q)))
+        else:
             try:
                 left = P.zkey(fork._apply_solved(q), self.p)
             except P.ExpansionLimit:
@@ -5452,9 +5708,11 @@ class PolySolver:
             v = fork._decide_cached(left)
             if not isinstance(v, Implied):
                 return None
+            values = fork._solved_values(P.variables_of(q))
+            proof = _LazyProof(fork._key_read_back, v, q, values, "_qc_fork")
             verdict = fork._with_solved_tags(v, P.variables_of(q))
         self.query_split_fork_proved += 1
-        return verdict
+        return fork, replace(verdict, proof=proof)
 
     def _case_group(
         self, seeds: Iterable[Var], one_variable: bool = False
