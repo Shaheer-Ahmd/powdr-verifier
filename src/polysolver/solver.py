@@ -300,6 +300,7 @@ range at most once, and tests one again only after a premise was read.
 from __future__ import annotations
 
 import heapq
+import itertools
 import sys
 import time
 from collections import defaultdict, deque
@@ -862,6 +863,16 @@ class PolySolver:
         # Fresh names (add_range_of's #range:, RT's #carried:): IB's open end
         # reads only premises that mention one (a policy, _propagate_premise).
         self._fresh: set[Var] = set()
+        # Each internal name r -> the id of its premise r - e. One
+        # expression gets one name: e as it reads now -> its name, read
+        # again when the solved equations change (_name_of).
+        self._name_premise: dict[Var, int] = {}
+        self._names_by_e: dict[tuple, Var] = {}
+        self._names_read_at = -1  # the solved version _names_by_e was read at
+        # Numbers the suffixes of names made in forks; a solver and its
+        # forks share it, so no name stands for two expressions in the
+        # logs of one fork tree (_new_name).
+        self._name_count: Iterator[int] = itertools.count(1)
         self._nz_index_keys: set[P.Key] = set()  # the zero keys NZ' put into the index
         # Gated ranges (add_gated_range), and for rule GR's trigger: variable ->
         # the closed ones whose gate mentions it (as written, or as last read),
@@ -872,6 +883,10 @@ class PolySolver:
         self.gated_ranges = 0  # gated ranges kept
         self.gated_ranges_opened = 0  # of those, opened by rule GR
         self.gated_ranges_opened_in_forks = 0  # opened in forks, while they were made
+        # Closed gated ranges whose g - 1 = 0 the cheap check proved, but in
+        # which no variable occurs only as c * y: GR does not open them.
+        self.gated_ranges_declined = 0
+        self._gates_declined: set[int] = set()  # their indices in _gated
         self.forks = 0  # child solvers made for rules I and QC
         # Inverse atoms (poly.py): I -> the monic polynomial D it is the
         # inverse of, and D's zero key -> I. A definition only: it says
@@ -949,42 +964,67 @@ class PolySolver:
         given = self.log.leaf("Input", Range(self._var_term(v), lo, hi), tag=tag)
         self._add_range(v, lo, hi, tag, given)
 
-    def _add_range(self, v: Var, lo: int, hi: int, tag: str, entry: int) -> None:
-        """Narrow v's domain to [lo, hi], ``entry`` being the log entry for that fact."""
+    def _add_range(self, v: Var, lo: int, hi: int, tag: str, entry: int | Callable[[], int]) -> None:
+        """Narrow v's domain to [lo, hi], ``entry`` being the log entry for that fact (or what makes it)."""
         self._narrow_domain(v, lo, hi, [tag], entry=entry)
         self._substitute_pins()
 
     def add_range_of(self, e: Expr, lo: int, hi: int, tag: str) -> str:
         """Assert ``lo <= e <= hi`` for an expression; return the name that holds the range.
 
-        A bare name gets the range itself (add_range). Otherwise a fresh
-        variable r, named after ``tag``, is declared with the premise
-        r - e = 0 and the range lo <= r <= hi, both under ``tag``. r is a
-        name for e: every model extends by r := e, so the premise removes
-        no model, and the range on r is the caller's fact about e. Rules
-        read it like any premise and range; rule IB, e.g., narrows e's
-        variables from it. Queries never mention r (it is not the caller's).
+        A bare name gets the range itself (add_range). Otherwise e's name r
+        holds it: a new variable named after ``tag`` (_new_name), declared
+        with the premise r - e = 0 and the range lo <= r <= hi, both under
+        ``tag``; or, if e (as it reads now) has a name already, that name,
+        whose range narrows to [lo, hi]. r is a name for e: every model
+        extends by r := e, so the premise removes no model, and the range
+        on r is the caller's fact about e. Rules read it like any premise
+        and range; rule IB, e.g., narrows e's variables from it. Queries
+        never mention r (it is not the caller's). The entries: the caller's
+        range, an Input leaf; for a new name, the Name leaf r - e = 0 and
+        Rewrite with it, which is r's range; for e's name, the caller's
+        range read under the solved equations, then Rewrite with the
+        name's premise as it reads now, and Narrow's Meet.
         """
         if isinstance(e, str):
             self.add_range(e, lo, hi, tag)
             return e
         if not 0 <= lo <= hi < self.p:
             raise ValueError(f"bad range [{lo}, {hi}] for {tag}")
-        self._declared_vars(e, "range")  # e's variables must be the caller's
-        name = f"#range:{tag}"
+        vs = self._declared_vars(e, "range")  # e's variables must be the caller's
         given = self.log.leaf("Input", Range(Written.of(e), lo, hi), tag=tag)
-        r, named = self._declare_name(name, e, tag)
-        # r - e = 0 and e in [lo, hi] give r in [lo, hi].
+        try:
+            now = P.expand(e, self._plain, self.p, self.max_terms)
+        except P.ExpansionLimit:
+            now = None
+        named = None if now is None else self._name_of(now)
+        if named is not None:
+            r, i = named
+            values = self._solved_values(vs)
+
+            def moved() -> int:
+                # e in [lo, hi] reads as e' in [lo, hi], and r - e' = 0 turns that into r in [lo, hi].
+                on_e = self._read_under(
+                    given, e, values, lambda w: Range(w, lo, hi), Range(P.freeze(now), lo, hi)
+                )
+                fact = Range(self._var_term(r), lo, hi)
+                return self._rewrite_chain(on_e, [((r, self._premise_reading(i)), fact)])
+
+            self._add_range(r, lo, hi, tag, moved)
+            return self.table.name(r)
+        r, named = self._declare_name(f"#range:{tag}", e, tag, now)
+        # r - e = 0 and e in [lo, hi] give r in [lo, hi], r's first record.
         moved = self._rewrite_chain(given, [((r, named), Range(self._var_term(r), lo, hi))])
-        self._add_range(r, lo, hi, tag, moved)
-        return name
+        self._store_domain(r, _Domain(lo, hi, None, [tag], moved, None), None)
+        self._substitute_pins()
+        return self.table.name(r)
 
     def add_gated_range(self, g: Expr, e: Expr, lo: int, hi: int, tag: str) -> None:
         """Assert ``g != 0 => lo <= e <= hi``. Trusted: the caller vouches for it.
 
-        Kept closed until rule GR shows g nonzero; it is then stored as
-        add_range_of stores ``lo <= e <= hi``, with the fresh name
-        ``#gated:<tag>``. Read by the work list (propagate,
+        Kept closed until rule GR shows g nonzero; ``lo <= e <= hi`` is then
+        stored on e as it reads then: a variable's domain, or e's name (a
+        new one is ``#gated:<tag>``). Read by the work list (propagate,
         add_solved_all), as a premise is. With the switch off, nothing is
         kept: leaving out a fact is sound.
         """
@@ -1007,22 +1047,66 @@ class PolySolver:
             self._gates_by_var[self._var(v)].add(gi)
         self._gates_to_test.add(gi)
 
-    def _declare_name(self, name: str, e: Expr, tag: str) -> tuple[Var, int]:
-        """Declare the fresh variable ``name`` with the premise name - e (under ``tag``).
+    def _declare_name(
+        self, base: str, e: Expr, tag: str | None, now: P.Poly | None, expanded: bool = False
+    ) -> tuple[Var, int]:
+        """Declare a new name r for e with the premise r - e.
 
-        It is a name for e: every model extends by name := e, so the
-        premise removes no model. Queries never mention it. Returns the
-        variable and the premise's log entry, a Name leaf.
+        It is a name for e: every model extends by r := e, so the premise
+        removes no model. Queries never mention it. ``base`` is the readable
+        stem of r's name, which gets a suffix in a fork (_new_name). ``now``
+        is e as it reads now, expanded (None if too big): r is its name from
+        now on (_name_of). The premise's tag is ``tag``, or r's name if None.
+        r's Name leaf is r - e = 0 with e as written, or with ``expanded``
+        r - now = 0. Returns r and that leaf.
         """
+        r = self._new_name(base)
+        name = self.table.name(r)
+        tag = name if tag is None else tag
+        written = [name, "-", e]
+        fact = EqZero(self._minus(r, now)) if expanded else EqZero(Written.of(written))
+        entry = self.log.leaf("Name", fact, tag=tag)
+        self._name_premise[r] = self._add_premise(written, tag, entry=entry)
+        if now is not None and self._names_read_at == self._solved_version:
+            self._names_by_e.setdefault(P.freeze(now), r)
+        return r, entry
+
+    def _new_name(self, base: str) -> Var:
+        """A new internal name, declared here: ``base``, or ``base@k`` in a fork or if base is declared.
+
+        k comes from a counter that this solver shares with its forks, so a
+        fork's name is never its parent's or a sibling fork's: no name
+        stands for two expressions in one tree of forks, whose logs read
+        their parents' entries.
+        """
+        name = None if self._in_fork() else base
+        while name is None or self.table.var(name) in self.declared:
+            name = f"{base}@{next(self._name_count)}"
         v = self.table.var(name)
-        if v in self.declared:
-            raise ValueError(f"{name} is already declared")
         self.declared = self.declared | {v}
         self._fresh.add(v)
-        written = [name, "-", e]
-        entry = self.log.leaf("Name", EqZero(Written.of(written)), tag=tag)
-        self._add_premise(written, tag, entry=entry)
-        return v, entry
+        return v
+
+    def _name_of(self, e: P.Poly) -> tuple[Var, int] | None:
+        """e's name r and the id of its premise r - e, if e has one; else None.
+
+        ``e`` is expanded under the solved equations. A name is e's if its
+        premise reads r - e now, and r is not solved. The index is read
+        again when the solved equations have changed since it was last.
+        """
+        if self._names_read_at != self._solved_version:
+            self._names_by_e = {}
+            for r, i in self._name_premise.items():
+                if r in self._solved:
+                    continue
+                try:
+                    now = P.expand(self._premises[i].expr[2], self._plain, self.p, self.max_terms)
+                except P.ExpansionLimit:
+                    continue
+                self._names_by_e.setdefault(P.freeze(now), r)
+            self._names_read_at = self._solved_version
+        r = self._names_by_e.get(P.freeze(e))
+        return None if r is None else (r, self._name_premise[r])
 
     @staticmethod
     def _var_term(v: Var) -> tuple:
@@ -1306,10 +1390,13 @@ class PolySolver:
           value by value (Rewrite, Invert); a range only if the moved range
           does not wrap around p (y is x - b as an integer only then), by
           Interval, ExactZero and IntBound.
-        - any other affine t: a fresh variable r, declared here, with the
+        - any other affine t: a new name r for t, declared here, with the
           premise r - t, x's range and x's set if it has one: r is a name
           for t, so every model extends by r := t. Each record moves onto
           r by two Rewrites, x - t = 0 then r - t = 0. Rule IB reads it.
+          If t has a name r already, x's set (its range, if it has none)
+          narrows r's instead, by the same two Rewrites, the second with
+          r's premise as it reads now.
         Example: x a byte and x = y: y is a byte.
         """
         d = self._domains[x]
@@ -1335,14 +1422,27 @@ class PolySolver:
             return
         if any(m != () and (len(m) != 1 or m[0][1] != 1) for m in t):
             return  # not affine: nothing reads a range on it
-        name = f"#carried:{self.table.name(x)}"
-        r = self.table.var(name)
-        if r in self.declared:
+        named = self._name_of(t)
+        if named is not None:
+            # t has a name r: x's domain narrows r's, read through r's
+            # premise as it reads now, r - t = 0. With a set, the set's
+            # narrowing gives the range too.
+            r, i = named
+
+            def onto_name() -> int:
+                eqs = ((x, self._solved_entry[x]), (r, self._premise_reading(i)))
+                terms = (P.freeze(t), self._var_term(r))
+                if d.values is None:
+                    entry, facts = d.range_entry, [Range(e, d.lo, d.hi) for e in terms]
+                else:
+                    entry, facts = d.set_entry, [InSet(e, d.values) for e in terms]
+                return self._rewrite_chain(entry, zip(eqs, facts, strict=True))
+
+            self.ranges_carried += self._narrow_domain(r, d.lo, d.hi, why, d.values, entry=onto_name)
             return
-        self.declared = self.declared | {r}
-        self._fresh.add(r)
-        named = self.log.leaf("Name", EqZero(self._minus(r, t)), tag=name)
-        self._add_premise([name, "-", self._poly_expr(t)], name, entry=named)
+        r, named = self._declare_name(
+            f"#carried:{self.table.name(x)}", self._poly_expr(t), None, t, expanded=True
+        )
 
         # x - t = 0 turns a fact about x into one about t, and r - t = 0
         # turns that into one about r: x's range, and x's set if it has one.
@@ -1542,18 +1642,27 @@ class PolySolver:
     def _rule_gr(self, gi: int) -> bool:
         """Rule GR: open gated range gi if its gate is known nonzero; True if it did.
 
-        Uses: the gated range g != 0 => lo <= e <= hi, and a proof that g is
-        nonzero: g reads as a nonzero constant under the solved equations,
-        or rule N, S or NZ proves g - 1 = 0 (the cheap check: GR runs inside
-        the work list, so it starts neither L nor QC). Then every model has
-        g != 0, so lo <= e <= hi.
-        Changes the store as add_range_of does: e's domain if e is a bare
-        name that is not solved, else a fresh name #gated:<tag> with the
-        premise #gated:<tag> - e and the range on it. Tags: the gated
-        range's, and those of the gate's proof and of the solved equations
-        that rewrote the gate.
+        Uses: the gated range g != 0 => lo <= e <= hi, with g and e as they
+        read under the solved equations, and a proof that g is nonzero:
+        - g reads as a nonzero constant: NonzeroConst;
+        - or the cheap check (rules N, S and NZ: GR runs inside the work
+          list, so it starts neither L nor QC) proves g - 1 = 0, and some
+          variable y occurs in g - 1 only as c * y, so that g - 1 is
+          c * (y - t) with y not in t. Match gives y - t = 0, and Rewrite
+          with it turns 1 != 0 (NonzeroConst) into g != 0. With no such y
+          the gate stays closed: no rule turns g - 1 = 0 into g != 0.
+        Then OpenGate gives lo <= e <= hi.
+        Changes the store, by what e reads as:
+        - a variable: its domain narrows to [lo, hi] (Narrow);
+        - a constant: nothing (the range is true or the premises clash);
+        - otherwise e's name r (_name_of) narrows to [lo, hi], by Rewrite
+          with r's premise as it reads now; if e has none, a new name
+          #gated:<tag> with the premise r - e and the range [lo, hi], by
+          Rewrite with its Name leaf.
+        Tags: the gated range's, and those of the gate's proof and of the
+        solved equations that rewrote the gate.
         Example: m != 0 => v - 1 in [0, 255], with a premise m - 1 = 0,
-        gives the fresh name r with r - (v - 1) = 0 and r in [0, 255]; IB's
+        gives the new name r with r - (v - 1) = 0 and r in [0, 255]; IB's
         open end then gives v in [1, 256].
         """
         gr = self._gated[gi]
@@ -1561,6 +1670,7 @@ class PolySolver:
             g = P.expand(gr.gate, self._plain, self.p, self.max_terms)
         except P.ExpansionLimit:
             return False
+        y = one = None
         if P.variables_of(g):
             # As read now: a premise read later over these may prove it.
             for v in P.variables_of(g):
@@ -1569,10 +1679,20 @@ class PolySolver:
             proof = self._decide_cached(P.zkey(one, self.p))
             if not isinstance(proof, Implied):
                 return False
+            y = self._linear_var(one)
+            if y is None:
+                if gi not in self._gates_declined:
+                    self._gates_declined.add(gi)
+                    self.gated_ranges_declined += 1
+                return False
         elif g:
             proof = Implied("trivial")  # a nonzero constant
         else:
             return False  # g reads 0: the range says nothing
+        try:
+            e = P.expand(gr.e, self._plain, self.p, self.max_terms)
+        except P.ExpansionLimit:
+            return False
         gr.opened = True
         for v in [v for v, gis in self._gates_by_var.items() if gi in gis]:
             self._gates_by_var[v].discard(gi)
@@ -1580,16 +1700,100 @@ class PolySolver:
                 del self._gates_by_var[v]
         self.gated_ranges_opened += 1
         tags = [gr.tag, *proof.premises, *proof.solved, *self._solved_tags_of(gr.gate)]
+        tags += self._solved_tags_of(gr.e)
         for n in proof.ranges:
             d = self._domains.get(self._var(n))
             tags += d.tags if d is not None else []
         tags = list(dict.fromkeys(tags))
-        if isinstance(gr.e, str) and self._var(gr.e) not in self._solved:
-            self._narrow_domain(self._var(gr.e), gr.lo, gr.hi, tags)
-        else:
-            r, _ = self._declare_name(f"#gated:{gr.tag}", gr.e, gr.tag)
-            self._narrow_domain(r, gr.lo, gr.hi, tags)
+        values = self._solved_values(gr.vars)
+
+        def opened() -> int:
+            # The gate as it reads now, and g != 0: OpenGate gives e in [lo, hi].
+            gate = self._gate_reading(gr, values, g, e)
+            if y is None:
+                nonzero = self._nonzero_const(g[()])
+            else:
+                nonzero = self._gate_nonzero(proof, one, y)
+            return self.log.derive("OpenGate", Range(P.freeze(e), gr.lo, gr.hi), (gate, nonzero))
+
+        vs = P.variables_of(e)
+        if not vs:
+            return True  # a constant: checked, not stored
+        x = min(vs)
+        if e == {((x, 1),): 1}:
+            self._narrow_domain(x, gr.lo, gr.hi, tags, entry=opened)
+            return True
+        named = self._name_of(e)
+        if named is not None:
+            r, i = named
+
+            def moved() -> int:
+                fact = Range(self._var_term(r), gr.lo, gr.hi)
+                return self._rewrite_chain(opened(), [((r, self._premise_reading(i)), fact)])
+
+            self._narrow_domain(r, gr.lo, gr.hi, tags, entry=moved)
+            return True
+        # The name's premise is e as written, or as it reads now if the
+        # solved equations rewrote it: Rewrite needs the e OpenGate gives.
+        e_vars = (self._var(n) for n in variables(gr.e))
+        written = gr.e if not self._solved_values(e_vars) else self._poly_expr(e)
+        r, named_leaf = self._declare_name(f"#gated:{gr.tag}", written, gr.tag, e)
+        fact = Range(self._var_term(r), gr.lo, gr.hi)
+        moved_entry = self._rewrite_chain(opened(), [((r, named_leaf), fact)])
+        self._store_domain(r, _Domain(gr.lo, gr.hi, None, tags, moved_entry, None), None)
         return True
+
+    @staticmethod
+    def _linear_var(a: P.Poly) -> Var | None:
+        """The least variable y that occurs in ``a`` only as c * y, or None.
+
+        Then a is c * (y - t) with y not in t.
+        """
+        linear = {m[0][0] for m in a if len(m) == 1 and m[0][1] == 1}
+        for m in a:
+            if len(m) > 1 or m and m[0][1] != 1:
+                linear.difference_update(v for v, _ in m)
+        return min(linear, default=None)
+
+    def _gate_reading(
+        self, gr: _Gated, values: tuple[tuple[Var, int, P.Poly], ...], g: P.Poly, e: P.Poly
+    ) -> int:
+        """The log entry for gated range gr read under ``values``: g != 0 => lo <= e <= hi, expanded.
+
+        ``values`` holds (x, the log entry for x - t = 0, t) for the
+        solved variables of gr's gate and expression as written; ``g`` and
+        ``e`` are those with the values put in. One Rewrite each, as
+        _read_under makes for one polynomial: the j-th concludes the gated
+        range with x_1, ..., x_j replaced, written out, and the last with g
+        and e. gr's own entry if ``values`` is empty.
+        """
+        if not values:
+            return gr.entry
+        upto = [(x, t) for x, _, t in values[:-1]]
+        steps = zip(self._written_steps(gr.gate, upto), self._written_steps(gr.e, upto), strict=True)
+        facts = [Gated(Written(a), Written(b), gr.lo, gr.hi) for a, b in steps]
+        facts.append(Gated(P.freeze(g), P.freeze(e), gr.lo, gr.hi))
+        return self._rewrite_chain(gr.entry, zip(((x, eq) for x, eq, _ in values), facts, strict=True))
+
+    def _gate_nonzero(self, proof: Implied, one: P.Poly, y: Var) -> int:
+        """The log entry for g != 0, from ``proof``, the cheap check's of g - 1 = 0.
+
+        ``one`` is g - 1, in which y occurs only as c * y: g - 1 is
+        c * (y - t), with y not in t. Match turns the proof's key = 0 into
+        y - t = 0, and Rewrite with it turns 1 != 0 (NonzeroConst) into
+        g != 0: g with t for y is 1. A Hole stands for the key = 0 if the
+        proof's rules do not record their steps.
+        """
+        p = self.p
+        k = P.zkey(one, p)
+        key_proof = self.proof_of(proof)
+        if key_proof is None:
+            key_proof = self._hole(EqZero(k), (*proof.premises, *proof.solved), "_rule_gr")
+        inv = pow(one[((y, 1),)], p - 2, p)
+        lead = one[k[0][0]]  # g - 1 is lead * k
+        eq = self.log.derive("Match", EqZero(P.freeze(P.scale(one, inv, p))), (key_proof,), c=lead * inv % p)
+        g = P.add(one, P.const(1, p), p)
+        return self.log.derive("Rewrite", NonZero(P.freeze(g)), (eq, self._nonzero_const(1)), x=Variable(y))
 
     def propagate(self) -> int:
         """Run the store rules (D, O, S', IB, NZ') until nothing changes; return how many pinned.
@@ -2878,7 +3082,9 @@ class PolySolver:
         mention, the domains of the variables involved, this solver's
         nonzero index, and the assumption under ``tag``: the
         premise ``a``, or with ``nonzero`` the entry ``a`` in the nonzero
-        index. Then its work list runs, and for ``a = 0`` the equations read
+        index. A name whose premise it gets stays e's name there; the names
+        it makes itself have suffixes of their own (_new_name). Then its
+        work list runs, and for ``a = 0`` the equations read
         off ``a``'s squares are checked (add_solved_all). Every copied
         fact holds in every model of this solver (invariant I), so every
         such model with the assumption is a model of the fork's inputs:
@@ -2923,6 +3129,7 @@ class PolySolver:
         child.log = self.log.child()
         child.declared = self.declared
         child._fresh = set(self._fresh)
+        child._name_count = self._name_count
         child._inverse_of, child._atom_for = self._inverse_of, self._atom_for
         child._nonzero = list(self._nonzero)
         child._i_depth = self._i_depth + 1
@@ -2955,9 +3162,13 @@ class PolySolver:
         for v in involved:
             if v in self._domains:
                 child._domains[v] = self._domains[v]
+        copied = {}
         for i in sorted(ids):
             prem = self._premises[i]
-            child._add_premise(prem.expr, prem.tag, prem.basis, entry=prem.entry)
+            copied[i] = child._add_premise(prem.expr, prem.tag, prem.basis, entry=prem.entry)
+        # A name is e's in the fork too if the fork holds its premise.
+        child._name_premise.update((r, copied[i]) for r, i in self._name_premise.items() if i in copied)
+        child._names_read_at = -1
         for gr in gated:
             child._add_gated(replace(gr))
         if nonzero:

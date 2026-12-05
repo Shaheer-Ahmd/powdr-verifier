@@ -2,13 +2,14 @@
 
 Forks included: they are kept alive until the check, as a fork is
 discarded once it answers. Every answer of implies is checked as it is
-given.
+given, and no internal name stands for two expressions among a solver
+and its forks.
 """
 
 import pytest
 
 from src.polysolver import PolySolver
-from tests.log_check import check_answer, check_log
+from tests.log_check import check_answer, check_log, check_names
 
 
 @pytest.fixture(autouse=True)
@@ -30,3 +31,4 @@ def _polysolver_logs_match_their_stores(monkeypatch):
     yield
     for s in made:
         check_log(s)
+    check_names(made)

@@ -9,11 +9,12 @@ assumptions (Assume); never a query's definitions (Def). Every Rewrite must
 be one: one equation x - t = 0, then the fact it rewrites, and a conclusion
 that agrees with that fact once x is replaced by t. The other rules of the
 cheap check, the non-zero index, the integer ranges, the one-hot groups and
-the exclusions must have their premises' kinds, in their order, and the
-data their checks read (check_shape); the integer ones are checked, and
-the polynomial ones where the polynomials are affine and expanded, to stay
-fast. An answer of implies must have, as its proof's fact, the goal exactly
-as asked.
+the exclusions and the opened gates must have their premises' kinds, in
+their order, and the data their checks read (check_shape); the integer
+ones are checked, and the polynomial ones where the polynomials are affine
+and expanded, to stay fast. No internal name may stand for two
+expressions among a solver and its forks (check_names). An answer of
+implies must have, as its proof's fact, the goal exactly as asked.
 """
 
 from __future__ import annotations
@@ -107,6 +108,7 @@ _SHAPES = {
     "ExcludeRoot": ((NonZero, InSet), InSet),
     "ExcludeLow": ((NonZero, Range), Range),
     "ExcludeHigh": ((NonZero, Range), Range),
+    "OpenGate": ((Gated, NonZero), Range),
 }
 
 
@@ -253,6 +255,34 @@ def check_shape(s, i: int) -> None:
             assert v == known.lo and e.fact == Range(known.e, v + 1, known.hi), f"ExcludeLow {i}: {e.fact}"
         else:
             assert v == known.hi and e.fact == Range(known.e, known.lo, v - 1), f"ExcludeHigh {i}: {e.fact}"
+    elif e.rule == "OpenGate":
+        # g != 0 => lo <= e <= hi and g != 0 give lo <= e <= hi.
+        gate, nonzero = facts
+        assert _expand(s, gate.g) == _expand(s, nonzero.e), f"OpenGate {i}: {gate} and {nonzero}"
+        assert (e.fact.lo, e.fact.hi) == (gate.lo, gate.hi), f"OpenGate {i}: {gate} gives {e.fact}"
+        assert _expand(s, e.fact.e) == _expand(s, gate.e), f"OpenGate {i}: {gate} gives {e.fact}"
+
+
+def check_names(solvers) -> None:
+    """Each internal name stands for one expression among a solver and its forks.
+
+    A name's premise r - e is a Name leaf (a fork's is its parent's), and
+    every Name leaf for r in one tree of forks, whose logs read their
+    parents' entries, has the same e once expanded.
+    """
+    held: dict = {}
+    for s in solvers:
+        root = s.log
+        while root.parent is not None:
+            root = root.parent
+        for r, i in s._name_premise.items():
+            prem, name = s._premises[i], s.table.name(r)
+            leaf = s.log[prem.entry]
+            assert leaf.rule == "Name" and prem.expr[0] == name, f"name {name}: premise {prem.expr}"
+            e = P.add(P.var_poly(r), _expand(s, leaf.fact.e), s.p, -1)
+            assert r not in P.variables_of(e), f"name {name}: {leaf.fact} is not {name} - e = 0"
+            e = P.freeze(e)
+            assert held.setdefault((id(root), r), e) == e, f"name {name} stands for two expressions"
 
 
 def check_rewrite(s, i: int) -> None:

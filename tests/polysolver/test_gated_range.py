@@ -60,6 +60,20 @@ def test_a_nonzero_constant_gate_opens():
     assert s.interval("v")[:2] == (1, 256)
 
 
+def test_a_gate_whose_g_minus_1_has_no_linear_variable_stays_closed():
+    """m * m - 1 = 0 is proved (rule N), but m occurs in it only squared, so
+    no Match states it as m - t = 0, and no rule turns 1 != 0 into
+    m * m != 0: the gate m * m != 0 => x in [0, 15] stays closed."""
+    s = solver("m", "x")
+    s.add_gated_range(mul("m", "m"), "x", 0, 15, "g")
+    s.add_premise(sub(mul("m", "m"), 1), "square")
+    s.propagate()
+    assert isinstance(s.implies(sub(mul("m", "m"), 1)), Implied)
+    assert s.interval("x") is None
+    assert (s.gated_ranges_opened, s.gated_ranges_declined) == (0, 1)
+    assert not any(e.rule == "OpenGate" for e in s.log._entries.values())
+
+
 def test_a_zero_gate_never_opens():
     s = gated()
     s.add_premise("m", "off")

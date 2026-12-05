@@ -264,13 +264,16 @@ def test_a_range_on_an_expression_narrows_its_variables():
     assert s.add_range_of("x", 0, 2, "chk2") == "x" and span(s, "x") == (0, 2)
 
 
-def test_a_range_on_an_expression_needs_declared_variables_and_a_fresh_tag():
+def test_a_range_on_an_expression_needs_declared_variables_and_gets_its_own_name():
     s = solver(["x", "y"], [], [])
     with pytest.raises(Exception):
         s.add_range_of(add("x", "z"), 0, 3, "chk")  # z is not the caller's
-    s.add_range_of(add("x", "y"), 0, 3, "chk")
-    with pytest.raises(ValueError):
-        s.add_range_of(add("x", mul(2, "y")), 0, 3, "chk")  # the same name again
+    first = s.add_range_of(add("x", "y"), 0, 3, "chk")
+    # The same tag for another expression: a name of its own, with a suffix.
+    second = s.add_range_of(add("x", mul(2, "y")), 0, 3, "chk")
+    assert first == "#range:chk" and second.startswith("#range:chk@") and second != first
+    # The same expression again, under another tag: its name already holds it.
+    assert s.add_range_of(add("y", "x"), 0, 2, "chk2") == first and span(s, first) == (0, 2)
 
 
 def test_shift_markers_from_a_range_check_on_the_amount():

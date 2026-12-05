@@ -86,7 +86,7 @@ The data of each rule the solver records so far:
   member has w_i != -c0;
 - Zero, FullRange, Weaken, Hull, Enumerate, Meet, MeetSet, Filter, Pin,
   SumSplit, NonzeroConst, NonzeroMul, Cancel, ExactZero, OneHotSum,
-  OneHotLast, ExcludeRoot, ExcludeLow, ExcludeHigh: none, as each is
+  OneHotLast, ExcludeRoot, ExcludeLow, ExcludeHigh, OpenGate: none, as each is
   checked from the premises' and the conclusion's polynomials (SumSplit:
   the conclusion's is the sum of the premises'; NonzeroMul: the product;
   Cancel: the first premise's is the conclusion's times the second's;
@@ -94,7 +94,9 @@ The data of each rule the solver records so far:
   first premise's is the sum of the onehot conclusion's members minus 1,
   and a range 0 <= x_i <= 1 follows for each, in order; OneHotLast: a
   set {0} follows the onehot premise for each member but the
-  conclusion's, in order; Exclude*: the first premise's is x - v).
+  conclusion's, in order; Exclude*: the first premise's is x - v;
+  OpenGate: the gated premise's g is the second premise's, and the
+  conclusion is its range of e).
 An answer with "proof": null was not proved, or its rules do not record
 their steps yet; one whose proof rests on a Hole is incomplete.
 """

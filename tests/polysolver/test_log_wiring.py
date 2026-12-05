@@ -2,7 +2,7 @@
 
 from src.polysolver import Implied, PolySolver, VarTable
 from src.polysolver import poly as P
-from src.polysolver.proof import EqZero, InSet, IntRange, NonZero, OneHot, Polynomial, Range, Written
+from src.polysolver.proof import EqZero, Gated, InSet, IntRange, NonZero, OneHot, Polynomial, Range, Written
 from tests.log_check import check_rewrite
 
 
@@ -148,13 +148,15 @@ def test_pin_then_back_substitution():
 
 
 def test_a_named_range_is_rewritten_from_the_callers():
+    # Start: the caller's a + b in [0, 255] is held as r - (a + b) = 0, a
+    # Name leaf, and r in [0, 255], by Rewrite with it: r's first record.
     s = PolySolver(VarTable(), declared=["a", "b"])
     name = s.add_range_of(["a", "+", "b"], 0, 255, "r")
     d = s._domains[s.table.var(name)]
-    assert rules(s, d.range_entry) == ("Meet", ["FullRange", "Rewrite"])
-    moved = s.log[d.range_entry].premises[1]
-    assert rules(s, moved) == ("Rewrite", ["Name", "Input"])
+    assert rules(s, d.range_entry) == ("Rewrite", ["Name", "Input"])
+    assert s.log[d.range_entry].fact == Range(var(s, name), 0, 255)
     assert s.log[s._premises[-1].entry].rule == "Name"
+    assert s.log[s.log[d.range_entry].premises[1]].fact == Range(Written(["a", "+", "b"]), 0, 255)
 
 
 def test_a_fork_assumption_is_scoped_and_stays_in_the_fork():
@@ -716,3 +718,187 @@ def test_a_scaled_nonzero_excludes_through_nonzero_mul():
         assert scaled.fact == NonZero(poly(s, {"x": 1}, -2))
         assert [fork.log[j].rule for j in scaled.premises] == ["NonzeroConst", "Assume"]
         assert not fork.log.holes(excluded)
+
+
+ONE = (((), 1),)  # the constant 1, frozen
+
+
+def test_a_gate_opens_by_rewriting_one_nonzero():
+    # A3's example: m != 0 => v - 1 in [0, 255] and m - 1 = 0, with m not
+    # pinned (constants off). The cheap check proves m - 1 = 0 (rule N);
+    # Match states it as y - t = 0 with y = m, Rewrite with it turns 1 != 0
+    # (NonzeroConst) into m != 0, and OpenGate gives v - 1 in [0, 255]. v - 1
+    # is not a variable: Name gives r - (v - 1) = 0, and r in [0, 255] by
+    # Rewrite with that Name leaf.
+    s = PolySolver(VarTable(), declared=["m", "v"], constants=False)
+    s.add_gated_range("m", ["v", "-", 1], 0, 255, "g")
+    s.add_premise(["m", "-", 1], "on")
+    s.propagate()
+    m, r = s.table.var("m"), s.table.var("#gated:g")
+    assert s.gated_ranges_opened == 1 and m not in s._solved
+    d = s._domains[r]
+    assert (d.lo, d.hi) == (0, 255)
+    assert rules(s, d.range_entry) == ("Rewrite", ["Name", "OpenGate"])
+    assert s.log[d.range_entry].data["x"].v == r
+    named, opened = s.log[d.range_entry].premises
+    assert s.log[named].fact == EqZero(Written(["#gated:g", "-", ["v", "-", 1]]))
+    assert rules(s, opened) == ("OpenGate", ["Input", "Rewrite"])
+    assert s.log[opened].fact == Range(poly(s, {"v": 1}, -1), 0, 255)
+    gate, nonzero = s.log[opened].premises
+    assert gate == s._gated[0].entry
+    assert rules(s, nonzero) == ("Rewrite", ["Match", "NonzeroConst"])
+    assert s.log[nonzero].fact == NonZero(var(s, "m")) and s.log[nonzero].data["x"].v == m
+    match, one = (s.log[j] for j in s.log[nonzero].premises)
+    assert match.fact == EqZero(poly(s, {"m": 1}, -1)) and match.data == {"c": 1}
+    assert one.fact == NonZero(ONE)
+    assert {s.log[j].rule for j in s.log.leaves(d.range_entry)} == {"Input", "Name"}
+
+
+def test_a_gate_on_a_variable_opens_into_its_range():
+    # Narrow's OpenGate item: from m1 + m2 - 1 = 0, Match gives
+    # m1 - (1 - m2) = 0 and Rewrite gives m1 + m2 != 0, so the gate
+    # m1 + m2 != 0 => x in [0, 255] gives x in [0, 255], met with FullRange.
+    s = PolySolver(VarTable(), declared=["m1", "m2", "x"])
+    s.add_gated_range(["m1", "+", "m2"], "x", 0, 255, "g")
+    s.add_premise([["m1", "+", "m2"], "-", 1], "sum")
+    s.propagate()
+    d = s._domains[s.table.var("x")]
+    assert (d.lo, d.hi) == (0, 255)
+    assert rules(s, d.range_entry) == ("Meet", ["FullRange", "OpenGate"])
+    opened = s.log[d.range_entry].premises[1]
+    assert s.log[opened].fact == Range(var(s, "x"), 0, 255)
+    nonzero = s.log[s.log[opened].premises[1]]
+    assert nonzero.fact == NonZero(poly(s, {"m1": 1, "m2": 1})) and nonzero.data["x"].v == s.table.var("m1")
+    match = s.log[nonzero.premises[0]]
+    assert match.rule == "Match" and match.fact == EqZero(poly(s, {"m1": 1, "m2": 1}, -1))
+    assert not s.log.holes(d.range_entry) and not s._name_premise
+
+
+def test_name_a_gated_expression_once_the_gate_reads_one():
+    # B2's first Name example: m != 0 => v - 1 in [0, 255], once m is
+    # replaced by 1, gives r - v + 1 = 0 and r in [0, 255]. The gate reads
+    # 1 != 0 => v - 1 in [0, 255] by Rewrite with m - 1 = 0 (S[x := t] on
+    # gates), 1 != 0 is NonzeroConst, and OpenGate gives v - 1 in [0, 255].
+    s = PolySolver(VarTable(), declared=["m", "v"])
+    s.add_gated_range("m", ["v", "-", 1], 0, 255, "g")
+    s.add_premise(["m", "-", 1], "on")
+    s.propagate()
+    d = s._domains[s.table.var("#gated:g")]
+    assert (d.lo, d.hi) == (0, 255)
+    assert rules(s, d.range_entry) == ("Rewrite", ["Name", "OpenGate"])
+    named, opened = s.log[d.range_entry].premises
+    assert s.log[named].fact == EqZero(Written(["#gated:g", "-", ["v", "-", 1]]))
+    assert rules(s, opened) == ("OpenGate", ["Rewrite", "NonzeroConst"])
+    gate = s.log[s.log[opened].premises[0]]
+    assert gate.fact == Gated(ONE, poly(s, {"v": 1}, -1), 0, 255)
+    assert gate.premises == (s._solved_entry[s.table.var("m")], s._gated[0].entry)
+    assert not s.log.holes(d.range_entry)
+
+
+def test_name_an_affine_value_carries_the_range():
+    # B2's second Name example: x in [0, 255] and x := a + 256b give
+    # r - a - 256b = 0 and r in [0, 255]: Rewrite with x - (a + 256b) = 0
+    # turns x's range into a + 256b in [0, 255], and Rewrite with r's Name
+    # leaf turns that into r in [0, 255].
+    s = PolySolver(VarTable(), declared=["x", "a", "b"])
+    s.add_range("x", 0, 255, "rx")
+    t = ["a", "+", [256, "*", "b"]]
+    s.add_premise(["x", "-", t], "c")
+    s.add_solved_all([("x", t, "h:x")])
+    x, r = s.table.var("x"), s.table.var("#carried:x")
+    d = s._domains[r]
+    assert (d.lo, d.hi) == (0, 255) and d.values is None
+    assert rules(s, d.range_entry) == ("Rewrite", ["Name", "Rewrite"])
+    assert s.log[d.range_entry].data["x"].v == r
+    named, on_t = s.log[d.range_entry].premises
+    assert s.log[named].fact == EqZero(poly(s, {"#carried:x": 1, "a": -1, "b": -256}))
+    assert s.log[on_t].fact == Range(poly(s, {"a": 1, "b": 256}), 0, 255)
+    assert s.log[on_t].premises == (s._solved_entry[x], s._domains[x].range_entry)
+    assert not s.log.holes(d.range_entry)
+
+
+def test_one_expression_gets_one_name():
+    # The caller's v - 1 in [0, 255] names v - 1. A gate on the same v - 1,
+    # opened once m is pinned to 1, narrows that name to [0, 15]: Rewrite
+    # with its premise r - (v - 1) = 0, then Meet. No second name.
+    s = PolySolver(VarTable(), declared=["m", "v"])
+    name = s.add_range_of(["v", "-", 1], 0, 255, "lookup")
+    s.add_gated_range("m", ["v", "-", 1], 0, 15, "g")
+    s.add_premise(["m", "-", 1], "on")
+    s.propagate()
+    r = s.table.var(name)
+    d = s._domains[r]
+    assert (d.lo, d.hi) == (0, 15) and list(s._name_premise) == [r]
+    assert rules(s, d.range_entry) == ("Meet", ["Rewrite", "Rewrite"])
+    moved = s.log[d.range_entry].premises[1]
+    assert rules(s, moved) == ("Rewrite", ["Name", "OpenGate"])
+    assert s.log[moved].premises[0] == s._premises[s._name_premise[r]].entry
+    # x := a + 256b, where a + 256b has a name already: x's range narrows it.
+    s = PolySolver(VarTable(), declared=["x", "a", "b"])
+    t = ["a", "+", [256, "*", "b"]]
+    name = s.add_range_of(t, 0, 1000, "lookup")
+    s.add_range("x", 0, 255, "rx")
+    s.add_premise(["x", "-", t], "c")
+    s.add_solved_all([("x", t, "h:x")])
+    d = s._domains[s.table.var(name)]
+    assert (d.lo, d.hi) == (0, 255) and len(s._name_premise) == 1
+    assert rules(s, d.range_entry) == ("Meet", ["Rewrite", "Rewrite"])
+    moved = s.log[d.range_entry].premises[1]
+    assert rules(s, moved) == ("Rewrite", ["Name", "Rewrite"])
+    assert not s.log.holes(d.range_entry)
+
+
+def test_a_name_made_in_a_fork_is_not_its_parents():
+    # Two sibling forks each accept x := t for another affine t, and then the
+    # parent a third: each t gets a name of its own, the forks' with a
+    # suffix, so no name stands for two expressions among the parent and
+    # its forks (check_names, after every test).
+    s = PolySolver(VarTable(), declared=["x", "a", "b", "c"])
+    s.add_range("x", 0, 255, "rx")
+    x, c = s.table.var("x"), s.table.var("c")
+    ts = [["a", "+", [256, "*", "b"]], ["a", "+", [2, "*", "b"]], ["b", "+", [3, "*", "a"]]]
+    names = []
+    for k, t in enumerate(ts[:2]):
+        fork = s._assuming({((c, 1),): 1}, {x}, f"c = 0, {k}")
+        fork.add_premise(["x", "-", t], f"p{k}")
+        fork.add_solved_all([("x", t, f"h{k}")])
+        (r,) = fork._name_premise
+        names.append(fork.table.name(r))
+    s.add_premise(["x", "-", ts[2]], "p")
+    s.add_solved_all([("x", ts[2], "h")])
+    names += [s.table.name(r) for r in s._name_premise]
+    assert names == ["#carried:x@1", "#carried:x@2", "#carried:x"]
+
+
+def test_a_gate_on_a_replaced_variable_reads_its_value():
+    # The gate m != 0 => x in [0, 15], opened once m is pinned to 1, after x
+    # is replaced. x := y: OpenGate on the gate read under both equations
+    # gives y in [0, 15]. x := 5: the range is checked, not stored. x :=
+    # a + 256b: a + 256b gets the name, its premise written as it reads.
+    for value in ("y", 5, ["a", "+", [256, "*", "b"]]):
+        s = PolySolver(VarTable(), declared=["m", "x", "y", "a", "b"])
+        s.add_gated_range("m", "x", 0, 15, "g")
+        s.add_premise(["x", "-", value], "c")
+        s.add_solved_all([("x", value, "h:x")])
+        s.add_premise(["m", "-", 1], "on")
+        s.propagate()
+        assert s.gated_ranges_opened == 1
+        m, x = s.table.var("m"), s.table.var("x")
+        if value == "y":
+            d = s._domains[s.table.var("y")]
+            assert (d.lo, d.hi) == (0, 15)
+            opened = s.log[d.range_entry].premises[1]
+            assert rules(s, opened) == ("OpenGate", ["Rewrite", "NonzeroConst"])
+            gate = s.log[s.log[opened].premises[0]]
+            assert gate.fact == Gated(ONE, var(s, "y"), 0, 15) and gate.premises[0] == s._solved_entry[x]
+            assert s.log[gate.premises[1]].premises[0] == s._solved_entry[m]
+        elif value == 5:
+            assert not s._name_premise and s._domains[x].values == {5}
+        else:
+            r = s.table.var("#gated:g")
+            d = s._domains[r]
+            assert (d.lo, d.hi) == (0, 15)
+            named = s.log[s.log[d.range_entry].premises[0]]
+            assert named.rule == "Name" and s._premises[s._name_premise[r]].expr[0] == "#gated:g"
+            assert s.log[s.log[d.range_entry].premises[1]].fact == Range(poly(s, {"a": 1, "b": 256}), 0, 15)
+        assert not any(s.log.holes(d.range_entry) for d in s._domains.values())
