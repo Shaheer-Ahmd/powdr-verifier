@@ -227,8 +227,10 @@ The contract that keeps each rule local:
   by the range, and Hull. A pin is Pin from the set {v} (Enumerate first
   if there is only the range [v, v]), and a back-substituted value is
   Rewrite by the new equation. An entry of the nonzero index that NZ'
-  puts in is Interval and NonzeroInterval. A rule that does not record
-  its own step yet gets a Hole, named after it and resting on its tags.
+  puts in is Interval and NonzeroInterval. A group's record is
+  OneHotSum over the members its premise has now, made again when they
+  change. A rule that does not record its own step yet gets a Hole,
+  named after it and resting on its tags.
 - The rules that answer a query give, with an Implied, the proof of its
   zero key = 0: rule N at once, rules S, NZ and L pending (_LazyProof),
   made from what they read only when the proof is asked for (proof_of,
@@ -498,15 +500,16 @@ class _Domain(NamedTuple):
 class _SumTerm(NamedTuple):
     """One term of rule IB's integer sum, and the interval its integer value lies in.
 
-    A variable term w * x has ``weights`` {x: w} and ``group`` None; its
+    A variable term w * x has ``weights`` {x: w} and ``onehot`` None; its
     value lies between w * x.lo and w * x.hi. A group term is the part
-    sum w_m * m of the sum over the members of a one-hot group (``group``
-    is the group's premise id; a member not in the sum has weight 0).
-    Exactly one member is 1, so its value is that member's weight.
+    sum w_m * m of the sum over the members of a one-hot group (a member
+    not in the sum has weight 0). Exactly one member is 1, so its value
+    is that member's weight, and it lies between the least and the
+    greatest weight.
     """
 
     weights: dict[Var, int]  # signed integers
-    group: int | None
+    onehot: int | None  # a group term: the log entry for onehot(its members)
     lo: int
     hi: int
 
@@ -524,6 +527,9 @@ class _IntegerSum(NamedTuple):
     hi: int  # const + the terms' hi: the greatest
     k: int  # the nonzero constant the key is scaled by
     domains: dict[Var, _Domain]  # the domains of the sum's variables and groups' members
+
+    def group_terms(self) -> list[_SumTerm]:
+        return [t for t in self.terms if t.onehot is not None]
 
 
 class _Pivot(NamedTuple):
@@ -2994,12 +3000,15 @@ class PolySolver:
         lo (or hi) it is removed, and so is a root in x's finite set of
         values. Repeated until nothing changes, as one removal can bring
         another root to the end (x != 0, then x != 1). Tags: the domain's and
-        the assumption's.
+        the assumption's. The entries: the index entry read under the
+        solved equations, NonzeroMul by 1/a (NonzeroConst) to x - v != 0,
+        then ExcludeRoot on x's set, or ExcludeLow (ExcludeHigh) on its
+        range.
         """
         any_change, changed = False, True
         while changed:
             changed = False
-            for e, tags, _ in self._nonzero:
+            for e, tags, entry in self._nonzero:
                 try:
                     a = self._apply_solved(e)
                 except P.ExpansionLimit:
@@ -3015,17 +3024,46 @@ class PolySolver:
                 d = self._domains.get(x)
                 if d is None or d.lo == d.hi:
                     continue
+                read = _NonzeroRead(tags, a, e, entry)
                 if d.values is not None:
                     if root in d.values:
+                        excluded = self._exclusion(x, root, read, d, "ExcludeRoot")
                         changed |= self._narrow_domain(
-                            x, d.lo, d.hi, list(tags), d.values - {root}
+                            x, d.lo, d.hi, list(tags), d.values - {root}, entry=excluded
                         )
                 elif root == d.lo:
-                    changed |= self._narrow_domain(x, d.lo + 1, d.hi, list(tags))
+                    excluded = self._exclusion(x, root, read, d, "ExcludeLow")
+                    changed |= self._narrow_domain(x, d.lo + 1, d.hi, list(tags), entry=excluded)
                 elif root == d.hi:
-                    changed |= self._narrow_domain(x, d.lo, d.hi - 1, list(tags))
+                    excluded = self._exclusion(x, root, read, d, "ExcludeHigh")
+                    changed |= self._narrow_domain(x, d.lo, d.hi - 1, list(tags), entry=excluded)
             any_change |= changed
         return any_change
+
+    def _exclusion(
+        self, x: Var, v: int, read: _NonzeroRead, d: _Domain, rule: str
+    ) -> Callable[[], int]:
+        """The log entry, made when called, for x's domain ``d`` without the root v of the index entry ``read``.
+
+        ``read`` is a*x + b != 0 with v = -b/a. Read under the solved
+        equations and NonzeroMul by 1/a (_nonzero_entry), it gives
+        x - v != 0. ``rule`` removes v: ExcludeRoot from x's set,
+        ExcludeLow (v is lo) or ExcludeHigh (v is hi) from x's range.
+        """
+
+        def excluded() -> int:
+            term = self._var_term(x)
+            f = {((x, 1),): 1}
+            if v:
+                f[()] = -v % self.p
+            values = self._solved_values(P.variables_of(read.e))
+            nonzero = self._nonzero_entry(f, read, values)
+            if rule == "ExcludeRoot":
+                return self.log.derive(rule, InSet(term, d.values - {v}), (nonzero, d.set_entry))
+            lo, hi = (d.lo + 1, d.hi) if rule == "ExcludeLow" else (d.lo, d.hi - 1)
+            return self.log.derive(rule, Range(term, lo, hi), (nonzero, d.range_entry))
+
+        return excluded
 
     def _in_fork(self) -> bool:
         return self._i_depth > 0
@@ -3110,8 +3148,10 @@ class PolySolver:
         The range a term w * x gives x rests on Match by k (Scaling),
         Interval and ExactZero, which give N(k * e) = 0 for the key e, then
         Interval of the other terms and IntBound (_int_bound_entry). With
-        groups, the integer ranges need IntervalGroup and the members'
-        sets IntBoundGroup, which do not record themselves yet: Holes.
+        groups, each integer range is Interval of the terms outside them,
+        then IntervalGroup once per group (_sum_interval_entry); a member
+        that is 0 rests on IntBoundGroup, and the one member left on
+        OneHotLast (_narrow_term).
         """
         lin = self._linear(self._premise_key(i))
         if lin is None or len(lin[0]) < 2:
@@ -3128,12 +3168,11 @@ class PolySolver:
         if not total.lo <= 0 <= total.hi:
             self.integer_bound_contradictions += 1
             return
-        read = set(coeffs).union(*(members for _, members in groups))
-        tags = self._premise_tags(i) + [t for g, _ in groups for t in self._premise_tags(g)]
+        read = set(coeffs).union(*(members for _, members, _ in groups))
+        tags = self._premise_tags(i) + [t for g, _, _ in groups for t in self._premise_tags(g)]
         tags += self._domain_tags(sorted(read, key=self.table.name))
         narrowed = False
-        # The premise, its reading and the steps its narrowings share; None with groups.
-        steps = None if groups else (i, total, {})
+        steps = (i, total, {})  # the premise, its reading and the steps its narrowings share
         for term in total.terms:
             # term = -(the other terms), and those lie in [total.lo - term.lo, total.hi - term.hi].
             changed = self._narrow_term(term, term.hi - total.hi, term.lo - total.lo, tags, steps)
@@ -3160,8 +3199,8 @@ class PolySolver:
         premise, the groups used and the domains read. Once y is ranged,
         rule IB reads the premise as a whole. The range rests on Match,
         Interval, Reduce and Rewrite (_open_end_entry); with groups, the
-        integer range needs IntervalGroup, which does not record itself
-        yet: a Hole.
+        integer range of t is Interval of its terms outside them, then
+        IntervalGroup once per group.
         A policy (_propagate_premise): only premises that mention a fresh
         name are read, unless OPEN_END_EVERYWHERE. Everywhere, every
         variable an equality ties to a ranged one gets a range; on the keccak
@@ -3181,42 +3220,51 @@ class PolySolver:
         k = (p - pow(coeffs[y], p - 2, p)) % p  # -1 / c_y
         others = {x: c for x, c in coeffs.items() if x != y}
         groups = self._ib_groups(i, others) if self._use_one_hot else []
-        grouped = {m for _, members in groups for m in members}
+        grouped = {m for _, members, _ in groups for m in members}
         lo = hi = _signed(c0 * k % p, p)
         for x, c in others.items():
             if x not in grouped:
                 w, d = _signed(c * k % p, p), self._domains[x]
                 lo += min(w * d.lo, w * d.hi)
                 hi += max(w * d.lo, w * d.hi)
-        for _, members in groups:
-            on = [_signed(others.get(m, 0) * k % p, p) for m in members if self._domains[m].hi >= 1]
-            if not on:
+        for _, members, _ in groups:
+            if all(self._domains[m].hi < 1 for m in members):
                 self.integer_bound_contradictions += 1  # no member can be 1: no model
                 return
-            lo, hi = lo + min(on), hi + max(on)
+            # One member is 1, so the group's part is one of its weights (IntervalGroup).
+            weights = [_signed(others.get(m, 0) * k % p, p) for m in members]
+            lo, hi = lo + min(weights), hi + max(weights)
         j = lo // p
         if hi // p != j or hi - lo >= p - 1:
             return  # crosses a multiple of p, or says nothing
-        tags = self._premise_tags(i) + [t for g, _ in groups for t in self._premise_tags(g)]
+        tags = self._premise_tags(i) + [t for g, _, _ in groups for t in self._premise_tags(g)]
         tags += self._domain_tags(sorted(set(others) | grouped, key=self.table.name))
+        onehots = [onehot for _, _, onehot in groups]
 
         def open_end() -> int:
-            return self._open_end_entry(self._key_proof(i), dict(self._premise_key(i)), y, j)
+            key = dict(self._premise_key(i))
+            return self._open_end_entry(self._key_proof(i), key, y, j, onehots=onehots)
 
-        # With groups, t's integer range needs IntervalGroup, which does not record itself yet.
-        entry = None if groups else open_end
-        if self._narrow_domain(y, lo - j * p, hi - j * p, tags, entry=entry):
+        if self._narrow_domain(y, lo - j * p, hi - j * p, tags, entry=open_end):
             self.integer_bound_open_ends += 1
             self._integer_bound_rounds[i] += 1
 
     def _open_end_entry(
-        self, at: int, e: P.Poly, y: Var, j: int, domains: Mapping[Var, _Domain] | None = None
+        self,
+        at: int,
+        e: P.Poly,
+        y: Var,
+        j: int,
+        domains: Mapping[Var, _Domain] | None = None,
+        onehots: Iterable[int] = (),
     ) -> int:
         """IB's open end on the affine e = 0 (``at``'s fact), for its variable y: the log entry for y's range.
 
-        Match by 1/c_y, for y's coefficient c_y, gives y - t = 0. Interval
-        of t over the ranges in ``domains`` (the store's, if None) gives
-        L <= N(t) <= H, and Reduce, with j * p <= L and H < (j + 1) * p,
+        Match by 1/c_y, for y's coefficient c_y, gives y - t = 0. The
+        integer range L <= N(t) <= H of t is Interval over the ranges in
+        ``domains`` (the store's, if None), and IntervalGroup for the
+        members of each group whose onehot fact's entry is in ``onehots``
+        (_sum_interval_entry). Reduce, with j * p <= L and H < (j + 1) * p,
         gives L - j*p <= t <= H - j*p. Rewrite with y - t = 0 moves that
         range onto y.
         """
@@ -3226,28 +3274,23 @@ class PolySolver:
             e = P.scale(e, c, p)
             at = self.log.derive("Match", EqZero(P.freeze(e)), (at,), c=c)
         t = {m: p - v for m, v in e.items() if m != ((y, 1),)}  # e is y - t
-        interval, lo, hi = self._interval_entry(t, domains)
+        interval, lo, hi = self._sum_interval_entry(t, onehots, domains)
         lo, hi = lo - j * p, hi - j * p
         reduced = self.log.derive("Reduce", Range(P.freeze(t), lo, hi), (interval,), j=j)
         return self._rewrite_chain(reduced, [((y, at), Range(self._var_term(y), lo, hi))])
 
     def _narrow_term(
-        self,
-        term: _SumTerm,
-        lo: int,
-        hi: int,
-        tags: list[str],
-        steps: tuple[int, _IntegerSum, dict] | None = None,
+        self, term: _SumTerm, lo: int, hi: int, tags: list[str], steps: tuple[int, _IntegerSum, dict]
     ) -> bool | None:
         """Narrow the domains so that rule IB's ``term`` lies in [lo, hi]: True if any changed.
 
         None if no value fits (the premises contradict each other); then
         nothing is narrowed. ``steps`` holds the premise's id, its integer
-        sum and the steps its narrowings share so far, for the entry of a
-        variable's new range; None leaves a Hole, as a group term always
-        does.
+        sum and the steps its narrowings share so far, for the entries of
+        the new domains: a variable's range by IntBound; a group member's
+        {0} by IntBoundGroup, and the one member left's {1} by OneHotLast.
         """
-        if term.group is None:
+        if term.onehot is None:
             ((x, w),) = term.weights.items()
             # w * x in [lo, hi]: x in [lo / w, hi / w], rounded inwards
             # (with the ends swapped if w < 0).
@@ -3261,22 +3304,37 @@ class PolySolver:
             def bound() -> int:
                 return self._int_bound_entry(*steps, term)
 
-            entry = None if steps is None else bound
-            changed = self._narrow_domain(x, new_lo, new_hi, tags, entry=entry)
+            changed = self._narrow_domain(x, new_lo, new_hi, tags, entry=bound)
             self.integer_bound_narrowings += changed
             return changed
         # A group term is the weight of the member that is 1: that member's
-        # weight is in [lo, hi], and every other member is 0.
+        # weight is in [lo, hi], and every other member is 0. A member
+        # already 0 (its domain is {0}) is left as it is.
         can_be_on = [m for m in term.weights if self._domains[m].hi >= 1]
         fits = [m for m in can_be_on if lo <= term.weights[m] <= hi]
         if not fits:
             return None
+        domains = steps[1].domains
+        zeros: dict[Var, int] = {}  # member -> the entry for member in {0}, made on first need
+
+        def zero(m: Var) -> int:
+            if m not in zeros:
+                if m in can_be_on:
+                    zeros[m] = self._int_bound_group_entry(*steps, term, m)
+                else:
+                    zeros[m] = self._zero_set_entry(m, domains[m])
+            return zeros[m]
+
         changed = False
         for m in can_be_on:
             if m not in fits:
-                changed |= self._narrow_domain(m, 0, 0, tags, _SET_0)
+                changed |= self._narrow_domain(m, 0, 0, tags, _SET_0, entry=lambda m=m: zero(m))
         if len(fits) == 1:
-            changed |= self._narrow_domain(fits[0], 1, 1, tags, _SET_1)
+
+            def last() -> int:
+                return self._one_hot_last_entry(term.onehot, fits[0], zero)
+
+            changed |= self._narrow_domain(fits[0], 1, 1, tags, _SET_1, entry=last)
         self.integer_bound_narrowings += changed
         return changed
 
@@ -3286,21 +3344,66 @@ class PolySolver:
         IntBound reads N(e) = 0 for an e in which x's weight is positive:
         e = k * key for w > 0, -(k * key) for w < 0 (_exact_zero_entry).
         The rest r = e - |w| * x has its integer range by Interval over
-        ``total``'s domains, and IntBound gives
+        ``total``'s domains, and IntervalGroup for its groups
+        (_sum_interval_entry), and IntBound gives
         max(0, ceil(-H / |w|)) <= x <= min(p - 1, floor(-L / |w|)).
         ``shared`` holds the steps the premise's narrowings share, made on
         first use.
         """
         ((x, w),) = term.weights.items()
-        sign = 1 if w > 0 else -1
-        held = shared.get(sign)
-        if held is None:
-            held = shared[sign] = self._exact_zero_entry(i, total, shared, sign)
-        at, e = held
-        rest, lo, hi = self._interval_entry({m: c for m, c in e.items() if m != ((x, 1),)}, total.domains)
+        at, e = self._exact_zero_held(i, total, shared, 1 if w > 0 else -1)
+        r = {m: c for m, c in e.items() if m != ((x, 1),)}
+        rest, lo, hi = self._sum_interval_entry(r, self._onehots(total), total.domains)
         w = abs(w)
         fact = Range(self._var_term(x), max(0, -(hi // w)), min(self.p - 1, -lo // w))
         return self.log.derive("IntBound", fact, (at, rest), x=Variable(x), w=w)
+
+    def _int_bound_group_entry(
+        self, i: int, total: _IntegerSum, shared: dict, term: _SumTerm, x: Var
+    ) -> int:
+        """IntBoundGroup for the member x of the group ``term`` in premise i's integer sum ``total``: x in {0}.
+
+        IntBoundGroup reads N(e) = 0 for e = k * key (_exact_zero_entry),
+        the integer range L <= N(r) <= H of the rest r, e without the
+        group's members (_sum_interval_entry, over ``total``'s domains),
+        and the group's onehot fact. Its data "w" is the members' weights
+        in e (signed values), in the onehot fact's order; x's weight w_x
+        has -w_x outside [L, H]. ``shared`` holds the steps the premise's
+        narrowings share, made on first use.
+        """
+        at, e = self._exact_zero_held(i, total, shared, 1)
+        held = shared.get(("rest", term.onehot))  # the rest's integer range, which the members share
+        if held is None:
+            r = {m: c for m, c in e.items() if not (m and m[0][0] in term.weights)}
+            others = [t.onehot for t in total.group_terms() if t is not term]
+            rest, _, _ = self._sum_interval_entry(r, others, total.domains)
+            xs = self.log[term.onehot].fact.xs
+            held = shared["rest", term.onehot] = rest, tuple(_signed(e.get(((m, 1),), 0), self.p) for m in xs)
+        rest, weights = held
+        fact = InSet(self._var_term(x), _SET_0)
+        return self.log.derive("IntBoundGroup", fact, (at, rest, term.onehot), w=weights)
+
+    def _one_hot_last_entry(self, onehot: int, j: Var, zero: Callable[[Var], int]) -> int:
+        """OneHotLast: x_j in {1}, from onehot(x_1, ..., x_n) (``onehot``'s fact) and x_i in {0} for each i != j.
+
+        ``zero`` gives the log entry for x_i in {0}.
+        """
+        xs = self.log[onehot].fact.xs
+        premises = [zero(x) for x in xs if x != j]
+        return self.log.derive("OneHotLast", InSet(self._var_term(j), _SET_1), (onehot, *premises))
+
+    def _zero_set_entry(self, x: Var, d: _Domain) -> int:
+        """The log entry for x in {0}, for x's domain ``d``, which is 0 alone: its set, or Enumerate of its range [0, 0]."""
+        if d.set_entry is not None:
+            return d.set_entry
+        return self.log.derive("Enumerate", InSet(self._var_term(x), _SET_0), (d.range_entry,))
+
+    def _exact_zero_held(self, i: int, total: _IntegerSum, shared: dict, sign: int) -> tuple[int, P.Poly]:
+        """_exact_zero_entry's N(e) = 0 for e = sign * k * key, made once per premise reading and sign (``shared``)."""
+        held = shared.get(sign)
+        if held is None:
+            held = shared[sign] = self._exact_zero_entry(i, total, shared, sign)
+        return held
 
     def _exact_zero_entry(
         self, i: int, total: _IntegerSum, shared: dict, sign: int
@@ -3309,7 +3412,8 @@ class PolySolver:
 
         Match by k from the key = 0 gives k * key = 0 (Scaling; the key's
         own entry if k = 1), kept in ``shared`` under 0; Match by -1 then
-        gives -(k * key) = 0 for sign -1. Interval over ``total``'s domains
+        gives -(k * key) = 0 for sign -1. Interval over ``total``'s
+        domains, and IntervalGroup for its groups (_sum_interval_entry),
         puts N(e) inside (-p, p), and ExactZero gives N(e) = 0.
         """
         p = self.p
@@ -3324,19 +3428,56 @@ class PolySolver:
         if sign < 0:
             e = P.scale(e, p - 1, p)
             at = self.log.derive("Match", EqZero(P.freeze(e)), (at,), c=p - 1)
-        interval, _, _ = self._interval_entry(e, total.domains)
+        interval, _, _ = self._sum_interval_entry(e, self._onehots(total), total.domains)
         return self.log.derive("ExactZero", IntRange(P.freeze(e), 0, 0), (at, interval)), e
 
-    def _ib_groups(self, i: int, coeffs: dict[Var, int]) -> list[tuple[int, list[Var]]]:
+    @staticmethod
+    def _onehots(total: _IntegerSum) -> list[int]:
+        """The log entries for the onehot facts of ``total``'s groups, in its terms' order."""
+        return [t.onehot for t in total.group_terms()]
+
+    def _sum_interval_entry(
+        self, e: P.Poly, onehots: Iterable[int], domains: Mapping[Var, _Domain] | None = None
+    ) -> tuple[int, int, int]:
+        """The integer range of the affine ``e``, read with one-hot groups: the log entry for L <= N(e) <= H, L and H.
+
+        ``onehots`` are the log entries for the groups' onehot facts; no
+        two share a member. Interval of e without the members' terms, over
+        the ranges in ``domains`` (the store's, if None); then, for each
+        group with a member in e, IntervalGroup adds the members' terms:
+        one member is 1, so they add between their least and greatest
+        weight (signed values, 0 for a member not in e). Its data "w" is
+        those weights, in the onehot fact's order.
+        """
+        p = self.p
+        groups = [(onehot, self.log[onehot].fact.xs) for onehot in onehots]
+        members = {m for _, xs in groups for m in xs}
+        r = {m: c for m, c in e.items() if not (m and m[0][0] in members)}
+        at, lo, hi = self._interval_entry(r, domains)
+        for onehot, xs in groups:
+            weights = [_signed(e.get(((m, 1),), 0), p) for m in xs]
+            if not any(weights):
+                continue
+            for m in xs:
+                if ((m, 1),) in e:
+                    r[((m, 1),)] = e[((m, 1),)]
+            lo, hi = lo + min(weights), hi + max(weights)
+            fact = IntRange(P.freeze(r), lo, hi)
+            at = self.log.derive("IntervalGroup", fact, (at, onehot), w=tuple(weights))
+        return at, lo, hi
+
+    def _ib_groups(self, i: int, coeffs: dict[Var, int]) -> list[tuple[int, list[Var], int]]:
         """The one-hot groups whose members rule IB counts as one term in premise i.
 
-        Returns [(the group's premise id, its members)]. A group counts if
-        two or more of its members are in premise i, it is not premise i
-        itself, and it is still a group when re-read now, as rule O's
-        selector part does (unit weights, sum 1, every member in [0, 1]).
-        Groups must not share members: the first, lowest id, is taken.
+        Returns [(the group's premise id, its members, the log entry for
+        onehot(its members))]. A group counts if two or more of its members
+        are in premise i, it is not premise i itself, and it is still a
+        group when re-read now, as rule O's selector part does (unit
+        weights, sum 1, every member in [0, 1]); its onehot entry is for
+        the members it has now (_onehot_entry). Groups must not share
+        members: the first, lowest id, is taken.
         """
-        out: list[tuple[int, list[Var]]] = []
+        out: list[tuple[int, list[Var], int]] = []
         taken: set[Var] = set()
         for g in sorted({g for x in coeffs for g in self._group_index.get(x, ())} - {i}):
             group = self._linear(self._premise_key(g))
@@ -3345,12 +3486,12 @@ class PolySolver:
             members = sorted(group[0], key=self.table.name)
             if len(coeffs.keys() & group[0].keys()) < 2 or taken.intersection(members):
                 continue
-            out.append((g, members))
+            out.append((g, members, self._onehot_entry(g, members)))
             taken.update(members)
         return out
 
     def _integer_sum(
-        self, coeffs: dict[Var, int], c0: int, groups: list[tuple[int, list[Var]]] = ()
+        self, coeffs: dict[Var, int], c0: int, groups: list[tuple[int, list[Var], int]] = ()
     ) -> _IntegerSum | None:
         """The premise c0 + sum c_x * x read as an integer sum that cannot wrap around p, or None.
 
@@ -3361,15 +3502,20 @@ class PolySolver:
         read times -1 and times the inverse of each coefficient, and the
         reading whose interval [lo, hi] is narrowest is kept, if it lies
         within (-p, p). (Ties go to the smallest multiplier, so the choice
-        is deterministic.) The members of ``groups`` form one term each;
-        a group none of whose members can be 1 is a contradiction: None.
+        is deterministic.) ``groups`` holds (premise id, members, the log
+        entry for their onehot fact) for each one-hot group: its members
+        form one term, which lies between their least and greatest weight
+        (IntervalGroup reads every member of the onehot fact). A group none
+        of whose members can be 1 is a contradiction: None.
         The reading keeps its multiplier k and the domains it read, which
         the steps behind a narrowing read again, after the narrowings of
         earlier terms have changed the store.
         """
         p = self.p
-        grouped = {m for _, members in groups for m in members}
+        grouped = {m for _, members, _ in groups for m in members}
         domains = {x: self._domains[x] for x in (*coeffs, *grouped)}
+        if any(all(domains[m].hi < 1 for m in members) for _, members, _ in groups):
+            return None
         best = None
         for k in sorted({1, p - 1} | {pow(c, p - 2, p) for c in coeffs.values()}):
             terms = []
@@ -3378,12 +3524,10 @@ class PolySolver:
                     w, d = _signed(c * k % p, p), domains[x]
                     ends = (w * d.lo, w * d.hi)
                     terms.append(_SumTerm({x: w}, None, min(ends), max(ends)))
-            for g, members in groups:
+            for _, members, onehot in groups:
                 weights = {m: _signed(coeffs.get(m, 0) * k % p, p) for m in members}
-                on = [weights[m] for m in members if domains[m].hi >= 1]
-                if not on:
-                    return None
-                terms.append(_SumTerm(weights, g, min(on), max(on)))
+                ws = weights.values()
+                terms.append(_SumTerm(weights, onehot, min(ws), max(ws)))
             const = _signed(c0 * k % p, p)
             lo = const + sum(t.lo for t in terms)
             hi = const + sum(t.hi for t in terms)
@@ -3630,7 +3774,10 @@ class PolySolver:
         integer sum, in [0, n], is c. Conclusion: with c = 0 every x_i is 0;
         with n = 1, x_1 = 1; otherwise exactly one x_i is 1, and the premise
         is recorded as a group for the selector part. Tags: the premise and
-        the members' domains.
+        the members' domains. The entries: with one member, Roots of the
+        key x_1 - c; with c = 0, NoWrap (G = 1) gives each x_i = 0 and
+        Roots x_i in {0}; a group's onehot fact is OneHotSum, made again
+        whenever its members change (_onehot_entry).
         """
         lin = self._linear(self._premise_key(i))
         if lin is None or not lin[0]:
@@ -3638,23 +3785,62 @@ class PolySolver:
         w, c0 = lin
         if self._is_group(w, c0):
             tags = self._premise_tags(i) + self._domain_tags(w)
-            if c0 == 0:  # no member is on
-                for x in w:
-                    self._narrow_domain(x, 0, 0, tags, _SET_0)
-            elif len(w) == 1:  # the one member left is on
+            if len(w) == 1:  # the one member left is c
                 (x,) = w
-                self._narrow_domain(x, 1, 1, tags, _SET_1)
+                value = frozenset((-c0 % self.p,))
+                self._narrow_domain(
+                    x, min(value), max(value), tags, value, entry=lambda: self._key_roots_entry(i, x)
+                )
+            elif c0 == 0:  # no member is on
+                # The domains NoWrap's bound read, before the pins below narrow
+                # them, and its premises and data, which the pins share.
+                domains = {x: self._domains[x] for x in w}
+                shared: list = []
+
+                def pin(ti: int) -> Callable[[], int]:
+                    return lambda: self._no_wrap_pin_entry(i, w, [], domains, shared, ti)
+
+                xs = sorted(w)
+                for x in w:
+                    self._narrow_domain(x, 0, 0, tags, _SET_0, entry=pin(xs.index(x)))
             else:
                 # Every member, also one a solved equation has swapped in
                 # since the last look.
                 new = [x for x in w if i not in self._group_index[x]]
                 for x in new:
                     self._group_index[x].add(i)
-                if new:
-                    onehot = OneHot(tuple(sorted(w)))
-                    self._group_entry[i] = self._hole(onehot, tags, "_rule_o")
+                self._onehot_entry(i, w)
                 self._requeue_premises_of(new)  # their selectors can use this group now
         self._rule_o_selector(i, w, c0)
+
+    def _key_roots_entry(self, i: int, x: Var) -> int:
+        """Roots of premise i's key x + b = 0 (its key = 0's entry): the log entry for x in {-b}."""
+        key = self._premise_key(i)
+        b = dict(key).get((), 0)
+        fact = InSet(self._var_term(x), frozenset((-b % self.p,)))
+        return self.log.derive("Roots", fact, (self._key_proof(i),), c=1, factors=((1, b),))
+
+    def _onehot_entry(self, g: int, members: Iterable[Var]) -> int:
+        """The log entry for onehot(``members``), the members group g's premise has now: g's group record.
+
+        Made again if the record is for other members (a member left, or a
+        solved equation swapped one in). OneHotSum reads the key
+        x_1 + ... + x_n - 1 = 0 and each member's range, which Weaken
+        widens to [0, 1] if it is narrower.
+        """
+        xs = tuple(sorted(members))
+        entry = self._group_entry.get(g)
+        if entry is not None and self.log[entry].fact.xs == xs:
+            return entry
+        ranges = []
+        for x in xs:
+            d = self._domains[x]
+            r = d.range_entry
+            if (d.lo, d.hi) != (0, 1):
+                r = self.log.derive("Weaken", Range(self._var_term(x), 0, 1), (r,))
+            ranges.append(r)
+        entry = self._group_entry[g] = self.log.derive("OneHotSum", OneHot(xs), (self._key_proof(g), *ranges))
+        return entry
 
     def _vars_now(self, i: int) -> set[Var]:
         """The variables premise i mentions under the solved equations.
@@ -3747,39 +3933,53 @@ class PolySolver:
         0. If every other factor is a*x + b in one variable x, then x is one
         of their roots, as F_p has no zero divisors. Tags: the premise, the
         nonzero assumptions and the domains the dropped factors rest on.
-        Only in forks (a cost policy, see the module docstring).
+        Only in forks (a cost policy, see the module docstring). The set
+        rests on Cancel by each dropped factor that is not a constant, then
+        Roots (_roots_after_cancel).
         """
         self._premise_factors(i)
         prem = self._drop_stale(self._premises[i])
         nonzero = self._nonzero_keys()
         dropped: list[str] = []
         kept: list[P.Poly] = []
+        why: list[tuple[int, _NonzeroRead | _ByInterval, tuple]] = []
+        polys = []
         for fi in range(len(prem.factors)):
             f = self._factor_poly(prem, fi)
             if not f:
                 return  # 0 (the premise says nothing) or too big
+            polys.append(f)
             if f.keys() <= {()}:
                 continue  # a nonzero constant
             read = nonzero.get(P.zkey(f, self.p))
             if read is not None:
                 dropped += read.tags
+                why.append((fi, read, self._solved_values(P.variables_of(read.e))))
                 continue
             iv = self._interval_of(f)
             if iv is not None and iv[0] >= 1:
                 dropped += self._domain_tags(iv[2])
+                why.append((fi, _ByInterval(iv[2], 1, {v: self._domains[v] for v in iv[2]}), ()))
                 continue
             kept.append(f)
         if not dropped or not kept:
             return  # nothing dropped: rule D's or no rule's; all dropped: no model
-        self._narrow_to_roots(kept, self._premise_tags(i) + dropped)
+        reading = self._premise_now(i)
+        self._narrow_to_roots(
+            kept, self._premise_tags(i) + dropped, lambda: self._cancelled(reading, polys, why)
+        )
 
-    def _narrow_to_roots(self, kept: list[P.Poly], tags: list[str]) -> bool:
+    def _narrow_to_roots(
+        self, kept: list[P.Poly], tags: list[str], cancelled: Callable[[], tuple[int, list[P.Poly]]]
+    ) -> bool:
         """x is a root of one of ``kept``, if each is a*x + b in the same x: narrow x to those roots.
 
         The caller has shown that the product of ``kept`` is 0 (rule D's fork
         reading, rule NZ'); F_p has no zero divisors. A single root pins x
         (with rule D's constants policy), several make a finite set (with the
-        one-hot policy). True if x's domain changed.
+        one-hot policy). True if x's domain changed. ``cancelled`` makes
+        the log entry for F = 0, F the product of ``kept`` and of nonzero
+        constants, and gives it with F's factors; Roots reads it.
         """
         xs = set().union(*(P.variables_of(f) for f in kept))
         if len(xs) != 1:
@@ -3797,7 +3997,19 @@ class PolySolver:
         elif not self._use_one_hot:
             return False
         values = frozenset(roots)
-        changed = self._narrow_domain(x, min(values), max(values), tags, values)
+
+        def roots_entry() -> int:
+            at, factors = cancelled()
+            c, linear = 1, []
+            for f in factors:
+                if f.keys() <= {()}:
+                    c = c * f[()] % self.p
+                else:
+                    linear.append((f[lin], f.get((), 0)))
+            fact = InSet(self._var_term(x), values)
+            return self.log.derive("Roots", fact, (at,), c=c, factors=tuple(linear))
+
+        changed = self._narrow_domain(x, min(values), max(values), tags, values, entry=roots_entry)
         if changed and len(roots) == 1:
             self._pinned_by_constant.add(x)
         return changed
@@ -3939,17 +4151,38 @@ class PolySolver:
     ) -> int:
         """Rule NZ's proof of k = 0: Cancel the nonzero factors from a premise's reading, then Match.
 
-        ``reading`` is the premise's entry, expression and solved values
-        (_read_under), and ``polys`` its factors under those values, whose
-        product the reading is. ``why`` holds, for each dropped factor that
-        is not a constant, its position, why it is nonzero and the solved
-        values that was read under (_nonzero_entry). Cancel by each, the
-        last first, leaves the product F of the other factors: the kept
+        The arguments up to ``why`` are _cancelled's. Cancel by each
+        dropped factor leaves the product F of the other factors: the kept
         ones, whose product is g with zero key k, and the constants. Match
         gives k = 0, as k is F divided by its constants and g's leading
         coefficient.
         """
         p = self.p
+        at, left = self._cancelled(reading, polys, why)
+        c = g[k[0][0]]
+        for f in left:
+            if f.keys() <= {()}:
+                c = c * f[()] % p
+        if self.log[at].fact == EqZero(k):
+            return at
+        return self.log.derive("Match", EqZero(k), (at,), c=pow(c, p - 2, p))
+
+    def _cancelled(
+        self,
+        reading: tuple[int, Expr, tuple],
+        polys: list[P.Poly],
+        why: list[tuple[int, _NonzeroRead | _ByInterval, tuple]],
+    ) -> tuple[int, list[P.Poly]]:
+        """From a premise's reading, a product of factors = 0, Cancel by its nonzero factors: the log entry and the factors left.
+
+        ``reading`` is the premise's entry, expression and solved values
+        (_read_under), and ``polys`` its factors under those values, whose
+        product the reading is. ``why`` holds, for each dropped factor that
+        is not a constant, its position, why it is nonzero and the solved
+        values that was read under (_nonzero_entry). Cancel by each, the
+        last first, leaves the product of the other factors (in their
+        order) = 0.
+        """
         at = self._read_under(*reading)
         left = list(range(len(polys)))
         for fi, w, values in reversed(why):
@@ -3957,13 +4190,7 @@ class PolySolver:
             left.remove(fi)
             fact = EqZero(self._product_term([polys[j] for j in left]))
             at = self.log.derive("Cancel", fact, (at, nonzero))
-        c = g[k[0][0]]
-        for j in left:
-            if polys[j].keys() <= {()}:
-                c = c * polys[j][()] % p
-        if self.log[at].fact == EqZero(k):
-            return at
-        return self.log.derive("Match", EqZero(k), (at,), c=pow(c, p - 2, p))
+        return at, [polys[j] for j in left]
 
     def _product_term(self, polys: list[P.Poly]) -> P.Poly | Written:
         """The product of ``polys`` for a fact: the one polynomial, or the product written out."""
@@ -4097,7 +4324,14 @@ class PolySolver:
         if len(P.variables_of(g)) == 1:
             prem = self._premises[i]
             kept = [self._factor_poly(prem, fi) for fi in split.kept]
-            if self._narrow_to_roots(kept, self._premise_tags(i) + list(split.basis)):
+            polys = [self._factor_poly(prem, fi) for fi in range(len(prem.factors))]
+            why = [
+                (fi, w, self._solved_values(P.variables_of(w.e)) if isinstance(w, _NonzeroRead) else ())
+                for fi, w in split.nonzero
+            ]
+            reading = self._premise_now(i)
+            tags = self._premise_tags(i) + list(split.basis)
+            if self._narrow_to_roots(kept, tags, lambda: self._cancelled(reading, polys, why)):
                 self.nonzero_factor_domains += 1
             return
         self._nz_pending.add(i)
@@ -4261,6 +4495,9 @@ class PolySolver:
         Conclusion: every member whose weight (0 if absent) is not -c0 is 0;
         if one member is left, it is 1. None left: the premises contradict
         each other, and nothing is used. Tags: i, g and the members' domains.
+        The entries: OneHotSelect from g's onehot fact (_onehot_entry) and
+        i's key gives each such member's {0}, and OneHotLast from those the
+        last member's {1}.
         """
         groups = set.intersection(*(self._group_index.get(x, set()) for x in w))
         for g in sorted(groups - {i}):
@@ -4276,11 +4513,52 @@ class PolySolver:
                 continue  # the premises contradict each other: use nothing
             tags = self._premise_tags(i) + self._premise_tags(g)
             tags += self._domain_tags(members)
-            for x in members:
-                if x not in on:
-                    self._narrow_domain(x, 0, 0, tags, _SET_0)
-            if len(on) == 1:
-                self._narrow_domain(on[0], 1, 1, tags, _SET_1)
+            self._select(i, w, c0, members, self._onehot_entry(g, members), on, tags)
+
+    def _select(
+        self,
+        i: int,
+        w: dict[Var, int],
+        c0: int,
+        members: Iterable[Var],
+        onehot: int,
+        on: list[Var],
+        tags: list[str],
+    ) -> None:
+        """The selector part's narrowings, for premise i and a group's ``members``, in that order.
+
+        ``onehot`` is the log entry for onehot(``members``). Every member
+        not in ``on`` (those whose weight w_x is -c0) gets {0} by
+        OneHotSelect; if one member is left, it gets {1} by OneHotLast,
+        which reads those {0} entries.
+        """
+        zeros: dict[Var, int] = {}  # member -> the entry for member in {0}, made on first need
+
+        def zero(x: Var) -> int:
+            if x not in zeros:
+                zeros[x] = self._one_hot_select_entry(onehot, i, w, c0, x)
+            return zeros[x]
+
+        for x in members:
+            if x not in on:
+                self._narrow_domain(x, 0, 0, tags, _SET_0, entry=lambda x=x: zero(x))
+        if len(on) == 1:
+
+            def last() -> int:
+                return self._one_hot_last_entry(onehot, on[0], zero)
+
+            self._narrow_domain(on[0], 1, 1, tags, _SET_1, entry=last)
+
+    def _one_hot_select_entry(self, onehot: int, i: int, w: dict[Var, int], c0: int, x: Var) -> int:
+        """OneHotSelect: x in {0}, from onehot(x_1, ..., x_n) (``onehot``'s fact) and premise i's key c0 + sum w_x * x = 0.
+
+        Its data: "c0", and "w" the members' weights in the key (0 for a
+        member not in it), in the onehot fact's order; x's is not -c0.
+        """
+        xs = self.log[onehot].fact.xs
+        weights = tuple(w.get(m, 0) for m in xs)
+        fact = InSet(self._var_term(x), _SET_0)
+        return self.log.derive("OneHotSelect", fact, (onehot, self._key_proof(i)), c0=c0, w=weights)
 
     def _is_group(self, w: dict[Var, int], c0: int) -> bool:
         """Unit weights, constant 0 or -1 (a sum of 0 or 1), every member in [0, 1]."""

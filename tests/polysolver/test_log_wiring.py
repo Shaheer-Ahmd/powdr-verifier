@@ -2,7 +2,7 @@
 
 from src.polysolver import Implied, PolySolver, VarTable
 from src.polysolver import poly as P
-from src.polysolver.proof import EqZero, InSet, IntRange, NonZero, Polynomial, Range, Written
+from src.polysolver.proof import EqZero, InSet, IntRange, NonZero, OneHot, Polynomial, Range, Written
 from tests.log_check import check_rewrite
 
 
@@ -68,26 +68,62 @@ def test_a_range_of_one_value_is_enumerated_then_pinned():
     assert s.log[enumerated].premises == (s._domains[x].range_entry,)
 
 
-def test_a_one_hot_select_pin_writes_the_set_0():
-    # a, b, c in [0, 1] are ranges, and a + b + c - 1 = 0 makes them a group.
-    # The selector b + 2c - 2 = 0 picks c, so a and b get the set {0}, not
-    # the range [0, 0]: Filter by their ranges, then Hull. OneHotSelect does
-    # not record itself yet, so the set it gives is a Hole; the pin reads
-    # the set.
+def test_one_hot_select_then_one_hot_last():
+    # A8's example: a, b, c in [0, 1] and a + b + c - 1 = 0 give onehot(a, b, c)
+    # (OneHotSum). The selector b + 2c - 2 = 0 has weights 0, 1, 2 and c0 = -2,
+    # so OneHotSelect gives a, b in {0} (their weights are not 2), and
+    # OneHotLast c in {1}. Each is a set, met with the range: Filter, Hull.
     s = PolySolver(VarTable(), declared=["a", "b", "c"], integer_bounds=False)
     for n in "abc":
         s.add_range(n, 0, 1, f"r_{n}")
     s.add_premise([[["a", "+", "b"], "+", "c"], "-", 1], "sum")
     s.add_premise([["b", "+", [2, "*", "c"]], "-", 2], "sel")
     s.propagate()
-    a = s.table.var("a")
-    d = s._domains[a]
-    assert d.values == {0} and (d.lo, d.hi) == (0, 0)
-    assert rules(s, d.set_entry) == ("Filter", ["Hole", "Meet"])
-    hole = s.log[s.log[d.set_entry].premises[0]]
-    assert hole.fact == InSet(((((a, 1),), 1),), frozenset({0})) and hole.data["site"] == "_rule_o_selector"
-    assert rules(s, d.range_entry) == ("Hull", ["Filter"])
-    assert rules(s, s._solved_entry[a]) == ("Pin", ["Filter"])
+    a, b, c = (s.table.var(n) for n in "abc")
+    selects = []
+    for x in (a, b):
+        d = s._domains[x]
+        assert d.values == {0} and (d.lo, d.hi) == (0, 0)
+        assert rules(s, d.set_entry) == ("Filter", ["OneHotSelect", "Meet"])
+        assert rules(s, d.range_entry) == ("Hull", ["Filter"])
+        assert rules(s, s._solved_entry[x]) == ("Pin", ["Filter"])
+        selects.append(s.log[d.set_entry].premises[0])
+    onehot, key = s.log[selects[0]].premises
+    assert s.log[onehot].fact.xs == (a, b, c) and s.log[s.log[key].premises[0]].data == {"tag": "sel"}
+    assert s.log[selects[0]].data == {"c0": s.p - 2, "w": (0, 1, 2)}
+    assert rules(s, onehot) == ("OneHotSum", ["Match", "Meet", "Meet", "Meet"])
+    d = s._domains[c]
+    assert d.values == {1} and rules(s, d.set_entry) == ("Filter", ["OneHotLast", "Meet"])
+    last = s.log[s.log[d.set_entry].premises[0]]
+    assert last.premises == (onehot, *selects) and last.fact == InSet(var(s, "c"), {1})
+    for x in (a, b, c):
+        assert not s.log.holes(s._solved_entry[x])
+
+
+def test_a_group_record_is_one_hot_sum_and_kept_current():
+    # a + b + c - 1 = 0 over a, b, c in [0, 1]: the group record's entry is
+    # OneHotSum from the key and the three ranges. Once a - 0 = 0 pins a, the
+    # group reads b + c - 1 = 0, and its record is OneHotSum again, from that
+    # reading: a Rewrite of the key by a's equation.
+    s = PolySolver(VarTable(), declared=["a", "b", "c"])
+    for n in "abc":
+        s.add_range(n, 0, 1, f"r_{n}")
+    s.add_premise([[["a", "+", "b"], "+", "c"], "-", 1], "sum")
+    s.propagate()
+    a, b, c = (s.table.var(n) for n in "abc")
+    (g,) = s._group_entry
+    entry = s._group_entry[g]
+    assert s.log[entry].fact == OneHot((a, b, c))
+    key, *ranges = s.log[entry].premises
+    assert s.log[key].fact == EqZero(poly(s, {"a": 1, "b": 1, "c": 1}, -1))
+    assert ranges == [s._domains[x].range_entry for x in (a, b, c)]
+    s.add_premise("a", "a is 0")
+    s.propagate()
+    entry = s._group_entry[g]
+    assert s.log[entry].fact == OneHot((b, c)) and not s.log.holes(entry)
+    key = s.log[entry].premises[0]
+    assert s.log[key].fact == EqZero(poly(s, {"b": 1, "c": 1}, -1))
+    assert s._solved_entry[a] in s.log.reach(key)
 
 
 def test_pin_then_back_substitution():
@@ -487,3 +523,196 @@ def test_the_open_end_below_zero_reduces_by_minus_one():
     assert reduced.rule == "Reduce" and reduced.data == {"j": -1}
     assert s.log[reduced.premises[0]].fact.L == -300 and s.log[reduced.premises[0]].fact.H == -45
     assert not s.log.holes(d.range_entry)
+
+
+def test_one_hot_sum_weakens_a_member_range_narrower_than_0_1():
+    # A group re-read while a member is in {0} but not substituted yet (a
+    # rule narrowed it earlier in the same reading): OneHotSum reads
+    # 0 <= c <= 1, which Weaken gives from c's range [0, 0].
+    s = PolySolver(VarTable(), declared=["a", "b", "c"])
+    for n in "abc":
+        s.add_range(n, 0, 1, f"r_{n}")
+    s.add_premise([[["a", "+", "b"], "+", "c"], "-", 1], "sum")
+    s.propagate()
+    a, b, c = (s.table.var(n) for n in "abc")
+    (g,) = s._group_entry
+    s._narrow_domain(c, 0, 0, ["c is 0"], frozenset({0}))
+    del s._group_entry[g]  # as when the group's members have changed
+    entry = s._onehot_entry(g, (a, b, c))
+    assert s.log[entry].fact == OneHot((a, b, c))
+    weakened = s.log[entry].premises[3]
+    assert rules(s, weakened) == ("Weaken", ["Hull"]) and s.log[weakened].fact == Range(var(s, "c"), 0, 1)
+
+
+def test_a_group_term_narrows_by_interval_group_and_int_bound_group():
+    # A7's example: onehot(l0, l1, l2, l3), and 8 l1 + 16 l2 + 24 l3 + b - 31 = 0
+    # with b in [0, 7]. Interval of b - 31 is [-31, -24], and IntervalGroup
+    # adds the weights 0, 8, 16, 24: N(e) is in [-31, 0], so ExactZero gives
+    # N(e) = 0. The member that is 1 has its weight in [24, 31], so
+    # IntBoundGroup gives l0, l1, l2 in {0}, and OneHotLast l3 in {1}. For b,
+    # the rest's range [-31, -7] (Interval, IntervalGroup) gives b in [7, 31]
+    # by IntBound.
+    names = ["l0", "l1", "l2", "l3"]
+    s = PolySolver(VarTable(), declared=[*names, "b"])
+    for n in names:
+        s.add_range(n, 0, 1, f"r_{n}")
+    s.add_range("b", 0, 7, "rb")
+    s.add_premise([[["l0", "+", "l1"], "+", "l2"], "+", ["l3", "-", 1]], "group")
+    s.add_premise([[[[8, "*", "l1"], "+", [16, "*", "l2"]], "+", [24, "*", "l3"]], "+", ["b", "-", 31]], "c")
+    s.propagate()
+    ls = [s.table.var(n) for n in names]
+    e = poly(s, {"l1": 8, "l2": 16, "l3": 24, "b": 1}, -31)
+    bounds = []
+    for x in ls[:3]:
+        d = s._domains[x]
+        assert d.values == {0} and rules(s, d.set_entry) == ("Filter", ["IntBoundGroup", "Meet"])
+        bounds.append(s.log[d.set_entry].premises[0])
+    bound = s.log[bounds[0]]
+    exact, rest, onehot = bound.premises
+    assert s.log[onehot].fact == OneHot(tuple(ls)) and s.log[onehot].rule == "OneHotSum"
+    assert bound.data == {"w": (0, 8, 16, 24)} and all(s.log[j].premises == bound.premises for j in bounds)
+    assert rules(s, exact) == ("ExactZero", ["Match", "IntervalGroup"])
+    scaled = s.log[s.log[exact].premises[0]]
+    assert scaled.data == {"c": 8} and scaled.fact == EqZero(e)  # the key is l1 + 2 l2 + 3 l3 + b/8 - 31/8
+    whole = s.log[s.log[exact].premises[1]]
+    assert whole.fact == IntRange(e, -31, 0) and whole.data == {"w": (0, 8, 16, 24)}
+    assert s.log[whole.premises[0]].fact == IntRange(poly(s, {"b": 1}, -31), -31, -24)
+    assert s.log[rest].rule == "Interval" and s.log[rest].fact == IntRange(poly(s, {"b": 1}, -31), -31, -24)
+    d = s._domains[ls[3]]
+    assert d.values == {1} and rules(s, d.set_entry) == ("Filter", ["OneHotLast", "Meet"])
+    assert s.log[s.log[d.set_entry].premises[0]].premises == (onehot, *bounds)
+    # b's range [7, 7], from IntBound on the rest 8 l1 + 16 l2 + 24 l3 - 31.
+    (int_bound,) = (j for j in s.log.reach(s._solved_entry[s.table.var("b")]) if s.log[j].rule == "IntBound")
+    rest_b = s.log[s.log[int_bound].premises[1]]
+    assert rest_b.rule == "IntervalGroup" and rest_b.fact == IntRange(poly(s, {"l1": 8, "l2": 16, "l3": 24}, -31), -31, -7)
+    assert s.log[int_bound].fact == Range(var(s, "b"), 7, 31)
+    for x in [*ls, s.table.var("b")]:
+        assert not s.log.holes(s._solved_entry[x])
+
+
+def test_the_open_end_reads_a_group_by_interval_group():
+    # v - 8 l1 - 16 l2 - 24 l3 in [0, 7], with onehot(l0, ..., l3): r is that
+    # name, in [0, 7], and v = r + 8 l1 + 16 l2 + 24 l3. Interval gives r in
+    # [0, 7], IntervalGroup adds the weights 0..24: t in [0, 31], and so is v
+    # (Reduce, Rewrite). Without the group, t would be in [0, 55].
+    names = ["l0", "l1", "l2", "l3"]
+    s = PolySolver(VarTable(), declared=[*names, "v"])
+    for n in names:
+        s.add_range(n, 0, 1, f"r_{n}")
+    s.add_premise([[["l0", "+", "l1"], "+", "l2"], "+", ["l3", "-", 1]], "group")
+    s.propagate()
+    weighted = [[[8, "*", "l1"], "+", [16, "*", "l2"]], "+", [24, "*", "l3"]]
+    name = s.add_range_of(["v", "-", weighted], 0, 7, "lookup")
+    s.propagate()
+    d = s._domains[s.table.var("v")]
+    assert (d.lo, d.hi) == (0, 31)
+    moved = s.log[s.log[d.range_entry].premises[1]]
+    _, reduced = moved.premises
+    assert rules(s, reduced) == ("Reduce", ["IntervalGroup"])
+    grouped = s.log[s.log[reduced].premises[0]]
+    assert grouped.fact == IntRange(poly(s, {name: 1, "l1": 8, "l2": 16, "l3": 24}), 0, 31)
+    assert s.log[grouped.premises[0]].fact == IntRange(poly(s, {name: 1}), 0, 7)
+    assert s.log[grouped.premises[1]].rule == "OneHotSum"
+    assert not s.log.holes(d.range_entry)
+
+
+def test_a_sum_of_zero_pins_by_nowrap_and_roots():
+    # a + b = 0 with a, b in [0, 1]: as integers a + b is in [0, 2], so NoWrap
+    # (G = 1) gives a = 0 and b = 0, and Roots the sets {0}.
+    s = PolySolver(VarTable(), declared=["a", "b"], integer_bounds=False, nowrap_pins=False)
+    for n in "ab":
+        s.add_range(n, 0, 1, f"r_{n}")
+    s.add_premise(["a", "+", "b"], "c")
+    s.propagate()
+    for t, n in enumerate("ab"):
+        pin = s._solved_entry[s.table.var(n)]
+        filtered = s.log[pin].premises[0]
+        roots = s.log[s.log[filtered].premises[0]]
+        assert roots.rule == "Roots" and roots.fact == InSet(var(s, n), {0})
+        nowrap = s.log[roots.premises[0]]
+        assert nowrap.rule == "NoWrap" and nowrap.data["T"] == t and nowrap.data["bound"] == 2
+        assert not s.log.holes(pin)
+
+
+def test_cancel_then_roots_in_a_fork():
+    # x y = 0, in the fork that assumes y != 0: Cancel by the Assume leaf
+    # gives x = 0, and Roots x in {0}.
+    s = PolySolver(VarTable(), declared=["x", "y"])
+    s.add_premise(["x", "*", "y"], "c")
+    y = s.table.var("y")
+    fork = s._assuming(P.var_poly(y), {y}, "assume y != 0", nonzero=True)
+    d = fork._domains[s.table.var("x")]
+    assert d.values == {0} and rules(fork, d.set_entry) == ("Filter", ["Roots", "FullRange"])
+    roots = fork.log[d.set_entry].premises[0]
+    assert rules(fork, roots) == ("Roots", ["Cancel"]) and fork.log[roots].data == {"c": 1, "factors": ((1, 0),)}
+    cancel = fork.log[roots].premises[0]
+    assert rules(fork, cancel) == ("Cancel", ["Input", "Assume"])
+    assert fork.log[cancel].fact == EqZero(var(s, "x"))
+
+
+def test_cancel_by_each_nonzero_factor_then_roots_in_a_fork():
+    # 2 x y (z + 1) = 0 with z in [0, 5], in the fork that assumes y != 0: y is
+    # in the index (the Assume leaf), and z + 1 is in [1, 6] (Interval,
+    # NonzeroInterval). Cancel by each, the last first, leaves 2 x = 0, and
+    # Roots (c = 2) gives x in {0}.
+    s = PolySolver(VarTable(), declared=["x", "y", "z"], nonzero_factors=False)
+    s.add_range("z", 0, 5, "rz")
+    s.add_premise([[[2, "*", "x"], "*", "y"], "*", ["z", "+", 1]], "c")
+    s.propagate()
+    y = s.table.var("y")
+    fork = s._assuming(P.var_poly(y), {y}, "assume y != 0", nonzero=True)
+    x = s.table.var("x")
+    d = fork._domains[x]
+    assert d.values == {0} and rules(fork, d.set_entry) == ("Filter", ["Roots", "FullRange"])
+    roots = fork.log[fork.log[d.set_entry].premises[0]]
+    assert roots.data == {"c": 2, "factors": ((1, 0),)}
+    by_y = fork.log[roots.premises[0]]
+    assert by_y.rule == "Cancel" and fork.log[by_y.premises[1]].rule == "Assume"
+    by_z = by_y.premises[0]
+    assert rules(fork, by_z) == ("Cancel", ["Input", "NonzeroInterval"])
+    assert fork.log[fork.log[by_z].premises[1]].fact == NonZero(poly(fork, {"z": 1}, 1))
+    assert not fork.log.holes(d.set_entry)
+
+
+def test_nonzero_excludes_the_low_end_of_a_range():
+    # A3's example: x != 0 and x in [0, 255] give x in [1, 255] (ExcludeLow).
+    s = PolySolver(VarTable(), declared=["x"])
+    s.add_range("x", 0, 255, "rx")
+    x = s.table.var("x")
+    fork = s._assuming(P.var_poly(x), {x}, "assume x != 0", nonzero=True)
+    d = fork._domains[x]
+    assert (d.lo, d.hi) == (1, 255) and rules(fork, d.range_entry) == ("Meet", ["Meet", "ExcludeLow"])
+    excluded = fork.log[d.range_entry].premises[1]
+    assert rules(fork, excluded) == ("ExcludeLow", ["Assume", "Meet"])
+    assert fork.log[excluded].fact == Range(var(s, "x"), 1, 255)
+
+
+def test_a_scaled_nonzero_excludes_through_nonzero_mul():
+    # 2x - 4 != 0 with x in [0, 2]: NonzeroMul by 2^-1 (NonzeroConst) gives
+    # x - 2 != 0, and ExcludeHigh x in [0, 1]. With x's set {0, 1, 2}
+    # instead, ExcludeRoot gives {0, 1}.
+    for values in (None, {0, 1, 2}):
+        s = PolySolver(VarTable(), declared=["x"])
+        x = s.table.var("x")
+        if values is None:
+            s.add_range("x", 0, 2, "rx")
+        else:
+            s.add_premise([["x", "*", ["x", "-", 1]], "*", ["x", "-", 2]], "c")
+        e = {((x, 1),): 2, (): s.p - 4}
+        fork = s._assuming(e, {x}, "assume 2x - 4 != 0", nonzero=True)
+        d = fork._domains[x]
+        assert (d.lo, d.hi) == (0, 1)
+        if values is None:
+            excluded = fork.log[d.range_entry].premises[1]
+            assert rules(fork, excluded) == ("ExcludeHigh", ["NonzeroMul", "Meet"])
+        else:
+            assert d.values == {0, 1}
+            met = fork.log[d.set_entry].premises[0]
+            assert rules(fork, met)[0] == "MeetSet"
+            excluded = fork.log[met].premises[1]
+            assert rules(fork, excluded) == ("ExcludeRoot", ["NonzeroMul", "Filter"])
+            assert fork.log[excluded].fact == InSet(var(s, "x"), {0, 1})
+        scaled = fork.log[fork.log[excluded].premises[0]]
+        assert scaled.fact == NonZero(poly(s, {"x": 1}, -2))
+        assert [fork.log[j].rule for j in scaled.premises] == ["NonzeroConst", "Assume"]
+        assert not fork.log.holes(excluded)

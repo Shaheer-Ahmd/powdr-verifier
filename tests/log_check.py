@@ -8,11 +8,12 @@ rules not converted yet (Hole), and inside a fork also the fork's
 assumptions (Assume); never a query's definitions (Def). Every Rewrite must
 be one: one equation x - t = 0, then the fact it rewrites, and a conclusion
 that agrees with that fact once x is replaced by t. The other rules of the
-cheap check, the non-zero index and the integer ranges must have their
-premises' kinds, in their order, and the data their checks read
-(check_shape); the integer ones are checked, the polynomial ones are not,
-to stay fast. An answer of
-implies must have, as its proof's fact, the goal exactly as asked.
+cheap check, the non-zero index, the integer ranges, the one-hot groups and
+the exclusions must have their premises' kinds, in their order, and the
+data their checks read (check_shape); the integer ones are checked, and
+the polynomial ones where the polynomials are affine and expanded, to stay
+fast. An answer of implies must have, as its proof's fact, the goal exactly
+as asked.
 """
 
 from __future__ import annotations
@@ -72,6 +73,7 @@ def check_log(s) -> None:
         fact = log[entry].fact
         assert isinstance(fact, OneHot), f"group {i}"
         assert all(i in s._group_index[x] for x in fact.xs), f"group {i}"
+        rests_well(entry, f"group {i}")
     for gr in s._gated:
         check(gr.entry, Gated(Written.of(gr.gate), Written.of(gr.e), gr.lo, gr.hi), f"gated {gr.tag}")
     for i, e in log._entries.items():
@@ -81,7 +83,8 @@ def check_log(s) -> None:
             check_shape(s, i)
 
 
-# Rule -> (the premises' fact kinds, the conclusion's); None: any number of EqZero.
+# Rule -> (the premises' fact kinds, the conclusion's); None: their number varies, and the
+# rule's own check below reads them.
 _SHAPES = {
     "Match": ((EqZero,), EqZero),
     "SumSplit": (None, EqZero),
@@ -95,12 +98,25 @@ _SHAPES = {
     "Reduce": ((IntRange,), Range),
     "IntBound": ((IntRange, IntRange), Range),
     "Roots": ((EqZero,), InSet),
+    "Weaken": ((Range,), Range),
+    "OneHotSum": (None, OneHot),
+    "IntervalGroup": ((IntRange, OneHot), IntRange),
+    "IntBoundGroup": ((IntRange, IntRange, OneHot), InSet),
+    "OneHotSelect": ((OneHot, EqZero), InSet),
+    "OneHotLast": (None, InSet),
+    "ExcludeRoot": ((NonZero, InSet), InSet),
+    "ExcludeLow": ((NonZero, Range), Range),
+    "ExcludeHigh": ((NonZero, Range), Range),
 }
 
 
 def check_shape(s, i: int) -> None:
     """Entry i has its rule's premise kinds, in order, and conclusion kind; its integer data checks out."""
     log, p = s.log, s.p
+
+    def var(v):
+        return P.freeze(P.var_poly(v))
+
     e = log[i]
     facts = [log[j].fact for j in e.premises]
     kinds, concl = _SHAPES[e.rule]
@@ -173,6 +189,70 @@ def check_shape(s, i: int) -> None:
         assert e.data["c"] % p and all(a % p for a, _ in factors), f"Roots {i}: data {e.data}"
         roots = frozenset(-b * pow(a, p - 2, p) % p for a, b in factors)
         assert e.fact.values == roots, f"Roots {i}: {e.fact}, roots {sorted(roots)}"
+    elif e.rule == "Weaken":
+        (f,) = facts
+        assert f.e == e.fact.e and e.fact.lo <= f.lo and f.hi <= e.fact.hi, f"Weaken {i}: {f} to {e.fact}"
+    elif e.rule == "OneHotSum":
+        # x_1 + ... + x_n - 1 = 0 and 0 <= x_i <= 1 for each i, in order; n < p.
+        xs = e.fact.xs
+        assert len(facts) == 1 + len(xs) < p and isinstance(facts[0], EqZero), f"OneHotSum {i}: {facts}"
+        assert _expand(s, facts[0].e) == {**{((x, 1),): 1 for x in xs}, (): p - 1}, f"OneHotSum {i}: {facts[0]}"
+        assert all(f == Range(var(x), 0, 1) for x, f in zip(xs, facts[1:], strict=True)), f"OneHotSum {i}"
+    elif e.rule in ("IntervalGroup", "IntBoundGroup"):
+        # e = r + sum w_m * m over the group's members m (none in r), w in the onehot fact's order.
+        if e.rule == "IntervalGroup":
+            r, onehot = facts
+            whole = e.fact.e
+        else:
+            zero, r, onehot = facts
+            whole = zero.e
+            assert (zero.L, zero.H) == (0, 0), f"IntBoundGroup {i}: {zero} is not N(e) = 0"
+        w = e.data["w"]
+        assert len(w) == len(onehot.xs) and all(-p < 2 * x < p for x in w), f"{e.rule} {i}: {e.data}"
+        rest = dict(r.e)
+        assert not any(((x, 1),) in rest for x in onehot.xs), f"{e.rule} {i}: {r} holds a member"
+        for x, wx in zip(onehot.xs, w, strict=True):
+            if wx:
+                rest[((x, 1),)] = wx % p
+        assert rest == dict(whole), f"{e.rule} {i}: {r} and the weights {w} do not make {whole}"
+        if e.rule == "IntervalGroup":
+            assert (e.fact.L, e.fact.H) == (r.L + min(w), r.H + max(w)), f"IntervalGroup {i}: {e.fact}"
+        else:
+            ((x, wx),) = ((x, wx) for x, wx in zip(onehot.xs, w, strict=True) if var(x) == e.fact.e)
+            assert e.fact.values == {0} and not r.L <= -wx <= r.H, f"IntBoundGroup {i}: {e.fact}, w {wx}, {r}"
+    elif e.rule == "OneHotSelect":
+        # onehot(x_1, ..., x_n) and c0 + sum w_m * m = 0 give x_i in {0} when w_i != -c0.
+        onehot, eq = facts
+        c0, w = e.data["c0"], e.data["w"]
+        assert len(w) == len(onehot.xs), f"OneHotSelect {i}: {e.data}"
+        poly = {((x, 1),): wx for x, wx in zip(onehot.xs, w, strict=True) if wx}
+        if c0:
+            poly[()] = c0
+        assert _expand(s, eq.e) == poly, f"OneHotSelect {i}: {eq} is not {poly}"
+        ((x, wx),) = ((x, wx) for x, wx in zip(onehot.xs, w, strict=True) if var(x) == e.fact.e)
+        assert e.fact.values == {0} and wx != -c0 % p, f"OneHotSelect {i}: {e.fact}, w {wx}, c0 {c0}"
+    elif e.rule == "OneHotLast":
+        # onehot(x_1, ..., x_n) and x_i in {0} for each i != j, in order, give x_j in {1}.
+        onehot, zeros = facts[0], facts[1:]
+        assert isinstance(onehot, OneHot) and e.fact.values == {1}, f"OneHotLast {i}: {facts}"
+        others = [var(x) for x in onehot.xs if var(x) != e.fact.e]
+        assert len(others) == len(onehot.xs) - 1, f"OneHotLast {i}: {e.fact} not a member"
+        assert [f.e for f in zeros] == others, f"OneHotLast {i}: {zeros}"
+        assert all(isinstance(f, InSet) and f.values == {0} for f in zeros), f"OneHotLast {i}: {zeros}"
+    elif e.rule in ("ExcludeRoot", "ExcludeLow", "ExcludeHigh"):
+        # x - v != 0 and x's set (range) give it without v (v its lo, its hi).
+        ne, known = facts
+        assert known.e == e.fact.e and len(known.e) == 1, f"{e.rule} {i}: {known} and {e.fact}"
+        x = known.e[0][0]
+        rest = dict(_expand(s, ne.e))
+        assert rest.pop(x, None) == 1 and rest.keys() <= {()}, f"{e.rule} {i}: {ne} is not x - v != 0"
+        v = -rest.get((), 0) % p
+        if e.rule == "ExcludeRoot":
+            assert e.fact.values == known.values - {v}, f"ExcludeRoot {i}: {known} without {v} is not {e.fact}"
+        elif e.rule == "ExcludeLow":
+            assert v == known.lo and e.fact == Range(known.e, v + 1, known.hi), f"ExcludeLow {i}: {e.fact}"
+        else:
+            assert v == known.hi and e.fact == Range(known.e, known.lo, v - 1), f"ExcludeHigh {i}: {e.fact}"
 
 
 def check_rewrite(s, i: int) -> None:
