@@ -226,8 +226,13 @@ The contract that keeps each rule local:
   Meet of the old one and the new fact; a narrowed set is MeetSet, Filter
   by the range, and Hull. A pin is Pin from the set {v} (Enumerate first
   if there is only the range [v, v]), and a back-substituted value is
-  Rewrite by the new equation. A rule that does not record its own step yet gets a Hole,
-  named after it and resting on its tags.
+  Rewrite by the new equation. An entry of the nonzero index that NZ'
+  puts in is Interval and NonzeroInterval. A rule that does not record
+  its own step yet gets a Hole, named after it and resting on its tags.
+- The rules that answer a query give, with an Implied, the proof of its
+  zero key = 0: rule N at once, rules S, NZ and L pending (_LazyProof),
+  made from what they read only when the proof is asked for (proof_of,
+  certificate) or stored (an accepted equation's entry).
 - _substitute is called only for pins (_substitute_pins) and for
   checked equations (_check_solved); for the latter it
   runs RT. An equation between several variables (a_i = b_i from a sum of
@@ -296,7 +301,7 @@ import heapq
 import sys
 import time
 from collections import defaultdict, deque
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from typing import ClassVar, NamedTuple
 
@@ -310,9 +315,11 @@ from .proof import (
     Fact,
     Gated,
     InSet,
+    IntRange,
     Log,
     NonZero,
     OneHot,
+    Polynomial,
     Range,
     Variable,
     Written,
@@ -392,9 +399,10 @@ class Implied:
     # For an AnyOf: the labels of the options that held (one per case of a
     # split; each label once, in the order first found).
     chosen: tuple[str, ...] = ()
-    # The id of the log entry (proof.Log) whose fact is the goal, or for an
-    # answer of implies a pending proof that PolySolver.proof_of makes; None
-    # until the rules behind this verdict record their steps.
+    # The id of the log entry (proof.Log) whose fact is the goal, or a
+    # pending proof that PolySolver.proof_of makes (an answer of implies;
+    # the verdicts of rules S, NZ and L); None until the rules behind this
+    # verdict record their steps.
     proof: object = field(default=None, compare=False)
 
 
@@ -520,13 +528,32 @@ class _Pivot(NamedTuple):
     lossless: bool  # replacing x by t keeps x's domain readable (_nz_lossless)
 
 
+class _NonzeroRead(NamedTuple):
+    """An entry e != 0 of the nonzero index, as it reads under the solved equations."""
+
+    tags: tuple[str, ...]  # what the entry rests on
+    poly: P.Poly  # e with the solved variables replaced by their values
+    e: P.Poly  # e as the index holds it
+    entry: int  # the log entry for e != 0
+
+
+class _ByInterval(NamedTuple):
+    """An affine f shown nonzero by its interval: k * f's integer value lies between two multiples of p."""
+
+    used: list[Var]  # f's variables, each ranged, sorted by name
+    k: int  # the nonzero constant f is scaled by
+    domains: dict[Var, _Domain]  # the domains of f's variables the interval read
+
+
 class _NonzeroSplit(NamedTuple):
     """A premise's factors for rules NZ and NZ' (_nonzero_split)."""
 
     kept: tuple[int, ...]  # positions of the factors not known nonzero
     basis: tuple[str, ...]  # what the dropped factors being nonzero rests on
-    proved: list  # (poly, zero key, tags) of the factors shown nonzero by their interval
+    proved: list  # (poly, zero key, tags, _ByInterval) of the factors shown nonzero by their interval
     ranged: list  # the variables those intervals read
+    # (position, _NonzeroRead or _ByInterval) of each dropped factor that is not a constant
+    nonzero: list
 
 
 @dataclass
@@ -624,8 +651,9 @@ class _NZEquation(_Equation):
 class _PendingProof:
     """The proof of an implies answer, made on first call (PolySolver._goal_proof).
 
-    It keeps the proof of q's key k, and lead, with q's expansion being
-    lead * k (lead = 0: it expands to 0), not the expansion itself.
+    It keeps the proof of q's key k (a log entry, or a _LazyProof), and
+    lead, with q's expansion being lead * k (lead = 0: it expands to 0),
+    not the expansion itself.
     ``solved`` holds (x, the log entry for x - t = 0, t) for each solved
     variable q reaches, as they were when q was answered.
     """
@@ -646,10 +674,11 @@ class _PendingProof:
         s = self.solver
         goal = EqZero(Written.of(self.q))
         defined = [s._var(n) for n in self.used]
+        key_proof = s._forced(self.key_proof)
         if not defined and not self.solved:
             if not self.lead:
                 return s.log.derive("Zero", goal)
-            return s.log.derive("Match", goal, (self.key_proof,), c=self.lead)
+            return s.log.derive("Match", goal, (key_proof,), c=self.lead)
         # q, with the definitions put in and then the solved values, expands
         # to lead * k. Rewrites undo that one variable at a time, the last
         # replaced first: the j-th fact back has x_1, ..., x_j replaced.
@@ -657,9 +686,30 @@ class _PendingProof:
         eqs += sorted(self.solved, key=lambda e: e[0])
         between = s._written_steps(self.q, [(x, t) for x, _, t in eqs[:-1]])
         facts = [goal, *(EqZero(Written(e)) for e in between)]
-        at = s._match_key(self.key_proof, self.k, self.lead)
+        at = s._match_key(key_proof, self.k, self.lead)
         steps = [((x, eq), facts[j]) for j, (x, eq, _) in reversed(list(enumerate(eqs)))]
         return s._rewrite_chain(at, steps)
+
+
+class _LazyProof:
+    """A verdict's proof of its key = 0, made on first call: most verdicts are never certified.
+
+    ``make(*args)`` makes it. ``args`` hold what the rule read of the store
+    when it gave the verdict (entries, values, domains), as the store moves
+    on and the proof is of that reading.
+    """
+
+    __slots__ = ("args", "entry", "make")
+
+    def __init__(self, make: Callable[..., int], *args) -> None:
+        self.make, self.args = make, args
+        self.entry: int | None = None
+
+    def __call__(self) -> int:
+        if self.entry is None:
+            self.entry = self.make(*self.args)
+            self.make = self.args = None
+        return self.entry
 
 
 class PolySolver:
@@ -824,6 +874,10 @@ class PolySolver:
         self._nonzero: list[tuple[P.Poly, tuple[str, ...], int]] = []  # (e, tags, entry for e != 0)
         # _nonzero_keys, with the (solved version, index size) it was read at.
         self._nonzero_keys_cache: tuple[tuple[int, int] | None, dict] = (None, {})
+        # (an index entry, the entries of the solved equations it was read
+        # under) -> the entry for its reading (_nonzero_entry).
+        self._nonzero_readings: dict[tuple[int, tuple[int, ...]], int] = {}
+        self._nonzero_consts: dict[int, int] = {}  # c -> the entry for c != 0 (NonzeroConst)
         self._i_depth = 0  # how many rule I forks deep this solver is
         # (tag, last verdict, agreed with x's value) per equation, in call order
         self.solved_log: list[tuple[str, Verdict, bool]] = []
@@ -987,6 +1041,37 @@ class PolySolver:
             entry = self.log.derive("Rewrite", fact, (eq, entry), x=Variable(x))
         return entry
 
+    def _solved_values(self, vs: Iterable[Var]) -> tuple[tuple[Var, int, P.Poly], ...]:
+        """(x, the log entry for x - t = 0, t) for each solved x among ``vs``, by id: what reads them now."""
+        return tuple((v, self._solved_entry[v], self._solved[v]) for v in sorted(vs) if v in self._solved)
+
+    def _read_under(
+        self,
+        entry: int,
+        written: Expr,
+        values: tuple[tuple[Var, int, P.Poly], ...],
+        kind: Callable[[Written], Fact] = EqZero,
+        last: Fact | None = None,
+    ) -> int:
+        """From ``entry``, of the fact ``kind`` of ``written``, the log entry for it with ``values`` put in.
+
+        ``values`` holds (x, the log entry for x - t = 0, t) for solved
+        variables of ``written``, whose values mention none of them. One
+        Rewrite each: the j-th concludes ``kind`` of ``written`` with x_1,
+        ..., x_j replaced by their values, written out; the last concludes
+        ``last`` instead, if given (the same fact, expanded). ``entry`` if
+        ``values`` is empty.
+        """
+        if not values:
+            return entry
+        upto = values if last is None else values[:-1]
+        facts: list[Fact] = [
+            kind(Written(e)) for e in self._written_steps(written, [(x, t) for x, _, t in upto])
+        ]
+        if last is not None:
+            facts.append(last)
+        return self._rewrite_chain(entry, zip(((x, eq) for x, eq, _ in values), facts, strict=True))
+
     def _written_steps(self, e: Expr, values: Iterable[tuple[Var, P.Poly]]) -> list[Expr]:
         """``e`` with the variables of ``values`` replaced by their values, one more each time.
 
@@ -1125,9 +1210,11 @@ class PolySolver:
         if already_solved or rhs == lhs:
             e.agreed = True
             return verdict
-        # The check proved x - rhs's key = 0; the record is x - rhs = 0.
+        # The check proved x - rhs's key = 0; the record is x - rhs = 0. Its
+        # proof is made now, from the store the check read.
         lead = diff[dkey[0][0]] if diff else 0
-        entry = None if verdict.proof is None else self._match_key(verdict.proof, dkey, lead)
+        proof = self._forced(verdict.proof)
+        entry = None if proof is None else self._match_key(proof, dkey, lead)
         try:
             self._substitute(e.x, rhs, e.substitution_tags(verdict), entry)
         except P.ExpansionLimit:
@@ -2070,18 +2157,23 @@ class PolySolver:
         """
         prem = self._drop_stale(self._premises[i])
         if prem.reading is None:
-            solved = sorted(v for v in prem.vars if v in self._solved)
-            if not solved:
+            values = self._solved_values(prem.vars)
+            if not values:
                 prem.reading = prem.entry
             else:
                 k = self._premise_key(i)
                 fact = EqZero(tuple((m, c * prem.lead % self.p) for m, c in k))
-                values = [(v, self._solved[v]) for v in solved]
-                facts = [EqZero(Written(e)) for e in self._written_steps(prem.expr, values[:-1])]
-                facts.append(fact)
-                eqs = [(v, self._solved_entry[v]) for v in solved]
-                prem.reading = self._rewrite_chain(prem.entry, zip(eqs, facts, strict=True))
+                prem.reading = self._read_under(prem.entry, prem.expr, values, last=fact)
         return prem.reading
+
+    def _premise_now(self, i: int) -> tuple[int, Expr, tuple[tuple[Var, int, P.Poly], ...]]:
+        """Premise i's entry, its expression as written and its solved values now: _read_under's arguments.
+
+        For a proof made later than the reading it is of: the reading as
+        written, its solved variables' values put in, never expanded.
+        """
+        prem = self._premises[i]
+        return prem.entry, prem.expr, self._solved_values(prem.vars)
 
     def _key_proof(self, i: int) -> int:
         """The log entry for premise i's key = 0: Match from its reading (the reading is lead * key).
@@ -2140,8 +2232,12 @@ class PolySolver:
 
     def proof_of(self, verdict: Verdict) -> int | None:
         """The log entry for a verdict's goal, made now if it is pending; None for no proof."""
-        proof = getattr(verdict, "proof", None)
-        return proof() if isinstance(proof, _PendingProof) else proof
+        return self._forced(getattr(verdict, "proof", None))
+
+    @staticmethod
+    def _forced(proof: object) -> int | None:
+        """A proof as a log entry: an entry, or a pending one (_PendingProof, _LazyProof) made now."""
+        return proof() if callable(proof) else proof
 
     def _vars_from_key(self, i: int) -> set[Var]:
         """The variables of the premise's key; empty if it has none or is too big."""
@@ -2208,7 +2304,8 @@ class PolySolver:
         reach p (_no_wrap_terms), then in a model with G != 0 the sum is 0
         mod p, hence 0, hence every term is 0: a_i = 0 and L_j = 0. In a
         model with G = 0, G * T is 0 anyway. Only ranged variables of q can
-        occur in T.
+        occur in T. Its proof (pending, _no_wrap_entry): NoWrap, after
+        Match if the sum is scaled for the bound, then Match to q's key.
         """
         notes, kind = [], "no-match"
         for a in sorted(P.key_vars(k)):
@@ -2234,16 +2331,125 @@ class PolySolver:
                         notes.append(f"{prem.tag}: {msg}")
                         continue
                     # Report every variable of the sum: all their ranges were used.
-                    ranged = sorted(self.table.name(v) for v in self._term_vars(linear, squares))
+                    sum_vars = self._term_vars(linear, squares)
+                    ranged = sorted(self.table.name(v) for v in sum_vars)
+                    polys = [self._factor_poly(prem, j) for j in range(len(prem.factors))]
+                    domains = {v: self._domains[v] for v in sum_vars}
+                    proof = _LazyProof(
+                        self._no_wrap_entry,
+                        self._premise_now(idx), polys, fi, linear, squares, a, k, domains,
+                    )
                     return Implied(
                         "nowrap-split",
                         (prem.tag, *prem.basis),
                         tuple(ranged),
                         solved=self._solved_tags_of(prem.expr),
+                        proof=proof,
                     )
         return Unknown(
             "S: " + ("; ".join(notes) if notes else "no ranged sum premise"), kind
         )
+
+    def _no_wrap_entry(
+        self,
+        reading: tuple[int, Expr, tuple],
+        polys: list[P.Poly],
+        fi: int,
+        linear: dict,
+        squares: list,
+        a: Var,
+        k: P.Key,
+        domains: dict[Var, _Domain],
+    ) -> int:
+        """Rule S's proof of k = 0: NoWrap on a premise's sum factor, then Match.
+
+        ``reading`` is the premise's entry, expression and solved values
+        (_read_under), and ``polys`` its factors under those values. Factor
+        ``fi`` is the sum S, with terms ``linear`` and ``squares``
+        (_nonneg_terms); G is the product of the others. T is the term of S
+        that holds ``a``, and G * T has the zero key k. ``domains`` are the
+        domains of S's variables. With s and a pivot per square for the
+        least bound (_no_wrap_witness): Match by s, if s != 1, gives
+        G * (s * S) = 0; Interval gives each square's form L; NoWrap, with
+        e = s * S, the a_i S's linear terms with their ranges, the L_k the
+        squares' forms, concludes G * T = 0; Match gives k = 0.
+        """
+        p = self.p
+        s, picks, bound = self._no_wrap_witness(linear, squares, domains)
+        xs = sorted(linear)
+        forms = []  # each square's form L = w.x + t, at its pivot
+        for _, w, t in picks:
+            form = {((v, 1),): wv for v, wv in w.items()}
+            if t:
+                form[()] = t
+            forms.append(form)
+        if a in linear:
+            term, ti = P.var_poly(a), xs.index(a)
+        else:
+            ti = next(j for j, (_, w, _) in enumerate(squares) if a in w)
+            term, ti = forms[ti], len(xs) + ti
+        try:
+            g = P.const(1, p)
+            for j, f in enumerate(polys):
+                if j != fi:
+                    g = P.mul(g, f, p, self.max_terms)
+            gt = P.mul(g, term, p, self.max_terms)
+        except P.ExpansionLimit:
+            return self._hole(EqZero(k), (), "_rule_s")
+        at = self._read_under(*reading)
+        if s != 1:
+            e = Written([self._poly_expr(g), "*", self._poly_expr(P.scale(polys[fi], s, p))])
+            at = self.log.derive("Match", EqZero(e), (at,), c=s)
+        ranges = [domains[x].range_entry for x in xs]
+        intervals = [self._interval_entry(form, domains)[0] for form in forms]
+        at = self.log.derive(
+            "NoWrap",
+            EqZero(P.freeze(gt)),
+            (at, *ranges, *intervals),
+            c=tuple(s * linear[x] % p for x in xs),
+            d=tuple(s * c % p for c, _, _ in picks),
+            T=ti,
+            G=Polynomial(P.freeze(g)),
+            bound=bound,
+        )
+        lead = gt[k[0][0]]
+        if lead == 1:
+            return at
+        return self.log.derive("Match", EqZero(k), (at,), c=pow(lead, p - 2, p))
+
+    def _no_wrap_witness(
+        self, linear: dict, squares: list, domains: dict[Var, _Domain]
+    ) -> tuple[int, list[tuple[int, dict, int]], int]:
+        """The scaling s, a pivot (c, w, t) per square, and the bound, for _no_wrap_terms's least bound.
+
+        As _no_wrap_terms computes it, over ``domains``: the s among 1, -1
+        and the inverses of the coefficients, and for that s each square's
+        pivot, with the least sum of (s * c_i mod p) * hi_i over the linear
+        terms and (s * c mod p) * M^2 over the squares, M the largest
+        |w.x + t| over the ranges. The first s, in order, if several tie.
+        """
+        p = self.p
+        sized = []  # per square: [(c, M^2, (c, w, t))] per pivot
+        for readings, _, _ in squares:
+            options = []
+            for c, w, t in readings.values():
+                lo = hi = _signed(t, p)
+                for v, wv in w.items():
+                    d, wv = domains[v], _signed(wv, p)
+                    lo += wv * (d.lo if wv > 0 else d.hi)
+                    hi += wv * (d.hi if wv > 0 else d.lo)
+                options.append((c, max(abs(lo), abs(hi)) ** 2, (c, w, t)))
+            sized.append(options)
+        coeffs = list(linear.values()) + [c for options in sized for c, _, _ in options]
+        best = None
+        for s in sorted({1, p - 1} | {pow(c, p - 2, p) for c in coeffs}):
+            picks = [min(options, key=lambda o, s=s: s * o[0] % p * o[1]) for options in sized]
+            total = sum(s * c % p * domains[v].hi for v, c in linear.items())
+            total += sum(s * c % p * m2 for c, m2, _ in picks)
+            if best is None or total < best[0]:
+                best = (total, s, [pick for _, _, pick in picks])
+        total, s, picks = best
+        return s, picks, total
 
     @staticmethod
     def _term_with(a: Var, linear: dict, squares: list) -> P.Poly | None:
@@ -2304,15 +2510,40 @@ class PolySolver:
                 parts = []
                 for sign, t in terms:
                     part = P.mul(g, P.expand(t, lookup, self.p, self.max_terms), self.p, self.max_terms)
-                    v = self._decide_cached(P.zkey(part, self.p))
+                    pk = P.zkey(part, self.p)
+                    v = self._decide_cached(pk)
                     if not isinstance(v, Implied):
                         break
-                    parts.append(v)
+                    parts.append((v, sign, part, pk))
                 else:
-                    return self._merged("sum", parts)
+                    merged = self._merged("sum", [v for v, _, _, _ in parts])
+                    if any(v.proof is None for v, _, _, _ in parts):
+                        return merged
+                    return replace(merged, proof=_LazyProof(self._sum_split_entry, parts))
         except P.ExpansionLimit:
             return Unknown("L: expansion limit", "expansion-limit")
         return Unknown("L: no factor is a sum of implied terms")
+
+    def _sum_split_entry(self, parts: list[tuple[Implied, int, P.Poly, P.Key]]) -> int:
+        """Rule L's proof of q's key = 0: SumSplit of the parts, then Match.
+
+        Each part is (its verdict, the sign of the term t in q's sum, G * t
+        with t as written, its zero key). Match states each verdict's proof
+        of the key as sign * G * t = 0; SumSplit concludes their sum, q's
+        expansion; Match gives its key.
+        """
+        p = self.p
+        premises, total = [], {}
+        for v, sign, part, pk in parts:
+            lead = part[pk[0][0]] if part else 0  # part is lead * pk
+            premises.append(self._match_key(self._forced(v.proof), pk, lead * sign % p))
+            total = P.add(total, part, p, sign)
+        at = self.log.derive("SumSplit", EqZero(P.freeze(total)), premises)
+        k = P.zkey(total, p)
+        lead = total[k[0][0]] if total else 0
+        if lead in (0, 1):
+            return at
+        return self.log.derive("Match", EqZero(k), (at,), c=pow(lead, p - 2, p))
 
     @staticmethod
     def _merged(rule: str, parts: Iterable[Implied], premises: Iterable[str] = ()) -> Implied:
@@ -2370,7 +2601,7 @@ class PolySolver:
         if not isinstance(v, Implied):
             return Unknown(f"U: {v.note}", "quotient")
         rule = "unit-cancel" if keys else v.rule
-        merged = self._merged(rule, [v], {t for k in keys for t in nonzero[k]})
+        merged = self._merged(rule, [v], {t for k in keys for t in nonzero[k].tags})
         # q and every d were read under the solved equations.
         written = set().union(*(P.variables_of(self._inverse_of[i]) for i in atoms))
         mine = self._solved_tags(self._q_vars(names, defs) | written)
@@ -2507,8 +2738,8 @@ class PolySolver:
                 return replace(self._merged("trivial", [v], tags), solved=v.solved)
         return None
 
-    def _nonzero_keys(self) -> dict[P.Key, tuple[str, ...]]:
-        """The nonzero index as it reads now: zero key -> the tags of the entry.
+    def _nonzero_keys(self) -> dict[P.Key, _NonzeroRead]:
+        """The nonzero index as it reads now: zero key -> the first entry with that key, read.
 
         Each entry is read under the solved equations (the fork may have
         solved more since the assumption). Cached until the solved equations
@@ -2517,14 +2748,15 @@ class PolySolver:
         stamp = (self._solved_version, len(self._nonzero))
         if self._nonzero_keys_cache[0] == stamp:
             return self._nonzero_keys_cache[1]
-        out: dict[P.Key, tuple[str, ...]] = {}
-        for e, tags, _ in self._nonzero:
+        out: dict[P.Key, _NonzeroRead] = {}
+        for e, tags, entry in self._nonzero:
             try:
-                k = P.zkey(self._apply_solved(e), self.p)
+                a = self._apply_solved(e)
             except P.ExpansionLimit:
                 continue
-            if k != P.ZERO:
-                out.setdefault(k, tags)
+            k = P.zkey(a, self.p)
+            if k != P.ZERO and k not in out:
+                out[k] = _NonzeroRead(tags, a, e, entry)
         self._nonzero_keys_cache = (stamp, out)
         return out
 
@@ -2540,8 +2772,8 @@ class PolySolver:
             return _GuardZero(zero)
         if P.is_constant(k):
             return _GuardNonzero(())
-        tags = self._nonzero_keys().get(k)
-        return None if tags is None else _GuardNonzero(tags)
+        read = self._nonzero_keys().get(k)
+        return None if read is None else _GuardNonzero(read.tags)
 
     def _inverse(self, d: P.Poly) -> P.Poly:
         """``1 / d``: a constant if d is one, else c * I for the inverse atom I of D.
@@ -3312,9 +3544,9 @@ class PolySolver:
                 return  # 0 (the premise says nothing) or too big
             if f.keys() <= {()}:
                 continue  # a nonzero constant
-            tags = nonzero.get(P.zkey(f, self.p))
-            if tags is not None:
-                dropped += tags
+            read = nonzero.get(P.zkey(f, self.p))
+            if read is not None:
+                dropped += read.tags
                 continue
             iv = self._interval_of(f)
             if iv is not None and iv[0] >= 1:
@@ -3374,12 +3606,12 @@ class PolySolver:
             return None
         prem = self._drop_stale(self._premises[i])
         in_fork = self._in_fork()
-        index: dict[P.Key, tuple[str, ...]] | None = None  # read on first need
+        index: dict[P.Key, _NonzeroRead] | None = None  # read on first need
         kept: list[int] = []
         basis: list[str] = []  # what the dropped factors being nonzero rests on
-        proved: list[tuple[P.Poly, P.Key, tuple[str, ...]]] = []  # by their interval
+        proved: list[tuple[P.Poly, P.Key, tuple[str, ...], _ByInterval]] = []  # by their interval
         ranged: list[Var] = []  # the variables those intervals read
-        dropped = False  # a factor other than a constant
+        nonzero: list[tuple[int, _NonzeroRead | _ByInterval]] = []  # dropped, other than constants
         for fi in range(len(factors)):
             vs = self._vars_under_solved(prem.factor_vars[fi])
             if not in_fork and not all(v in self._domains for v in vs):
@@ -3396,20 +3628,22 @@ class PolySolver:
             k = P.zkey(f, self.p)
             if index is None:
                 index = self._nonzero_keys()
-            tags = index.get(k)
-            if tags is None:
-                used = self._nonzero_by_interval(f)
-                if used is None:
+            why: _NonzeroRead | _ByInterval | None = index.get(k)
+            if why is not None:
+                tags = why.tags
+            else:
+                why = self._nonzero_by_interval(f)
+                if why is None:
                     kept.append(fi)
                     continue
-                tags = tuple(self._domain_tags(used))
-                proved.append((f, k, tags))
-                ranged += used
-            dropped = True
+                tags = tuple(self._domain_tags(why.used))
+                proved.append((f, k, tags, why))
+                ranged += why.used
+            nonzero.append((fi, why))
             basis += tags
-        if not dropped:
+        if not nonzero:
             return None
-        return _NonzeroSplit(tuple(kept), tuple(dict.fromkeys(basis)), proved, ranged)
+        return _NonzeroSplit(tuple(kept), tuple(dict.fromkeys(basis)), proved, ranged, nonzero)
 
     def _kept_poly(self, i: int, kept: tuple[int, ...]) -> P.Poly | None:
         """The product of premise i's factors at ``kept``, under the solved equations; None if too big."""
@@ -3436,7 +3670,9 @@ class PolySolver:
         factors other than those known nonzero multiply to c * q for a
         constant c != 0, then q = 0: F_p has no zero divisors. Changes the
         store: nothing; it answers q. It checks rule NZ''s proposals
-        (_rule_nz_prime) as it checks any equation.
+        (_rule_nz_prime) as it checks any equation. Its proof (pending,
+        _cancel_entry): the premise's reading, one Cancel for each dropped
+        factor that is not a constant, then Match to q's key.
         Example: (a - f) * (f + 256 - a) = 0 with a and f in [0, 255]:
         f + 256 - a lies in [1, 511], so a - f = 0 holds.
         """
@@ -3462,13 +3698,139 @@ class PolySolver:
                 continue
             prem = self._premises[i]
             self.nonzero_factor_answers += 1
+            polys = [self._factor_poly(prem, fi) for fi in range(len(prem.factors))]
+            why = [
+                (fi, w, self._solved_values(P.variables_of(w.e)) if isinstance(w, _NonzeroRead) else ())
+                for fi, w in split.nonzero
+            ]
+            proof = _LazyProof(self._cancel_entry, self._premise_now(i), polys, why, g, k)
             return Implied(
                 "nonzero-factor",
                 tuple(dict.fromkeys((prem.tag, *prem.basis, *split.basis))),
                 tuple(sorted({self.table.name(x) for x in split.ranged})),
                 solved=self._solved_tags_of(prem.expr),
+                proof=proof,
             )
         return Unknown("NZ: no premise with a nonzero cofactor")
+
+    def _cancel_entry(
+        self,
+        reading: tuple[int, Expr, tuple],
+        polys: list[P.Poly],
+        why: list[tuple[int, _NonzeroRead | _ByInterval, tuple]],
+        g: P.Poly,
+        k: P.Key,
+    ) -> int:
+        """Rule NZ's proof of k = 0: Cancel the nonzero factors from a premise's reading, then Match.
+
+        ``reading`` is the premise's entry, expression and solved values
+        (_read_under), and ``polys`` its factors under those values, whose
+        product the reading is. ``why`` holds, for each dropped factor that
+        is not a constant, its position, why it is nonzero and the solved
+        values that was read under (_nonzero_entry). Cancel by each, the
+        last first, leaves the product F of the other factors: the kept
+        ones, whose product is g with zero key k, and the constants. Match
+        gives k = 0, as k is F divided by its constants and g's leading
+        coefficient.
+        """
+        p = self.p
+        at = self._read_under(*reading)
+        left = list(range(len(polys)))
+        for fi, w, values in reversed(why):
+            nonzero = self._nonzero_entry(polys[fi], w, values)
+            left.remove(fi)
+            fact = EqZero(self._product_term([polys[j] for j in left]))
+            at = self.log.derive("Cancel", fact, (at, nonzero))
+        c = g[k[0][0]]
+        for j in left:
+            if polys[j].keys() <= {()}:
+                c = c * polys[j][()] % p
+        if self.log[at].fact == EqZero(k):
+            return at
+        return self.log.derive("Match", EqZero(k), (at,), c=pow(c, p - 2, p))
+
+    def _product_term(self, polys: list[P.Poly]) -> P.Poly | Written:
+        """The product of ``polys`` for a fact: the one polynomial, or the product written out."""
+        if len(polys) == 1:
+            return P.freeze(polys[0])
+        e = self._poly_expr(polys[0])
+        for f in polys[1:]:
+            e = [e, "*", self._poly_expr(f)]
+        return Written(e)
+
+    def _nonzero_entry(self, f: P.Poly, why: _NonzeroRead | _ByInterval, values: tuple = ()) -> int:
+        """The log entry for f != 0, for a factor f known nonzero by ``why``.
+
+        - An entry of the nonzero index: its own entry read under
+          ``values`` (the solved values it was read under, as _read_under
+          takes them), then NonzeroMul by the constant c with f = c * the
+          reading.
+        - f's interval, which is k * f's: Interval, NonzeroInterval with
+          the j of the multiples of p around it, then NonzeroMul by 1/k
+          (Scaling).
+        """
+        p = self.p
+        if isinstance(why, _ByInterval):
+            kf = f if why.k == 1 else P.scale(f, why.k, p)
+            at, lo, _ = self._interval_entry(kf, why.domains)
+            nonzero = self.log.derive("NonzeroInterval", NonZero(P.freeze(kf)), (at,), j=lo // p)
+            return self._scaled_nonzero(nonzero, f, pow(why.k, p - 2, p))
+        held = (why.entry, tuple(eq for _, eq, _ in values))
+        read = self._nonzero_readings.get(held)
+        if read is None:
+            last = NonZero(P.freeze(why.poly))
+            read = self._read_under(why.entry, self._poly_expr(why.e), values, NonZero, last)
+            self._nonzero_readings[held] = read
+        m = next(iter(f))  # f and the reading differ by a constant factor
+        return self._scaled_nonzero(read, f, f[m] * pow(why.poly[m], p - 2, p) % p)
+
+    def _scaled_nonzero(self, entry: int, f: P.Poly, c: int) -> int:
+        """From ``entry``, of e != 0, the log entry for f != 0 with f = c * e: NonzeroMul by c (NonzeroConst)."""
+        if c == 1:
+            return entry
+        return self.log.derive("NonzeroMul", NonZero(P.freeze(f)), (self._nonzero_const(c), entry))
+
+    def _nonzero_const(self, c: int) -> int:
+        """The log entry for c != 0, for a nonzero constant c (NonzeroConst); made once per c."""
+        entry = self._nonzero_consts.get(c)
+        if entry is None:
+            fact = NonZero(P.freeze(P.const(c, self.p)))
+            entry = self._nonzero_consts[c] = self.log.derive("NonzeroConst", fact)
+        return entry
+
+    def _interval_entry(
+        self, e: P.Poly, domains: Mapping[Var, _Domain] | None = None
+    ) -> tuple[int, int, int]:
+        """Interval of the affine ``e``: the log entry for L <= N(e) <= H, and L and H.
+
+        Its premises are the ranges of e's variables, in the order they
+        occur in e (frozen): each one's range record in ``domains`` (the
+        store's, if None), or FullRange for a variable with none. Each
+        coefficient counts as its signed value.
+        """
+        p = self.p
+        doms = self._domains if domains is None else domains
+        fe = P.freeze(e)
+        lo_sum = hi_sum = 0
+        premises = []
+        for m, c in fe:
+            w = _signed(c, p)
+            if not m:
+                lo_sum += w
+                hi_sum += w
+                continue
+            ((x, _),) = m
+            d = doms.get(x)
+            if d is None:
+                lo, hi = 0, p - 1
+                premises.append(self.log.derive("FullRange", Range(self._var_term(x), lo, hi)))
+            else:
+                lo, hi = d.lo, d.hi
+                premises.append(d.range_entry)
+            lo_sum += min(w * lo, w * hi)
+            hi_sum += max(w * lo, w * hi)
+        entry = self.log.derive("Interval", IntRange(fe, lo_sum, hi_sum), premises)
+        return entry, lo_sum, hi_sum
 
     def _rule_nz_prime(self, i: int) -> None:
         """Rule NZ': drop premise i's factors known nonzero, and store what the rest says.
@@ -3478,7 +3840,8 @@ class PolySolver:
         product F of the kept factors is 0, as F_p has no zero divisors.
         Changes the store:
         - each factor shown nonzero by its interval goes into the nonzero
-          index, resting on those ranges;
+          index, resting on those ranges: Interval, then NonzeroInterval
+          (and NonzeroMul, if the interval is of a multiple of the factor);
         - if F is in one variable x and each kept factor is a*x + b, x's
           domain narrows to their roots (_narrow_to_roots, as rule D's fork
           reading), resting on the premise and on what the dropped factors
@@ -3496,11 +3859,10 @@ class PolySolver:
         split = self._nonzero_split(i)
         if split is None:
             return
-        for f, k, tags in split.proved:
+        for f, k, tags, why in split.proved:
             if k not in self._nz_index_keys:
                 self._nz_index_keys.add(k)
-                hole = self._hole(NonZero(P.freeze(f)), tags, "_rule_nz_prime")
-                self._nonzero.append((f, tags, hole))
+                self._nonzero.append((f, tags, self._nonzero_entry(f, why)))
                 self.nonzero_facts += 1
         if not split.kept:
             self.nonzero_factor_contradictions += 1  # every factor nonzero: no model
@@ -3611,8 +3973,8 @@ class PolySolver:
         iv = self._interval_of(t)
         return iv is not None and d.lo <= iv[0] and iv[1] <= d.hi
 
-    def _nonzero_by_interval(self, f: P.Poly) -> list[Var] | None:
-        """The ranged variables that show the affine ``f`` is nonzero, or None.
+    def _nonzero_by_interval(self, f: P.Poly) -> _ByInterval | None:
+        """How the interval of the affine ``f`` shows it is nonzero, or None.
 
         Reads k * f as an integer sum, each coefficient as a signed integer
         and each variable over its range, for k = 1, -1 and the inverse of
@@ -3620,6 +3982,7 @@ class PolySolver:
         [lo, hi] holds no multiple of p, k * f is not 0, and neither is f
         (k != 0). Unlike rule IB, [lo, hi] need not lie within (-p, p):
         [1, p - 1] shows f != 0, but [1, p] does not, as it holds p.
+        Returns the first such k, and the variables and domains it read.
         """
         p = self.p
         coeffs: dict[Var, int] = {}
@@ -3639,7 +4002,8 @@ class PolySolver:
                 lo += min(w * d.lo, w * d.hi)
                 hi += max(w * d.lo, w * d.hi)
             if lo % p != 0 and lo // p == hi // p:  # no multiple of p in [lo, hi]
-                return sorted(coeffs, key=self.table.name)
+                domains = {x: self._domains[x] for x in coeffs}
+                return _ByInterval(sorted(coeffs, key=self.table.name), k, domains)
         return None
 
     def _factor_roots(self, i: int, x: Var) -> tuple[int, ...] | None:

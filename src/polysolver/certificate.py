@@ -46,7 +46,8 @@ to it.
 ``rule`` is a rule of proof.RULES or a leaf kind of proof.LEAVES. ``data``
 holds the witness that makes checking a step a computation, and for a leaf
 what names it: "tag" (Input, Name, Def, Assume), or "site" and "tags"
-(Hole). Variables in data are indices into "variables", as in polynomials.
+(Hole). Variables in data are indices into "variables", and polynomials
+are written as in facts. Premises are in the order the rule lists them.
 The data of each rule the solver records so far:
 - Rewrite: "x": i, the variable that the first premise, x - t = 0,
   replaces; the second premise and the conclusion agree once x is
@@ -55,7 +56,22 @@ The data of each rule the solver records so far:
 - Roots: "c" and "factors": [[a, b], ...], the premise's polynomial being
   c times the product of the a*x + b;
 - Invert: "a" and "b", the premise being a*y + b in D;
-- Zero, FullRange, Hull, Enumerate, Meet, MeetSet, Filter, Pin: none.
+- NonzeroInterval: "j", with j*p < L and H < (j + 1)*p for the premise
+  L <= N(G) <= H;
+- NoWrap: "c": [c_1, ...] and "d": [d_1, ...], field values, one per
+  range premise lo_i <= a_i <= hi_i and per integer range premise
+  A_k <= N(L_k) <= B_k, in their order; "G": poly; "T": the index of T
+  among a_1, ..., L_1, ... (the a_i first); "bound": the integer
+  sum c_i*hi_i + sum d_k*max(A_k^2, B_k^2), which is below p. The first
+  premise's polynomial is G times sum c_i*a_i + sum d_k*L_k^2, and the
+  conclusion's G times T;
+- Interval: none; its premises are one range per variable of e, in the
+  order the variables occur in e's polynomial;
+- Zero, FullRange, Hull, Enumerate, Meet, MeetSet, Filter, Pin, SumSplit,
+  NonzeroConst, NonzeroMul, Cancel: none, as each is checked from the
+  premises' and the conclusion's polynomials (SumSplit: the conclusion's
+  is the sum of the premises'; NonzeroMul: the product; Cancel: the
+  first premise's is the conclusion's times the second's).
 An answer with "proof": null was not proved, or its rules do not record
 their steps yet; one whose proof rests on a Hole is incomplete.
 """
@@ -77,6 +93,7 @@ from .proof import (
     Log,
     NonZero,
     OneHot,
+    Polynomial,
     Range,
     Variable,
     Written,
@@ -153,7 +170,7 @@ def encode(
                 "rule": e.rule,
                 "premises": list(e.premises),
                 "fact": fact(e.fact),
-                "data": {k: _json(v, var) for k, v in e.data.items()},
+                "data": {k: _json(v, var, poly) for k, v in e.data.items()},
             }
         )
     # An inverse's polynomial may mention variables not seen yet; they are
@@ -179,16 +196,18 @@ def encode(
     }
 
 
-def _json(v, var):
-    """A data value as JSON: ints, strings, lists of them, and variables by index (``var``)."""
+def _json(v, var, poly):
+    """A data value as JSON: ints, strings, lists of them, variables by index (``var``), polynomials (``poly``)."""
     if v is None or isinstance(v, (bool, int, str)):
         return v
     if isinstance(v, Variable):
         return var(v.v)
+    if isinstance(v, Polynomial):
+        return poly(v.e)
     if isinstance(v, (list, tuple)):
-        return [_json(x, var) for x in v]
+        return [_json(x, var, poly) for x in v]
     if isinstance(v, (set, frozenset)):
-        return sorted(_json(x, var) for x in v)
+        return sorted(_json(x, var, poly) for x in v)
     if isinstance(v, dict):
-        return {str(k): _json(x, var) for k, x in v.items()}
+        return {str(k): _json(x, var, poly) for k, x in v.items()}
     raise TypeError(f"data value not JSON: {v!r}")

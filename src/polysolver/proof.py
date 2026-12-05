@@ -159,6 +159,13 @@ class Variable:
     v: Var
 
 
+@dataclass(frozen=True, slots=True)
+class Polynomial:
+    """A polynomial in an entry's data, so a certificate writes it as it writes a fact's."""
+
+    e: FrozenPoly
+
+
 # ------------------------------------------------------------ rules
 
 RULES = frozenset(

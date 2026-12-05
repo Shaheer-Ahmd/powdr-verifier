@@ -7,8 +7,11 @@ Its leaves must be the caller's facts (Input), internal names (Name) or
 rules not converted yet (Hole), and inside a fork also the fork's
 assumptions (Assume); never a query's definitions (Def). Every Rewrite must
 be one: one equation x - t = 0, then the fact it rewrites, and a conclusion
-that agrees with that fact once x is replaced by t. An answer of implies
-must have, as its proof's fact, the goal exactly as asked.
+that agrees with that fact once x is replaced by t. The other rules of the
+cheap check and the non-zero index must have their premises' kinds, in
+their order, and the data their checks read (check_shape); the integer
+ones are checked, the polynomial ones are not, to stay fast. An answer of
+implies must have, as its proof's fact, the goal exactly as asked.
 """
 
 from __future__ import annotations
@@ -18,8 +21,10 @@ from src.polysolver.proof import (
     EqZero,
     Gated,
     InSet,
+    IntRange,
     NonZero,
     OneHot,
+    Polynomial,
     Range,
     Variable,
     Written,
@@ -71,6 +76,70 @@ def check_log(s) -> None:
     for i, e in log._entries.items():
         if e.rule == "Rewrite":
             check_rewrite(s, i)
+        elif e.rule in _SHAPES:
+            check_shape(s, i)
+
+
+# Rule -> (the premises' fact kinds, the conclusion's); None: any number of EqZero.
+_SHAPES = {
+    "Match": ((EqZero,), EqZero),
+    "SumSplit": (None, EqZero),
+    "Cancel": ((EqZero, NonZero), EqZero),
+    "NonzeroConst": ((), NonZero),
+    "NonzeroMul": ((NonZero, NonZero), NonZero),
+    "NonzeroInterval": ((IntRange,), NonZero),
+    "Interval": (None, IntRange),
+    "NoWrap": (None, EqZero),
+}
+
+
+def check_shape(s, i: int) -> None:
+    """Entry i has its rule's premise kinds, in order, and conclusion kind; its integer data checks out."""
+    log, p = s.log, s.p
+    e = log[i]
+    facts = [log[j].fact for j in e.premises]
+    kinds, concl = _SHAPES[e.rule]
+    assert isinstance(e.fact, concl), f"{e.rule} {i}: concludes {e.fact}"
+    if kinds is not None:
+        assert tuple(type(f) for f in facts) == kinds, f"{e.rule} {i}: premises {facts}"
+    if e.rule == "Match":
+        assert isinstance(e.data.get("c"), int), f"Match {i}: data {e.data}"
+    elif e.rule == "SumSplit":
+        assert facts and all(isinstance(f, EqZero) for f in facts), f"SumSplit {i}: premises {facts}"
+    elif e.rule == "NonzeroConst":
+        c = dict(e.fact.e)
+        assert c.keys() == {()} and c[()] % p, f"NonzeroConst {i}: {e.fact}"
+    elif e.rule == "NonzeroInterval":
+        (f,) = facts
+        j = e.data["j"]
+        assert f.e == e.fact.e and j * p < f.L and f.H < (j + 1) * p, f"NonzeroInterval {i}"
+    elif e.rule == "Interval":
+        # One range per variable of e, in e's order, and the bounds from them.
+        lo = hi = 0
+        xs = [m for m, _ in e.fact.e if m]
+        assert len(facts) == len(xs), f"Interval {i}: {len(facts)} ranges for {len(xs)} variables"
+        ranges = iter(facts)
+        for m, c in e.fact.e:
+            w = c - p if c > p // 2 else c
+            if m:
+                r = next(ranges)
+                assert isinstance(r, Range) and r.e == ((m, 1),), f"Interval {i}: premise {r}"
+                lo, hi = lo + min(w * r.lo, w * r.hi), hi + max(w * r.lo, w * r.hi)
+            else:
+                lo, hi = lo + w, hi + w
+        assert (lo, hi) == (e.fact.L, e.fact.H), f"Interval {i}: [{lo}, {hi}], says {e.fact}"
+    elif e.rule == "NoWrap":
+        # G * e = 0, a range for each a_i (c), an integer range for each L_k
+        # (d), and the bound from them below p.
+        c, d, t, g = e.data["c"], e.data["d"], e.data["T"], e.data["G"]
+        n, m = len(c), len(d)
+        assert len(facts) == 1 + n + m and isinstance(facts[0], EqZero), f"NoWrap {i}: premises {facts}"
+        assert all(isinstance(f, Range) for f in facts[1 : 1 + n]), f"NoWrap {i}: premises {facts}"
+        assert all(isinstance(f, IntRange) for f in facts[1 + n :]), f"NoWrap {i}: premises {facts}"
+        assert all(0 < x < p for x in (*c, *d)) and 0 <= t < n + m and isinstance(g, Polynomial)
+        bound = sum(x * f.hi for x, f in zip(c, facts[1 : 1 + n], strict=True))
+        bound += sum(x * max(f.L**2, f.H**2) for x, f in zip(d, facts[1 + n :], strict=True))
+        assert bound == e.data["bound"] < p, f"NoWrap {i}: bound {bound}, data {e.data}"
 
 
 def check_rewrite(s, i: int) -> None:

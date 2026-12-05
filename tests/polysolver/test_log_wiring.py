@@ -1,8 +1,8 @@
 """The store's writes and the log: what each record's entry is, while rules still leave Holes."""
 
-from src.polysolver import PolySolver, VarTable
+from src.polysolver import Implied, PolySolver, VarTable
 from src.polysolver import poly as P
-from src.polysolver.proof import EqZero, InSet, NonZero, Range, Written
+from src.polysolver.proof import EqZero, InSet, IntRange, NonZero, Polynomial, Range, Written
 from tests.log_check import check_rewrite
 
 
@@ -180,3 +180,137 @@ def test_a_reading_under_two_equations_is_two_rewrites():
     assert dict(last.fact.e) == P.expand([["x", "*", "y"], "-", "z"], s._plain, s.p)  # 2ab + 2b - z
     for i in (mid, s._premise_reading(c)):
         check_rewrite(s, i)
+
+
+def reached(s, i) -> set[str]:
+    """The rules and leaves entry i's derivation uses."""
+    return {s.log[j].rule for j in s.log.reach(i)}
+
+
+def test_an_index_entry_rests_on_interval_and_nonzero_interval():
+    # (a - f)(f + 256 - a) = 0 with a, f in [0, 255]: Interval gives
+    # 1 <= N(f + 256 - a) <= 511 from a's and f's ranges, and NonzeroInterval
+    # (j = 0) gives f + 256 - a != 0, which enters the index.
+    s = PolySolver(VarTable(), declared=["a", "f"])
+    s.add_range("a", 0, 255, "ra")
+    s.add_range("f", 0, 255, "rf")
+    s.add_premise([["a", "-", "f"], "*", [["f", "+", 256], "-", "a"]], "c")
+    s.propagate()
+    a, f = s.table.var("a"), s.table.var("f")
+    ((e, _, entry),) = s._nonzero
+    assert e == {((f, 1),): 1, ((a, 1),): s.p - 1, (): 256}
+    assert rules(s, entry) == ("NonzeroInterval", ["Interval"]) and s.log[entry].data == {"j": 0}
+    (interval,) = s.log[entry].premises
+    assert s.log[interval].fact == IntRange(P.freeze(e), 1, 511)
+    assert set(s.log[interval].premises) == {s._domains[a].range_entry, s._domains[f].range_entry}
+    assert not s.log.holes(entry)
+
+
+def test_accept_by_cancel_has_no_hole():
+    # The caller's f = a: rule NZ proves f - a from the same premise, by
+    # Cancel with the index entry f + 256 - a != 0. Accept stores f - a = 0
+    # with that derivation, which rests on the caller's facts only.
+    s = PolySolver(VarTable(), declared=["a", "f"])
+    s.add_range("a", 0, 255, "ra")
+    s.add_range("f", 0, 255, "rf")
+    s.add_premise([["a", "-", "f"], "*", [["f", "+", 256], "-", "a"]], "c")
+    (v,) = s.add_solved_all([("f", "a", "h:f")])
+    assert isinstance(v, Implied) and v.rule == "nonzero-factor"
+    entry = s._solved_entry[s.table.var("f")]
+    assert not s.log.holes(entry)
+    assert {"Interval", "NonzeroInterval", "Cancel"} <= reached(s, entry)
+    assert {s.log[j].rule for j in s.log.leaves(entry)} == {"Input"}
+
+
+def test_a_scaled_index_entry_goes_through_nonzero_mul():
+    # f = 2^-1 x - y + 300 with x, y in [0, 255]: f's own interval holds
+    # multiples of p, as 2^-1 is about -p/2, but 2f = x - 2y + 600 lies in
+    # [90, 855]. Interval and NonzeroInterval give 2f != 0, and NonzeroMul
+    # by 2^-1 (NonzeroConst) gives f != 0.
+    s = PolySolver(VarTable(), declared=["x", "y", "z", "w"])
+    s.add_range("x", 0, 255, "rx")
+    s.add_range("y", 0, 255, "ry")
+    half = (s.p + 1) // 2
+    f = [[[half, "*", "x"], "-", "y"], "+", 300]
+    s.add_premise([["z", "-", "w"], "*", f], "c")
+    s.propagate()
+    ((e, _, entry),) = s._nonzero
+    assert rules(s, entry) == ("NonzeroMul", ["NonzeroConst", "NonzeroInterval"])
+    const, scaled = s.log[entry].premises
+    assert s.log[const].fact == NonZero(((((), half),)))
+    (interval,) = s.log[scaled].premises
+    assert s.log[interval].fact.L == 90 and s.log[interval].fact.H == 855
+    assert s.log[entry].fact == NonZero(P.freeze(e)) and not s.log.holes(entry)
+
+
+def test_accept_by_nowrap_has_no_hole_and_checkable_data():
+    # x + y^2 = 0 with x, y in [0, 100]: as integers 0 <= x + y^2 <= 10,100 < p,
+    # so x = 0 and y = 0 (NoWrap). Rule S' would pin them; with it off, the
+    # caller's x = 0, or y = 0, is accepted by NoWrap instead (one at a
+    # time: once one is 0, rule D pins the other).
+    for name, t in (("x", 0), ("y", 1)):
+        s = PolySolver(VarTable(), declared=["x", "y"], nowrap_pins=False)
+        s.add_range("x", 0, 100, "rx")
+        s.add_range("y", 0, 100, "ry")
+        s.add_premise(["x", "+", ["y", "*", "y"]], "c")
+        x, y = s.table.var("x"), s.table.var("y")
+        (v,) = s.add_solved_all([(name, 0, f"h:{name}")])
+        assert v.rule == "nowrap-split"
+        entry = s._solved_entry[s.table.var(name)]
+        assert not s.log.holes(entry)
+        (nowrap,) = (j for j in s.log.reach(entry) if s.log[j].rule == "NoWrap")
+        n = s.log[nowrap]
+        # e = 1 * x + 1 * y^2, G = 1, and T is x (0) or y (1).
+        assert n.data == {"c": (1,), "d": (1,), "T": t, "G": Polynomial((((), 1),)), "bound": 10_100}
+        premise, range_x, interval_y = n.premises
+        assert s.log[premise].rule == "Input"
+        assert s.log[range_x].fact == Range(((((x, 1),), 1),), 0, 100)
+        assert rules(s, interval_y) == ("Interval", ["Meet"])
+        assert s.log[interval_y].premises == (s._domains[y].range_entry,)
+        iv = s.log[interval_y].fact
+        assert iv == IntRange(((((y, 1),), 1),), 0, 100)
+        # The bound, from the premises: c * hi + d * max(L^2, H^2) < p.
+        assert 1 * s.log[range_x].fact.hi + 1 * max(iv.L**2, iv.H**2) == n.data["bound"] < s.p
+        assert s.log[entry].fact == EqZero(P.freeze(P.var_poly(s.table.var(name))))
+
+
+def test_answers_by_nowrap_and_by_sum_have_proofs():
+    # Rule S answers x = 0 from x + y^2 = 0; rule L answers g * (a + b) from
+    # g * a = 0 and g * b = 0, by SumSplit.
+    s = PolySolver(VarTable(), declared=["x", "y", "g", "a", "b"], nowrap_pins=False)
+    s.add_range("x", 0, 100, "rx")
+    s.add_range("y", 0, 100, "ry")
+    s.add_premise(["x", "+", ["y", "*", "y"]], "c")
+    s.add_premise(["g", "*", "a"], "ga")
+    s.add_premise(["g", "*", "b"], "gb")
+    by_s = s.implies([3, "*", "x"])
+    by_l = s.implies(["g", "*", ["a", "-", "b"]])
+    assert (by_s.rule, by_l.rule) == ("nowrap-split", "sum")
+    for v in (by_s, by_l):
+        assert not s.log.holes(s.proof_of(v))
+    assert "NoWrap" in reached(s, s.proof_of(by_s))
+    split = [j for j in s.log.reach(s.proof_of(by_l)) if s.log[j].rule == "SumSplit"]
+    assert len(split) == 1 and len(s.log[split[0]].premises) == 2
+
+
+def test_an_index_entry_is_read_under_the_solved_equations():
+    # f + 256 - a enters the index; then a - 5 = 0 pins a. The query c - f
+    # from (c - f)(f + 251) = 0 cancels f + 251, which is the index entry
+    # read under a := 5: a Rewrite of it by a's equation.
+    s = PolySolver(VarTable(), declared=["a", "b", "c", "f"])
+    s.add_range("a", 0, 255, "ra")
+    s.add_range("f", 0, 255, "rf")
+    s.add_premise([["b", "-", "f"], "*", [["f", "+", 256], "-", "a"]], "c1")
+    s.propagate()
+    ((_, _, indexed),) = s._nonzero
+    s.add_premise(["a", "-", 5], "pin")
+    s.add_premise([["c", "-", "f"], "*", ["f", "+", 251]], "c2")
+    s.propagate()
+    v = s.implies(["c", "-", "f"])
+    assert v.rule == "nonzero-factor"
+    proof = s.proof_of(v)
+    assert not s.log.holes(proof)
+    (cancel,) = (j for j in s.log.reach(proof) if s.log[j].rule == "Cancel")
+    nonzero = s.log[s.log[cancel].premises[1]]
+    assert nonzero.rule == "Rewrite" and nonzero.premises == (s._solved_entry[s.table.var("a")], indexed)
+    assert nonzero.fact == NonZero(P.freeze({((s.table.var("f"), 1),): 1, (): 251}))
