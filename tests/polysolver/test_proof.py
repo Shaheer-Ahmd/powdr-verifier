@@ -4,11 +4,14 @@ import pytest
 
 from src.polysolver import poly as P
 from src.polysolver.proof import (
+    RULES,
     Bottom,
     EqZero,
     InDomain,
     Log,
     NonZero,
+    Range,
+    Variable,
 )
 
 p = 2013265921
@@ -51,19 +54,36 @@ def test_unknown_rule_or_premise_is_refused():
         log.derive("Pin", EqZero(poly((1, X))), (42,))
 
 
-def test_combined_steps_are_rules():
+def test_the_rules_are_the_calculus_s():
+    assert len(RULES) == 43
+    assert {"FullRange", "NonzeroConst", "ExFalso", "NonzeroInterval", "IntBound"} <= RULES
     log = Log()
-    d = log.leaf("Input", InDomain(poly((1, X)), 0, 255), tag="r")
+    d = log.leaf("Input", Range(poly((1, X)), 0, 255), tag="r")
     g = poly((1, X), (256, None))
-    assert log.derive("NonzeroInterval", NonZero(g), (d,), ival=(256, 511)) in log
+    assert log.derive("NonzeroInterval", NonZero(g), (d,), j=0) in log
+    for gone in ("NonzeroRange", "Empty", "IntBoundOpen", "MatchNonzero"):
+        with pytest.raises(ValueError):
+            log.derive(gone, Bottom(), (d,))
+
+
+def test_a_rewrite_reads_one_equation_and_one_fact():
+    log = Log()
+    eq = log.leaf("Input", EqZero(poly((1, X), (-1, Y))), tag="x = y")
+    d = log.leaf("Input", Range(poly((1, X)), 0, 255), tag="r")
+    on_y = log.derive("Rewrite", Range(poly((1, Y)), 0, 255), (eq, d), x=Variable(X))
+    assert log[on_y].premises == (eq, d)
+    with pytest.raises(ValueError):
+        log.derive("Rewrite", Range(poly((1, Y)), 0, 255), (eq, eq, d), x=Variable(X))
+    with pytest.raises(ValueError):
+        log.derive("Rewrite", Range(poly((1, Y)), 0, 255), (d,), x=Variable(X))
 
 
 def test_fork_reads_its_parent_and_is_scoped_by_its_assumption():
     log = Log()
     x = log.leaf("Input", InDomain(poly((1, X)), 0, 1), tag="r")
     fork = log.child()
-    psi = fork.leaf("Assume", EqZero(poly((1, X))), tag="assume x = 0")
-    z = fork.derive("Rewrite", InDomain(poly((1, X)), 0, 0), (psi, x))
+    psi = fork.leaf("Assume", EqZero(poly((1, X), (-1, Y))), tag="assume x = y")
+    z = fork.derive("Rewrite", InDomain(poly((1, Y)), 0, 1), (psi, x), x=Variable(X))
     assert fork.scope(z) == {psi} and fork.leaves(z) == {psi, x}
     assert z not in log and x in fork
     # Ids come from one counter: a later parent entry never reuses a fork's id.

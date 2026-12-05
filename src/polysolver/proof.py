@@ -8,9 +8,10 @@ points at it, so a fact a rule read stays in the log after the record has
 moved on. A certificate is the part of the log that an answer's entry
 reaches.
 
-Rules carry the names of the rule calculus: RULES are its rules, and
-COMBINED are the steps the solver takes as one, each a sound chain of
-RULES. A leaf is an entry that no rule concludes:
+Rules carry the names of the rule calculus: RULES are its rules, and each
+entry is one application of one of them. A Rewrite reads one equation
+x - t = 0, first, and the fact it rewrites; several equations make a chain
+of Rewrites, one for each. A leaf is an entry that no rule concludes:
 - Input: one of the caller's facts, with the caller's tag;
 - Name: r - e = 0 for an internal name r of e; every model extends by r := e;
 - Def: a query's definition of a variable;
@@ -41,12 +42,14 @@ FrozenPoly = tuple  # a polynomial as poly.freeze gives it: ((monomial, coeff), 
 
 @dataclass(frozen=True, slots=True)
 class Written:
-    """An expression as the caller wrote it (expr.Expr), the caller's own object.
+    """An expression over names (expr.Expr), not expanded.
 
     A caller's fact is kept as written: the solver expands a premise only
     when a query first needs it, and some never are. It is not copied: the
     solver keeps the same object for the premise, and relies on it not
-    changing either way.
+    changing either way. A step of a chain of Rewrites between a written
+    fact and its expansion holds the written expression with some of its
+    variables replaced by expressions of their values.
     """
 
     expr: object
@@ -74,6 +77,37 @@ class NonZero:
     """e != 0."""
 
     e: Term
+
+
+@dataclass(frozen=True, slots=True)
+class Range:
+    """lo <= [[e]] <= hi: a range. [[e]] is e's value as an integer in [0, p)."""
+
+    e: Term
+    lo: int
+    hi: int
+
+
+@dataclass(frozen=True, slots=True)
+class InSet:
+    """[[e]] in ``values``: a finite set."""
+
+    e: Term
+    values: frozenset[int]
+
+
+@dataclass(frozen=True, slots=True)
+class IntRange:
+    """L <= N(e) <= H: an integer range, for an affine e.
+
+    N(e) is e's integer value: w_0 + sum w_i * [[x_i]], each w_i the signed
+    value (in (-p/2, p/2)) of e's coefficient as written. N(e) = 0 is
+    IntRange(e, 0, 0).
+    """
+
+    e: FrozenPoly
+    L: int
+    H: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,14 +163,17 @@ class CaseDef:
     b: FrozenPoly
 
 
-Fact = EqZero | NonZero | InDomain | OneHot | Gated | AnyOf | Bottom | CaseDef
+Fact = (
+    EqZero | NonZero | Range | InSet | IntRange | InDomain
+    | OneHot | Gated | AnyOf | Bottom | CaseDef
+)
 
 
 @dataclass(frozen=True, slots=True)
-class Vars:
-    """Variables in an entry's data, so a certificate can number them as it numbers its polynomials."""
+class Variable:
+    """A variable in an entry's data, so a certificate can number it as it numbers its polynomials."""
 
-    vs: tuple[Var, ...]
+    v: Var
 
 
 # ------------------------------------------------------------ rules
@@ -148,27 +185,44 @@ RULES = frozenset(
         "Match",
         "SumSplit",
         "Rewrite",
-        # ranges
+        # ranges and finite sets
+        "FullRange",
         "Weaken",
+        "Hull",
+        "Enumerate",
         "Meet",
+        "MeetSet",
+        "Filter",
         "Pin",
         "Invert",
         "ExcludeRoot",
-        "NonzeroRange",
+        "ExcludeLow",
+        "ExcludeHigh",
         "OpenGate",
         # definitions
         "CaseZero",
         "CaseNonzero",
+        "Define",
         # disjunction and contradiction
         "AnyOf",
-        "Empty",
+        "ExFalso",
+        "EmptySet",
+        "EmptyRange",
         "Conflict",
         # no zero divisors
+        "NonzeroConst",
+        "NonzeroMul",
         "Cancel",
         "Roots",
         "UnitCancel",
-        # no wrap
+        # integer values
         "Interval",
+        "IntervalGroup",
+        "ExactZero",
+        "Reduce",
+        "NonzeroInterval",
+        "IntBound",
+        "IntBoundGroup",
         "NoWrap",
         "OneHotSum",
         # case cover
@@ -178,7 +232,6 @@ RULES = frozenset(
         "OneHotLast",
     }
 )
-COMBINED = frozenset({"NonzeroInterval", "IntBound", "IntBoundGroup", "IntBoundOpen"})
 LEAVES = frozenset({"Input", "Name", "Def", "Assume", "Hole"})
 # Leaves that limit where an entry holds: a query's definitions, a case's assumption.
 SCOPED = frozenset({"Def", "Assume"})
@@ -190,19 +243,20 @@ _NO_DATA: dict = {}  # the data of every entry that has none: shared, never chan
 class Entry:
     """One step: ``rule`` concludes ``fact`` from the entries ``premises``.
 
-    ``data`` holds what the side condition needs and is costly to find again
-    (a factorization, a scaling factor, the cases), and for a leaf what
-    names it. It is never changed after the entry is made.
+    ``data`` is the witness that makes checking the step a computation (the
+    variable a Rewrite replaces, a factorization, a scaling factor, the
+    cases), and for a leaf what names it. It is never changed after the
+    entry is made.
     """
 
     rule: str
     fact: Fact
-    # In the order the rule lists them. Rewrite: the fact rewritten first,
-    # then the equations it is rewritten by; its data "replace" (Vars)
-    # names, for each equation, the variable x it replaces: the equation is
-    # c * (x - t) = 0 with x not in t, and the conclusion is the first
-    # premise with an expression e replaced by an e' such that e and e'
-    # agree once every such x is replaced by its t.
+    # In the order the rule lists them. Rewrite: the equation x - t = 0
+    # first (x not in t, and x's coefficient 1), then the fact phi it
+    # rewrites; its data "x" (a Variable) is x. The conclusion phi' is a
+    # fact of phi's kind that agrees with phi once x is replaced by t in
+    # both: phi' may be phi with x replaced by t, or phi with t written
+    # back as x.
     premises: tuple[int, ...] = ()
     data: dict = field(default_factory=dict)
 
@@ -226,9 +280,11 @@ class Log:
 
     def derive(self, rule: str, fact: Fact, premises: Iterable[int] = (), **data) -> int:
         """Add the step ``rule`` from ``premises`` to ``fact``; its id."""
-        if rule not in RULES and rule not in COMBINED:
+        if rule not in RULES:
             raise ValueError(f"not a rule: {rule!r}")
         premises = tuple(premises)
+        if rule == "Rewrite" and len(premises) != 2:
+            raise ValueError(f"Rewrite reads one equation and one fact, not {len(premises)} premises")
         for i in premises:
             self[i]  # a premise must be an entry this log can read
         return self._add(Entry(rule, fact, premises, data or _NO_DATA))

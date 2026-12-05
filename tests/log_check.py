@@ -3,14 +3,30 @@
 Every record must point at a log entry whose fact is what the record holds.
 Its leaves must be the caller's facts (Input), internal names (Name) or
 rules not converted yet (Hole), and inside a fork also the fork's
-assumptions (Assume); never a query's definitions (Def). An answer of
-implies must have, as its proof's fact, the goal exactly as asked.
+assumptions (Assume); never a query's definitions (Def). Every Rewrite must
+be one: one equation x - t = 0, then the fact it rewrites, and a conclusion
+that agrees with that fact once x is replaced by t. An answer of implies
+must have, as its proof's fact, the goal exactly as asked.
 """
 
 from __future__ import annotations
 
 from src.polysolver import poly as P
-from src.polysolver.proof import EqZero, Gated, InDomain, NonZero, OneHot, Written
+from src.polysolver.proof import (
+    EqZero,
+    Gated,
+    InDomain,
+    InSet,
+    NonZero,
+    OneHot,
+    Range,
+    Variable,
+    Written,
+)
+
+# A bound on the terms of the polynomials a Rewrite is checked with: far above
+# what any test's facts reach, so that the check never gives up.
+_CHECK_LIMIT = 1 << 20
 
 
 def check_log(s) -> None:
@@ -46,8 +62,52 @@ def check_log(s) -> None:
     for gr in s._gated:
         check(gr.entry, Gated(Written.of(gr.gate), Written.of(gr.e), gr.lo, gr.hi), f"gated {gr.tag}")
     for i, e in log._entries.items():
-        if e.rule == "Rewrite":  # one replaced variable for each equation premise
-            assert len(e.data["replace"].vs) == len(e.premises) - 1, f"Rewrite {i}: {e.data}"
+        if e.rule == "Rewrite":
+            check_rewrite(s, i)
+
+
+def check_rewrite(s, i: int) -> None:
+    """Entry i is one Rewrite: from x - t = 0 and phi, a phi' with phi[x := t] = phi'[x := t]."""
+    log = s.log
+    e = log[i]
+    assert len(e.premises) == 2, f"Rewrite {i}: {len(e.premises)} premises"
+    eq, phi = (log[j].fact for j in e.premises)
+    assert isinstance(eq, EqZero), f"Rewrite {i}: its first premise is {eq}"
+    assert isinstance(e.data.get("x"), Variable), f"Rewrite {i}: data {e.data}"
+    x = e.data["x"].v
+    t = P.add(P.var_poly(x), _expand(s, eq.e), s.p, -1)
+    assert x not in P.variables_of(t), f"Rewrite {i}: {eq} is not x - t with x's coefficient 1"
+
+    def at_t(term) -> P.Poly:
+        return P.substitute(_expand(s, term), lambda v: t if v == x else None, s.p, _CHECK_LIMIT)
+
+    before, after = _shape(phi), _shape(e.fact)
+    assert before[0] == after[0], f"Rewrite {i}: {phi} and {e.fact} differ in more than polynomials"
+    for a, b in zip(before[1], after[1], strict=True):
+        assert at_t(a) == at_t(b), f"Rewrite {i}: {phi} and {e.fact} differ with x := t"
+
+
+def _expand(s, term) -> P.Poly:
+    """A fact's polynomial, expanded: as written, a name is its variable, an inverse's too."""
+    if isinstance(term, Written):
+        names = s.table._ids  # the caller's names, and the solver's own
+        return P.expand(term.expr, lambda n: P.var_poly(names[n]), s.p, _CHECK_LIMIT)
+    return dict(term)
+
+
+def _shape(fact) -> tuple[tuple, list]:
+    """A fact a Rewrite may read: what is not a polynomial, and its polynomials."""
+    if isinstance(fact, (EqZero, NonZero)):
+        return (type(fact),), [fact.e]
+    if isinstance(fact, InDomain):
+        return (InDomain, fact.lo, fact.hi, fact.values), [fact.e]
+    if isinstance(fact, Range):
+        return (Range, fact.lo, fact.hi), [fact.e]
+    if isinstance(fact, InSet):
+        return (InSet, fact.values), [fact.e]
+    if isinstance(fact, Gated):
+        return (Gated, fact.lo, fact.hi), [fact.g, fact.e]
+    raise AssertionError(f"Rewrite reads {fact}")
 
 
 def check_answer(s, q, verdict) -> None:

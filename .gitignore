@@ -18,3 +18,6 @@ rust-cprofile-*.svg
 # Local correctness check for PolySolver rules (not part of the repo)
 lean/
 src/polysolver/LOGIC.md
+
+# Built from LOGICAL-FORMULATION.typ (typst compile); not tracked
+src/polysolver/LOGICAL-FORMULATION.pdf

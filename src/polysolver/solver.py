@@ -302,7 +302,17 @@ from .certificate import encode as encode_certificate
 from .defs import NO_DEFS, Cond, Defs, Expanded, InvalidDefs, Opaque, Quotient
 from .enumeration import AllPass, Found, GaveUp, NoSolution, find_case, fixed_values
 from .expr import Expr, product_factors, sum_terms, variables
-from .proof import EqZero, Fact, Gated, InDomain, Log, NonZero, OneHot, Vars, Written
+from .proof import (
+    EqZero,
+    Fact,
+    Gated,
+    InDomain,
+    Log,
+    NonZero,
+    OneHot,
+    Variable,
+    Written,
+)
 from .table import Var, VarTable
 
 BABYBEAR = 2013265921
@@ -336,6 +346,23 @@ _VAR_TERMS: dict[Var, tuple] = {}
 def _signed(c: int, p: int) -> int:
     """The integer in (-p/2, p/2) congruent to the field value ``c``."""
     return c - p if c > p // 2 else c
+
+
+def _replace_name(e: Expr, name: str, by: Expr) -> Expr:
+    """``e`` with each occurrence of the variable ``name`` replaced by ``by``.
+
+    The parts of e without ``name`` are shared, not copied; e itself comes
+    back if it has none.
+    """
+    if isinstance(e, str):
+        return by if e == name else e
+    if isinstance(e, list):
+        if len(e) == 2:  # ["-", a]
+            a = _replace_name(e[1], name, by)
+            return e if a is e[1] else ["-", a]
+        a, b = _replace_name(e[0], name, by), _replace_name(e[2], name, by)
+        return e if a is e[0] and b is e[2] else [a, e[1], b]
+    return e
 
 
 class UndefinedVariable(LookupError):
@@ -591,6 +618,8 @@ class _PendingProof:
 
     It keeps the proof of q's key k, and lead, with q's expansion being
     lead * k (lead = 0: it expands to 0), not the expansion itself.
+    ``solved`` holds (x, the log entry for x - t = 0, t) for each solved
+    variable q reaches, as they were when q was answered.
     """
 
     __slots__ = ("defs", "entry", "k", "key_proof", "lead", "q", "solved", "solver", "used")
@@ -609,15 +638,20 @@ class _PendingProof:
         s = self.solver
         goal = EqZero(Written.of(self.q))
         defined = [s._var(n) for n in self.used]
-        solved = sorted(self.solved)
-        if not defined and not solved:
+        if not defined and not self.solved:
             if not self.lead:
                 return s.log.derive("Zero", goal)
             return s.log.derive("Match", goal, (self.key_proof,), c=self.lead)
-        eqs = [s._def_entry(self.defs, f) for f in defined] + [e for _, e in solved]
-        replaced = Vars((*defined, *(v for v, _ in solved)))
+        # q, with the definitions put in and then the solved values, expands
+        # to lead * k. Rewrites undo that one variable at a time, the last
+        # replaced first: the j-th fact back has x_1, ..., x_j replaced.
+        eqs = [(f, s._def_entry(self.defs, f), self.defs.polys[f]) for f in defined]
+        eqs += sorted(self.solved, key=lambda e: e[0])
+        between = s._written_steps(self.q, [(x, t) for x, _, t in eqs[:-1]])
+        facts = [goal, *(EqZero(Written(e)) for e in between)]
         at = s._match_key(self.key_proof, self.k, self.lead)
-        return s.log.derive("Rewrite", goal, (at, *eqs), replace=replaced)
+        steps = [((x, eq), facts[j]) for j, (x, eq, _) in reversed(list(enumerate(eqs)))]
+        return s._rewrite_chain(at, steps)
 
 
 class PolySolver:
@@ -865,10 +899,8 @@ class PolySolver:
         name = f"#range:{tag}"
         given = self.log.leaf("Input", InDomain(Written.of(e), lo, hi), tag=tag)
         r, named = self._declare_name(name, e, tag)
-        # e in [lo, hi] and r - e = 0 give r in [lo, hi].
-        moved = self.log.derive(
-            "Rewrite", InDomain(self._var_term(r), lo, hi), (given, named), replace=Vars((r,))
-        )
+        # r - e = 0 and e in [lo, hi] give r in [lo, hi].
+        moved = self._rewrite_chain(given, [((r, named), InDomain(self._var_term(r), lo, hi))])
         self._add_range(r, lo, hi, tag, moved)
         return name
 
@@ -944,6 +976,29 @@ class PolySolver:
         if site is None:
             site = sys._getframe(2).f_code.co_name
         return self.log.hole(fact, site, tags)
+
+    def _rewrite_chain(self, entry: int, steps: Iterable[tuple[tuple[Var, int], Fact]]) -> int:
+        """A chain of Rewrites from ``entry``; the log entry for its last fact.
+
+        Each step is ((x, the log entry for x - t = 0), the fact it
+        concludes): Rewrite of the fact so far by that one equation.
+        Returns ``entry`` if there are no steps.
+        """
+        for (x, eq), fact in steps:
+            entry = self.log.derive("Rewrite", fact, (eq, entry), x=Variable(x))
+        return entry
+
+    def _written_steps(self, e: Expr, values: Iterable[tuple[Var, P.Poly]]) -> list[Expr]:
+        """``e`` with the variables of ``values`` replaced by their values, one more each time.
+
+        ``values`` holds (x_j, t_j) pairs; the j-th expression has x_1, ...,
+        x_j replaced, each t_j written out over names. Nothing is expanded.
+        """
+        out = []
+        for x, t in values:
+            e = _replace_name(e, self.table.name(x), self._poly_expr(t))
+            out.append(e)
+        return out
 
     def add_solved(self, x: str, t: Expr, tag: str) -> Verdict:
         """add_solved_all with the one equation ``x = t``."""
@@ -1099,7 +1154,7 @@ class PolySolver:
         or x. If rhs has variables, rule RT then carries x's domain over to
         rhs. ``entry`` is the log entry for x - rhs = 0; without one, a Hole
         is made for it, named after the caller. A value rewritten by x's gets
-        a Rewrite entry from its own and x's.
+        a Rewrite entry from x's equation and its own.
         """
         # Taken before x is replaced: afterwards _occurs_in no longer lists it.
         again = self._coi_premise_ids(xv)
@@ -1118,8 +1173,8 @@ class PolySolver:
             if value != self._solved[y]:
                 self._solved_tag[y] = tuple(dict.fromkeys((*self._solved_tag[y], *tags)))
                 fact = EqZero(self._minus(y, value))
-                self._solved_entry[y] = self.log.derive(
-                    "Rewrite", fact, (self._solved_entry[y], entry), replace=Vars((xv,))
+                self._solved_entry[y] = self._rewrite_chain(
+                    self._solved_entry[y], [((xv, entry), fact)]
                 )
             self._solved[y] = value
             for v in P.variables_of(value):
@@ -1166,11 +1221,9 @@ class PolySolver:
                 lo, hi, values = moved
 
                 def carried() -> int:
-                    # x in D and x - t = 0 give t in D; t = a*y + b gives y's set.
+                    # x - t = 0 and x in D give t in D; t = a*y + b gives y's set.
                     on_t = InDomain(P.freeze(t), d.lo, d.hi, d.values)
-                    on_t = self.log.derive(
-                        "Rewrite", on_t, (d.entry, self._solved_entry[x]), replace=Vars((x,))
-                    )
+                    on_t = self._rewrite_chain(d.entry, [((x, self._solved_entry[x]), on_t)])
                     fact = self._domain_fact(y, lo, hi, values)
                     return self.log.derive("Invert", fact, (on_t,), a=a, b=b)
 
@@ -1188,10 +1241,12 @@ class PolySolver:
         self._add_premise([name, "-", self._poly_expr(t)], name, entry=named)
 
         def carried() -> int:
-            # x in D, x - t = 0 and r - t = 0 give r in D.
-            fact = self._domain_fact(r, d.lo, d.hi, d.values)
-            eqs = (self._solved_entry[x], named)
-            return self.log.derive("Rewrite", fact, (d.entry, *eqs), replace=Vars((x, r)))
+            # x - t = 0 turns x in D into t in D, and r - t = 0 turns that into r in D.
+            steps = [
+                ((x, self._solved_entry[x]), InDomain(P.freeze(t), d.lo, d.hi, d.values)),
+                ((r, named), self._domain_fact(r, d.lo, d.hi, d.values)),
+            ]
+            return self._rewrite_chain(d.entry, steps)
 
         # A pin waits in _new_pins for the caller's _substitute_pins.
         self._narrow_domain(r, d.lo, d.hi, why, d.values, entry=carried)
@@ -1962,9 +2017,11 @@ class PolySolver:
         """The log entry for premise i as it reads now: e = 0 under the solved equations.
 
         The premise's own entry if none of its variables is solved (its
-        written form expands to the reading); else Rewrite of it by their
-        equations. For a premise whose key is computed; cached until the
-        solved equations change.
+        written form expands to the reading); else a chain of Rewrites from
+        it, one for each solved variable x_j it mentions: the j-th step
+        concludes e with x_1, ..., x_j replaced by their values, written
+        out, and the last the reading, expanded. For a premise whose key is
+        computed; cached until the solved equations change.
         """
         prem = self._drop_stale(self._premises[i])
         if prem.reading is None:
@@ -1974,10 +2031,11 @@ class PolySolver:
             else:
                 k = self._premise_key(i)
                 fact = EqZero(tuple((m, c * prem.lead % self.p) for m, c in k))
-                eqs = [self._solved_entry[v] for v in solved]
-                prem.reading = self.log.derive(
-                    "Rewrite", fact, (prem.entry, *eqs), replace=Vars(tuple(solved))
-                )
+                values = [(v, self._solved[v]) for v in solved]
+                facts = [EqZero(Written(e)) for e in self._written_steps(prem.expr, values[:-1])]
+                facts.append(fact)
+                eqs = [(v, self._solved_entry[v]) for v in solved]
+                prem.reading = self._rewrite_chain(prem.entry, zip(eqs, facts, strict=True))
         return prem.reading
 
     def _key_proof(self, i: int) -> int:
@@ -2025,13 +2083,13 @@ class PolySolver:
         """From ``proof``, of the key of q's expansion a, the proof of q = 0 as asked: pending.
 
         q expands to a by the query's definitions and the solved equations
-        of the variables it reaches: Rewrite by those, after Match to a = 0.
-        With neither, q itself expands to a: one Match (or Zero, for a = 0).
-        Most answers are never certified, so the entries are made only when
-        proof_of asks; the equations' entries are taken now, as later ones
-        may rewrite them.
+        of the variables it reaches: after Match to a = 0, one Rewrite by
+        each of those. With neither, q itself expands to a: one Match (or
+        Zero, for a = 0). Most answers are never certified, so the entries
+        are made only when proof_of asks; the equations' entries and values
+        are taken now, as later ones may rewrite them.
         """
-        solved = [(v, self._solved_entry[v]) for v in qvars if v in self._solved]
+        solved = [(v, self._solved_entry[v], self._solved[v]) for v in qvars if v in self._solved]
         lead = a[k[0][0]] if a else 0  # a is lead * k: a itself need not be kept
         return _PendingProof(self, proof, q, k, lead, used, defs, solved)
 

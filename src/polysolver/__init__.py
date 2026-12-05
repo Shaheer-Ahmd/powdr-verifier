@@ -25,10 +25,10 @@ from .witness import find_uniform_witness, find_witness
 __all__ = [
     "BABYBEAR",
     "COND_CAP",
+    "NO_DEFS",
     "AnyOf",
     "Bounded",
     "Cond",
-    "NO_DEFS",
     "Defs",
     "Expr",
     "Goal",
