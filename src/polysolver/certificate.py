@@ -33,8 +33,10 @@ proof entry. Format, version 2:
                                                          g != 0 => lo <= [[e]] <= hi
          | {"kind": "anyof", "options": [[fact, ...], ...]}
          | {"kind": "bottom"}
-         | {"kind": "case", "f": i, "c": term, "a": term, "b": term}
+         | {"kind": "case", "f": i, "c": term, "a": branch, "b": branch}
                                                          f := (c = 0 ? a : b)
+    branch = term | {"c": term, "a": branch, "b": branch}
+                                                         a polynomial, or (c = 0 ? a : b)
     term = poly | {"written": expr}                      expanded, or an expression over names
     poly = [[coeff, [[i, exp], ...]], ...]               coeff * prod x_i^exp, summed
 
@@ -48,7 +50,21 @@ holds the witness that makes checking a step a computation, and for a leaf
 what names it: "tag" (Input, Name, Def, Assume), or "site" and "tags"
 (Hole). Variables in data are indices into "variables", and polynomials
 are written as in facts. Premises are in the order the rule lists them.
+A Def leaf is one of the query's definitions: f - t = 0 for f := t, or a
+"case" fact for a Case. f := n/d is the Case (d = 0 ? 0 : n * inv / c),
+with c the coefficient of d's term that a zero key makes 1, and inv the
+variable that "inverses" gives as the inverse of d / c. An Assume leaf is
+a case's assumption; Split discharges it, and it holds nowhere else.
 The data of each rule the solver records so far:
+- Split: "discharges": [id_0, id_1], the Assume leaves c = 0 and c != 0
+  (one polynomial c), one per premise in that order: premise i, of the
+  conclusion's fact, may rest on leaf id_i, which the Split discharges.
+  Both leaves are listed among the entries, whether or not a premise
+  reaches its own;
+- UnitCancel: "inverses": [i, ...], the variable whose inverse each d != 0
+  premise's polynomial d is ("inverses" above), in order, and
+  "cofactors": [h, ...], one per d: with q the conclusion's polynomial and
+  q' the last premise's, (prod d)*q - q' = sum h*(d*i - 1);
 - Rewrite: "x": i, the variable that the first premise, x - t = 0,
   replaces; the second premise and the conclusion agree once x is
   replaced by t in both;
@@ -86,17 +102,21 @@ The data of each rule the solver records so far:
   member has w_i != -c0;
 - Zero, FullRange, Weaken, Hull, Enumerate, Meet, MeetSet, Filter, Pin,
   SumSplit, NonzeroConst, NonzeroMul, Cancel, ExactZero, OneHotSum,
-  OneHotLast, ExcludeRoot, ExcludeLow, ExcludeHigh, OpenGate: none, as each is
-  checked from the premises' and the conclusion's polynomials (SumSplit:
-  the conclusion's is the sum of the premises'; NonzeroMul: the product;
-  Cancel: the first premise's is the conclusion's times the second's;
-  ExactZero: the two premises' are equal once expanded; OneHotSum: the
-  first premise's is the sum of the onehot conclusion's members minus 1,
-  and a range 0 <= x_i <= 1 follows for each, in order; OneHotLast: a
-  set {0} follows the onehot premise for each member but the
-  conclusion's, in order; Exclude*: the first premise's is x - v;
-  OpenGate: the gated premise's g is the second premise's, and the
-  conclusion is its range of e).
+  OneHotLast, ExcludeRoot, ExcludeLow, ExcludeHigh, OpenGate, CaseZero,
+  CaseNonzero, Conflict, ExFalso: none, as each is checked from the
+  premises' and the conclusion's polynomials (SumSplit: the conclusion's
+  is the sum of the premises'; NonzeroMul: the product; Cancel: the first
+  premise's is the conclusion's times the second's; ExactZero: the two
+  premises' are equal once expanded; OneHotSum: the first premise's is the
+  sum of the onehot conclusion's members minus 1, and a range
+  0 <= x_i <= 1 follows for each, in order; OneHotLast: a set {0} follows
+  the onehot premise for each member but the conclusion's, in order;
+  Exclude*: the first premise's is x - v; OpenGate: the gated premise's g
+  is the second premise's, and the conclusion is its range of e;
+  CaseZero: the case premise f := (c = 0 ? a : b), then c = 0, concludes
+  f - a = 0 for a polynomial a, else the case fact of f := a; CaseNonzero
+  likewise with c != 0 and b; Conflict: e != 0, then e = 0, concludes
+  bottom; ExFalso: bottom concludes any fact).
 An answer with "proof": null was not proved, or its rules do not record
 their steps yet; one whose proof rests on a Hole is incomplete.
 """
@@ -109,6 +129,7 @@ from .poly import freeze
 from .proof import (
     AnyOf,
     Bottom,
+    Case,
     CaseDef,
     EqZero,
     Fact,
@@ -147,6 +168,8 @@ def encode(
     for _, _, root in answers:
         if root is not None:
             reached.update(log.reach(root))
+    # The Assume leaves a Split discharges, even one its premise does not reach.
+    reached.update(j for i in list(reached) for j in log[i].data.get("discharges", ()))
     index: dict[Var, int] = {}
     order: list[Var] = []  # the variables in index order
 
@@ -183,8 +206,13 @@ def encode(
         if isinstance(f, Bottom):
             return {"kind": "bottom"}
         if isinstance(f, CaseDef):
-            return {"kind": "case", "f": var(f.f), "c": term(f.c), "a": term(f.a), "b": term(f.b)}
+            return {"kind": "case", "f": var(f.f), "c": term(f.c), "a": branch(f.a), "b": branch(f.b)}
         raise TypeError(f"not a fact: {f!r}")
+
+    def branch(b) -> list | dict:
+        if isinstance(b, Case):
+            return {"c": term(b.c), "a": branch(b.a), "b": branch(b.b)}
+        return term(b)
 
     entries = []
     for i in sorted(reached):

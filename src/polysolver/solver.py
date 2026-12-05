@@ -153,15 +153,16 @@ Rules that answer a query, q rewritten under Sol and Defs, cheapest first:
   their sum, is 0.
 - I (conditional split): the goal mentions f := Cond(g, z, nz), which is z
   if g = 0 and nz otherwise. Each guard g is read in the solver at hand:
-  if g = 0 is implied, f is z; if g is a nonzero constant or in the
-  nonzero index, f is nz. If some guard is neither, every model has g = 0
-  or g != 0, so the goal is asked again in two forks, one with the premise
-  g = 0 and one with g in the nonzero index; Implied in both gives the
-  goal. A guard shared by several definitions is split on once, since the
-  fork decides it for all of them. The goal is split as a whole: an AnyOf
-  is decided per case, so its options may hold in different cases. At most
-  COND_CAP forks deep. If some e in the nonzero index has e = 0 implied,
-  the fork has no model, and the goal holds there ("trivial").
+  if the cheap check (N, S, NZ) proves g = 0, f is z; if g is a nonzero
+  constant or in the nonzero index, f is nz. If some guard is neither,
+  every model has g = 0 or g != 0, so the goal is asked again in two
+  forks, one with the premise g = 0 and one with g in the nonzero index;
+  Implied in both gives the goal. A guard shared by several definitions
+  is split on once, since the fork decides it for all of them. The goal
+  is split as a whole: an AnyOf is decided per case, so its options may
+  hold in different cases. At most COND_CAP forks deep. If some e in the
+  nonzero index has e = 0 implied, the fork has no model, and the goal
+  holds there ("trivial").
   A Quotient(n, d), which is n / d if d != 0 and 0 otherwise, is the Cond
   (d, 0, n * inv(d)) (make_defs), so rule I splits on its denominator.
 - U (unit cancel): q, rewritten under Sol and Defs, mentions an inverse
@@ -234,7 +235,14 @@ The contract that keeps each rule local:
 - The rules that answer a query give, with an Implied, the proof of its
   zero key = 0: rule N at once, rules S, NZ and L pending (_LazyProof),
   made from what they read only when the proof is asked for (proof_of,
-  certificate) or stored (an accepted equation's entry).
+  certificate) or stored (an accepted equation's entry). An answer of
+  implies is the proof of q = 0 as asked, pending too: rule U's rests on
+  UnitCancel, rule I's on CaseZero and CaseNonzero from the Case's Def
+  leaf (the definitions rule I resolved carry those proofs, _Resolved), on
+  Split over its two forks, or, in a fork with no model, on Conflict and
+  ExFalso. A fork's entries stay in its own log; Split makes those its
+  proof reaches entries of the parent's (Log.adopt), and discharges the
+  fork's Assume leaf.
 - _substitute is called only for pins (_substitute_pins) and for
   checked equations (_check_solved); for the latter it
   runs RT. An equation between several variables (a_i = b_i from a sum of
@@ -314,6 +322,9 @@ from .defs import NO_DEFS, Cond, Defs, Expanded, InvalidDefs, Opaque, Quotient
 from .enumeration import AllPass, Found, GaveUp, NoSolution, find_case, fixed_values
 from .expr import Expr, product_factors, sum_terms, variables
 from .proof import (
+    Bottom,
+    Case,
+    CaseDef,
     EqZero,
     Fact,
     Gated,
@@ -324,6 +335,7 @@ from .proof import (
     OneHot,
     Polynomial,
     Range,
+    Term,
     Variable,
     Written,
 )
@@ -358,6 +370,8 @@ _VAR_TERMS: dict[Var, tuple] = {}
 # The finite sets {0} and {1}: a variable known to be 0, or 1.
 _SET_0 = frozenset((0,))
 _SET_1 = frozenset((1,))
+# The rules of an Implied that the full check gives and the cheap check does not: L and QC.
+_FULL_CHECK_RULES = frozenset({"sum", "qc-split"})
 
 
 def _signed(c: int, p: int) -> int:
@@ -404,8 +418,9 @@ class Implied:
     chosen: tuple[str, ...] = ()
     # The id of the log entry (proof.Log) whose fact is the goal, or a
     # pending proof that PolySolver.proof_of makes (an answer of implies;
-    # the verdicts of rules S, NZ and L); None until the rules behind this
-    # verdict record their steps.
+    # the verdicts of rules S, NZ, L, U and I); None until the rules behind
+    # this verdict record their steps. A fork's verdict that it has no
+    # model (_nonzero_contradicted) carries the proof of bottom.
     proof: object = field(default=None, compare=False)
 
 
@@ -485,6 +500,22 @@ class _GuardNonzero(NamedTuple):
     """
 
     tags: tuple[str, ...]
+    read: _NonzeroRead | None  # g's entry of the nonzero index, read; None for a constant
+    values: tuple  # the solved values the entry was read under, as _read_under takes them
+
+
+@dataclass(frozen=True)
+class _Resolved(Defs):
+    """Definitions in which rule I resolved Case definitions to one of their branches.
+
+    They are ``source``'s, except that each f in ``derived`` is defined by
+    the branch its guard picked. ``derived`` maps f to its proof of f's new
+    definition (pending, _LazyProof): CaseZero or CaseNonzero from f's
+    definition in ``source``.
+    """
+
+    source: Defs = NO_DEFS
+    derived: dict = field(default_factory=dict)
 
 
 class _Domain(NamedTuple):
@@ -907,6 +938,7 @@ class PolySolver:
         self._nonzero_consts: dict[int, int] = {}  # c -> the entry for c != 0 (NonzeroConst)
         self._full_ranges: dict[Var, int] = {}  # v -> the entry for 0 <= v <= p - 1 (FullRange)
         self._i_depth = 0  # how many rule I forks deep this solver is
+        self._assumed: tuple[int, ...] = ()  # a fork's Assume leaves: its assumptions, in order
         # (tag, last verdict, agreed with x's value) per equation, in call order
         self.solved_log: list[tuple[str, Verdict, bool]] = []
 
@@ -1168,6 +1200,29 @@ class PolySolver:
         if last is not None:
             facts.append(last)
         return self._rewrite_chain(entry, zip(((x, eq) for x, eq, _ in values), facts, strict=True))
+
+    def _read_back(
+        self,
+        entry: int,
+        written: P.Poly,
+        values: tuple[tuple[Var, int, P.Poly], ...],
+        kind: Callable[[Term], Fact],
+    ) -> int:
+        """From ``entry``, of the fact ``kind`` of ``written`` with ``values`` put in, the log entry for it as written.
+
+        The reverse of _read_under: ``values`` holds (x, the log entry for
+        x - t = 0, t) for the solved variables of ``written``, and one
+        Rewrite each, the last first, writes x back: the step for x_j
+        concludes ``kind`` of ``written`` with x_1, ..., x_{j-1} replaced
+        (written out), and the last ``kind`` of ``written`` itself.
+        ``entry`` if ``values`` is empty.
+        """
+        if not values:
+            return entry
+        between = self._written_steps(self._poly_expr(written), [(x, t) for x, _, t in values[:-1]])
+        facts = [kind(P.freeze(written)), *(kind(Written(e)) for e in between)]
+        steps = [((x, eq), facts[j]) for j, (x, eq, _) in reversed(list(enumerate(values)))]
+        return self._rewrite_chain(entry, steps)
 
     def _written_steps(self, e: Expr, values: Iterable[tuple[Var, P.Poly]]) -> list[Expr]:
         """``e`` with the variables of ``values`` replaced by their values, one more each time.
@@ -1646,7 +1701,8 @@ class PolySolver:
         read under the solved equations, and a proof that g is nonzero:
         - g reads as a nonzero constant: NonzeroConst;
         - or the cheap check (rules N, S and NZ: GR runs inside the work
-          list, so it starts neither L nor QC) proves g - 1 = 0, and some
+          list, so it starts neither L nor QC; a full check's verdict in
+          the cache does not count, _cheap_check) proves g - 1 = 0, and some
           variable y occurs in g - 1 only as c * y, so that g - 1 is
           c * (y - t) with y not in t. Match gives y - t = 0, and Rewrite
           with it turns 1 != 0 (NonzeroConst) into g != 0. With no such y
@@ -1676,7 +1732,7 @@ class PolySolver:
             for v in P.variables_of(g):
                 self._gates_by_var[v].add(gi)
             one = P.add(g, P.const(1, self.p), self.p, -1)
-            proof = self._decide_cached(P.zkey(one, self.p))
+            proof = self._cheap_check(P.zkey(one, self.p))
             if not isinstance(proof, Implied):
                 return False
             y = self._linear_var(one)
@@ -2029,7 +2085,7 @@ class PolySolver:
         except P.ExpansionLimit:
             return Unknown("expansion limit", "expansion-limit")
         if self._inverse_of and not P.variables_of(a).isdisjoint(self._inverse_of):
-            return self._rule_u(a, used, names, defs)
+            return self._rule_u(q, a, used, names, defs)
         k = P.zkey(a, self.p)
         verdict = self._decide_full(k, q, defs)
         if isinstance(verdict, Implied):
@@ -2281,6 +2337,29 @@ class PolySolver:
                 self._implied[k] = verdict
         return verdict
 
+    def _cheap_check(self, k: P.Key) -> Verdict:
+        """The cheap check of k (rules N, S and NZ) alone: _decide_cached, unless that holds the full check's Implied.
+
+        The verdict cache serves both checks, so an Implied there may come
+        from rule L or QC; then rules N, S and NZ are tried afresh.
+        """
+        verdict = self._decide_cached(k)
+        if isinstance(verdict, Implied) and verdict.rule in _FULL_CHECK_RULES:
+            verdict = self._decide(k)
+        return verdict
+
+    def _proof_or_hole(self, verdict: Implied, fact: Fact, site: str) -> int:
+        """The log entry for ``verdict``'s proof, whose fact is ``fact``; a Hole if its rules do not record their steps.
+
+        The Hole is named after rule QC for its verdicts, which do not
+        record theirs yet, and after ``site`` otherwise.
+        """
+        entry = self.proof_of(verdict)
+        if entry is not None:
+            return entry
+        site = "_rule_qc" if verdict.rule == "qc-split" else site
+        return self.log.hole(fact, site, (*verdict.premises, *verdict.solved))
+
     def _decide_full(self, k: P.Key, q: Expr | None = None, defs: Defs = NO_DEFS) -> Verdict:
         """The full check of k: rules N, S and NZ, then L on q as written (if given), then QC.
 
@@ -2445,15 +2524,58 @@ class PolySolver:
         return self.log.derive("Match", fact, (proof,), c=lead)
 
     def _def_entry(self, defs: Defs, f: Var) -> int:
-        """The Def leaf for the query's definition f := t (a polynomial), made once per Defs."""
+        """The log entry for f's definition in ``defs``: f - t = 0 for a polynomial t, or the Case.
+
+        Where rule I resolved f (_Resolved), CaseZero or CaseNonzero from
+        f's definition before; else the Def leaf for the query's own
+        definition, made once per Defs. A Case with a branch too big to
+        write gets a Hole instead, which only rule I reads (_case_entry, which
+        then makes a Hole of its own).
+        """
+        while isinstance(defs, _Resolved):
+            made = defs.derived.get(f)
+            if made is not None:
+                return self._forced(made)
+            defs = defs.source
         held = self._def_entries.get(id(defs))
         if held is None or held[0] is not defs:
             held = self._def_entries[id(defs)] = (defs, {})
         entry = held[1].get(f)
         if entry is None:
-            fact = EqZero(self._minus(f, defs.polys[f]))
-            entry = held[1][f] = self.log.leaf("Def", fact, tag=self.table.name(f))
+            fact = self._def_fact(defs, f)
+            if fact is None:
+                entry = self.log.hole(EqZero(self._var_term(f)), "_rule_i", (self.table.name(f),))
+            else:
+                entry = self.log.leaf("Def", fact, tag=self.table.name(f))
+            held[1][f] = entry
         return entry
+
+    def _def_fact(self, defs: Defs, f: Var) -> Fact | None:
+        """f's definition in ``defs`` as a fact: f - t = 0, or f := (c = 0 ? a : b); None if too big."""
+        rhs = self._definition(defs, f)
+        if rhs is None:
+            return None
+        if isinstance(rhs, Case):
+            return CaseDef(f, rhs.c, rhs.a, rhs.b)
+        return EqZero(self._minus(f, dict(rhs)))
+
+    def _definition(self, defs: Defs, f: Var) -> tuple | Case | None:
+        """f's right-hand side in ``defs``, frozen, as written: a polynomial or a Case; None if too big.
+
+        A Case's branches are read as make_defs reads a right-hand side: a
+        Quotient(n, d) is the Case (d, 0, n * inv(d)), or a polynomial if d
+        is a constant.
+        """
+        if f in defs.polys:
+            t = defs.polys[f]
+            return None if t is None else P.freeze(t)
+        g, z, nz = defs.conds[f]
+        if g is None:
+            return None
+        name = self.table.name(f)
+        a = self._definition(self.make_defs({name: z}), f)
+        b = self._definition(self.make_defs({name: nz}), f)
+        return None if a is None or b is None else Case(P.freeze(g), a, b)
 
     def _goal_proof(
         self, proof: int, q: Expr, a: P.Poly, k: P.Key, qvars: set[Var], used: list[str], defs: Defs
@@ -2467,9 +2589,12 @@ class PolySolver:
         are made only when proof_of asks; the equations' entries and values
         are taken now, as later ones may rewrite them.
         """
-        solved = [(v, self._solved_entry[v], self._solved[v]) for v in qvars if v in self._solved]
         lead = a[k[0][0]] if a else 0  # a is lead * k: a itself need not be kept
-        return _PendingProof(self, proof, q, k, lead, used, defs, solved)
+        return _PendingProof(self, proof, q, k, lead, used, defs, self._solved_list(qvars))
+
+    def _solved_list(self, vs: Iterable[Var]) -> list[tuple[Var, int, P.Poly]]:
+        """(x, the log entry for x - t = 0, t) for each solved x among ``vs``: what a goal over them was read under."""
+        return [(v, self._solved_entry[v], self._solved[v]) for v in vs if v in self._solved]
 
     def proof_of(self, verdict: Verdict) -> int | None:
         """The log entry for a verdict's goal, made now if it is pending; None for no proof."""
@@ -2828,7 +2953,7 @@ class PolySolver:
 
     # ------------------------------------------------------------ rule U
 
-    def _rule_u(self, a: P.Poly, used: list[str], names: set[str], defs: Defs) -> Verdict:
+    def _rule_u(self, q: Expr, a: P.Poly, used: list[str], names: set[str], defs: Defs) -> Verdict:
         """Rule U (unit cancel): q, expanded to ``a``, mentions inverse atoms.
 
         An atom inv(d) enters q only through a quotient's branch n * inv(d),
@@ -2840,7 +2965,11 @@ class PolySolver:
         the product was never written). An atom left over (its d not known
         nonzero) or squared is a decline. Nothing is cached under q's key:
         the verdict depends on the nonzero index, not only on q.
+        Its proof (pending, _unit_cancel_entry) is UnitCancel to a's key,
+        then Match to a and the Rewrites back to q as asked (_PendingProof).
         """
+        k = P.zkey(a, self.p)
+        lead = a[k[0][0]]  # a is lead * k; it mentions an atom, so it is not 0
         try:
             atoms = P.variables_of(a) & self._inverse_of.keys()
             # As this solver reads them: a fork may have solved more since.
@@ -2866,17 +2995,102 @@ class PolySolver:
             return Unknown(
                 f"U: {names_left}: inverse of a polynomial not known nonzero", "quotient"
             )
-        v = self._decide_full(P.zkey(a, self.p))
+        cleared_key = P.zkey(a, self.p)
+        v = self._decide_full(cleared_key)
         if not isinstance(v, Implied):
             return Unknown(f"U: {v.note}", "quotient")
         rule = "unit-cancel" if keys else v.rule
-        merged = self._merged(rule, [v], {t for k in keys for t in nonzero[k].tags})
+        merged = self._merged(rule, [v], {t for key in keys for t in nonzero[key].tags})
         # q and every d were read under the solved equations.
         written = set().union(*(P.variables_of(self._inverse_of[i]) for i in atoms))
-        mine = self._solved_tags(self._q_vars(names, defs) | written)
+        qvars = self._q_vars(names, defs)
+        mine = self._solved_tags(qvars | written)
+        # What each d != 0 rests on, as read now: (the atom, d, d now, its
+        # index entry read or None for a constant, the values that entry
+        # was read under, d's solved values).
+        units = []
+        for i in sorted(atoms):
+            d, now = self._inverse_of[i], inverse_of[i]
+            read = None if i in consts else nonzero[P.zkey(now, self.p)]
+            values = () if read is None else self._solved_values(P.variables_of(read.e))
+            units.append((i, d, now, read, values, self._solved_values(P.variables_of(d))))
+        unit_cancel = _LazyProof(self._unit_cancel_entry, k, units, cleared_key, v)
         return replace(
-            merged, defs=tuple(used), solved=tuple(sorted(set(merged.solved) | set(mine)))
+            merged,
+            defs=tuple(used),
+            solved=tuple(sorted(set(merged.solved) | set(mine))),
+            proof=_PendingProof(self, unit_cancel, q, k, lead, used, defs, self._solved_list(qvars)),
         )
+
+    def _unit_cancel_entry(self, k: P.Key, units: list[tuple], cleared_key: P.Key, verdict: Implied) -> int:
+        """Rule U's proof of k = 0: UnitCancel from each d != 0 and q' = 0, q' the goal cleared of its inverses.
+
+        ``units`` holds, for each atom inv(d) of k, by id: the atom, d as the
+        atom's definition writes it, d under the solved equations, its
+        index entry (as _NonzeroRead; None if d reads as a constant c) and
+        the values that entry was read under, and d's own solved values.
+        d != 0 is the entry read and scaled (or NonzeroConst), read back to
+        d as written. An atom whose d reads as c is the number 1/c: its
+        UnitCancel gives inv - 1/c = 0 (_unit_value), and Rewrites by those
+        carry the rest from k with the numbers put in back to k. For the
+        other atoms, each once in each term: q' is k times each d, with
+        h * inv(d) * d written as h, one atom at a time (k = h * inv + r
+        becomes h + r * d, and the cofactor of d * inv - 1 is h times the
+        d's cleared after it). Under the solved values, q' is the cleared
+        goal that ``verdict`` proved, up to a constant: Match of that proof
+        (of ``cleared_key`` = 0), read back to q'. A Hole if a polynomial
+        grows over the bound.
+        """
+        p, limit = self.p, self.max_terms
+        tags = (*verdict.premises, *verdict.solved)
+        constants = [u for u in units if u[3] is None]
+        try:
+            numbers = {i: P.const(pow(now[()], p - 2, p), p) for i, _, now, *_ in constants}
+            q = numbered = P.substitute(dict(k), numbers.get, p, limit)
+            nonzero, inverses, cofactors, held = [], [], [], {}
+            for i, d, now, read, values, own in units:
+                if read is None:
+                    continue
+                at = self._nonzero_entry(now, read, values)
+                nonzero.append(self._read_back(at, d, own, NonZero))
+                inverses.append(Variable(i))
+                held.update((x, (x, eq, t)) for x, eq, t in own)
+                h, r = P.split_linear(q, i)
+                cofactors = [P.mul(c, d, p, limit) for c in cofactors] + [h]
+                q = P.add(h, P.mul(r, d, p, limit), p)
+            if len(q) > limit:
+                raise P.ExpansionLimit
+            qvars = P.variables_of(q)
+            values = tuple(held[x] for x in sorted(held) if x in qvars)
+            reading = P.substitute(q, {x: t for x, _, t in values}.get, p, limit)
+        except P.ExpansionLimit:
+            return self.log.hole(EqZero(k), "_rule_u", tags)
+        if P.zkey(reading, p) != cleared_key:  # by the arithmetic, never
+            return self.log.hole(EqZero(k), "_rule_u", tags)
+        lead = reading[cleared_key[0][0]] if reading else 0  # reading is lead * cleared_key
+        at = self._proof_or_hole(verdict, EqZero(cleared_key), "_rule_u")
+        at = self._read_back(self._match_key(at, cleared_key, lead), q, values, EqZero)
+        if nonzero:
+            data = {"inverses": inverses, "cofactors": [Polynomial(P.freeze(h)) for h in cofactors]}
+            at = self.log.derive("UnitCancel", EqZero(P.freeze(numbered)), (*nonzero, at), **data)
+        put_in = [(i, self._unit_value(i, d, now, own), numbers[i]) for i, d, now, _, _, own in constants]
+        return self._read_back(at, dict(k), tuple(put_in), EqZero)
+
+    def _unit_value(self, i: Var, d: P.Poly, now: P.Poly, own: tuple) -> int:
+        """The log entry for inv - 1/c = 0: inv is the atom of d, which reads as the constant c under ``own``.
+
+        UnitCancel with q = inv - 1/c: d * q is d * inv - d/c, which is
+        1 - d/c modulo d * inv - 1 (cofactor 1). d != 0 is NonzeroConst of
+        c read back to d, and 1 - d/c reads as 0: Zero, read back.
+        """
+        p = self.p
+        inv_c = pow(now[()], p - 2, p)
+        q = P.add(P.var_poly(i), P.const(inv_c, p), p, -1)
+        cleared = P.add(P.const(1, p), P.scale(d, inv_c, p), p, -1)
+        nonzero = self._read_back(self._nonzero_const(now[()]), d, own, NonZero)
+        zero = self._read_back(self._zero_proof(), cleared, own, EqZero)
+        data = {"inverses": [Variable(i)], "cofactors": [Polynomial(P.freeze(P.const(1, p)))]}
+        return self.log.derive("UnitCancel", EqZero(P.freeze(q)), (nonzero, zero), **data)
 
     # ------------------------------------------------------------ rule I
 
@@ -2886,7 +3100,7 @@ class PolySolver:
         A quotient is such an f: Quotient(n, d) is the Cond (d, 0, n * inv(d)).
         Each guard g is read in this solver, under the solved equations
         (_classify):
-        - zero: g = 0 is implied, so f is z;
+        - zero: the cheap check proves g = 0, so f is z;
         - nonzero: g is a nonzero constant or in the nonzero index, so f is nz;
         - open: neither.
         With no open guard the goal is asked again under the resolved
@@ -2898,32 +3112,48 @@ class PolySolver:
         the zero ones, the nonzero index entries of the nonzero ones, and
         the solved equations each guard read (and the split one) was read
         under. Nothing is cached: the verdict depends on the definitions.
+        Its proof is the goal's under the resolved definitions (_Resolved):
+        each resolved f := z (or nz) is CaseZero (CaseNonzero) from f's
+        definition, whose Def leaf is the Case, and g = 0 (g != 0) read back
+        to g as the definition writes it (_case_entry). If this fork has no
+        model (_nonzero_contradicted), the goal follows by ExFalso.
         """
         vacuous = self._nonzero_contradicted()
         if vacuous is not None:  # no model is in this fork: anything holds
-            return replace(vacuous, defs=tuple(conds))
+            proof = None
+            if isinstance(goal, Zero):
+                proof = _LazyProof(self._ex_falso, vacuous.proof, EqZero(Written.of(goal.e)))
+            return replace(vacuous, defs=tuple(conds), proof=proof)
         resolved, zeros, nonzero_tags, read, opened = defs, [], set(), set(), None
+        derived: dict[Var, _LazyProof] = {}
         for name in conds:
-            g, z, nz = defs.conds[self._var(name)]
+            f = self._var(name)
+            g, z, nz = defs.conds[f]
             if g is None:
                 return Unknown("expansion limit", "expansion-limit")
             written = P.variables_of(g)
             try:
-                g = self._apply_solved(g)
+                now = self._apply_solved(g)
             except P.ExpansionLimit:
                 return Unknown("expansion limit", "expansion-limit")
-            c = self._classify(g)
-            if isinstance(c, _GuardZero):
-                resolved = self.extend_defs(resolved, name, z)
-                zeros.append(c.verdict)
+            c = self._classify(now)
+            if c is not None:
+                branch = z if isinstance(c, _GuardZero) else nz
+                resolved = self.extend_defs(resolved, name, branch)
+                values = self._solved_values(written)
+                derived[f] = _LazyProof(self._case_entry, defs, f, branch, g, now, values, c)
                 read |= written
-            elif isinstance(c, _GuardNonzero):
-                resolved = self.extend_defs(resolved, name, nz)
-                nonzero_tags.update(c.tags)
-                read |= written
+                if isinstance(c, _GuardZero):
+                    zeros.append(c.verdict)
+                else:
+                    nonzero_tags.update(c.tags)
             elif opened is None:
-                opened = (name, g)
+                opened = (name, now)
                 read |= written
+        if derived:
+            resolved = _Resolved(
+                resolved.polys, resolved.opaque, resolved.owner, resolved.conds, defs, derived
+            )
         if opened is not None:
             v = self._rule_i_split(goal, resolved, conds, *opened)
         else:
@@ -2937,7 +3167,49 @@ class PolySolver:
             defs=v.defs,
             chosen=v.chosen,
             solved=tuple(sorted(set(merged.solved) | set(solved))),
+            proof=v.proof,
         )
+
+    def _case_entry(
+        self,
+        defs: Defs,
+        f: Var,
+        branch: object,
+        g: P.Poly,
+        now: P.Poly,
+        values: tuple[tuple[Var, int, P.Poly], ...],
+        guard: _GuardZero | _GuardNonzero,
+    ) -> int:
+        """Rule I's proof of f := ``branch``: CaseZero or CaseNonzero from f := (g = 0 ? z : nz) in ``defs``.
+
+        ``g`` is the guard as the definition writes it, ``now`` the guard
+        under the solved values ``values`` (as _read_under takes them), and
+        ``guard`` what _classify read of it. The premise g = 0 is the cheap
+        check's proof of now's key, matched to now = 0; g != 0 is
+        NonzeroConst for a constant, or the index entry read under the
+        solved equations. Either is read back to g as written (_read_back).
+        The conclusion is f - t = 0 for a polynomial branch t, or the
+        branch's Case.
+        """
+        name = self.table.name(f)
+        case = self._def_entry(defs, f)
+        fact = self._def_fact(self.make_defs({name: branch}), f)
+        if fact is None or not isinstance(self.log[case].fact, CaseDef):
+            # A branch too big to write: a Hole for the conclusion (a rule
+            # that reads a Case it cannot write makes its own Hole).
+            return self.log.hole(fact or EqZero(self._var_term(f)), "_rule_i", (name,))
+        if isinstance(guard, _GuardZero):
+            k = P.zkey(now, self.p)
+            lead = now[k[0][0]] if now else 0  # now is lead * k
+            at = self._match_key(self._proof_or_hole(guard.verdict, EqZero(k), "_rule_i"), k, lead)
+            rule, kind = "CaseZero", EqZero
+        else:
+            if guard.read is None:
+                at = self._nonzero_const(now[()])
+            else:
+                at = self._nonzero_entry(now, guard.read, guard.values)
+            rule, kind = "CaseNonzero", NonZero
+        return self.log.derive(rule, fact, (case, self._read_back(at, g, values, kind)))
 
     def _rule_i_split(
         self, goal: Goal, defs: Defs, conds: list[str], fname: str, g: P.Poly
@@ -2948,14 +3220,16 @@ class PolySolver:
         every model of this solver is a model of one of them. Each fork is
         asked the goal again, so it resolves f, and every other definition
         with the same guard, and splits on any other open guard itself, at
-        most COND_CAP forks deep.
+        most COND_CAP forks deep. For a goal e = 0 the proof (pending,
+        _split_entry) is Split over the two forks' proofs, which discharges
+        their assumptions.
         """
         if self._i_depth >= COND_CAP:
             return Unknown(f"I: forks nested over the cap of {COND_CAP}", "opaque")
         seeds = P.variables_of(g)
         for n in _goal_names(goal):
             seeds |= self._seed_vars(n, defs)
-        parts, assumed = [], []
+        parts, assumed, cases = [], [], []
         for nonzero, case in ((True, "!= 0"), (False, "= 0")):
             tag = f"assume {fname}'s guard {case}"
             fork = self._assuming(g, seeds & self.declared, tag, nonzero=nonzero)
@@ -2968,7 +3242,35 @@ class PolySolver:
                 return Unknown(f"I: case {fname}'s guard {case}: {v.note}", kind)
             parts.append(v)
             assumed.append(tag)
-        return replace(self._merged("cond-split", parts, assumed), defs=tuple(conds))
+            cases.append((fork, v))
+        merged = replace(self._merged("cond-split", parts, assumed), defs=tuple(conds))
+        if not isinstance(goal, Zero):
+            return merged
+        zero_first = cases[::-1]  # Split lists the case c = 0 first
+        return replace(merged, proof=_LazyProof(self._split_entry, EqZero(Written.of(goal.e)), zero_first))
+
+    def _split_entry(self, goal: Fact, cases: list[tuple[PolySolver, Implied]]) -> int:
+        """Rule I's proof of ``goal``: Split over the forks for g = 0 and g != 0, in that order.
+
+        ``cases`` holds each fork and its verdict on the goal. The fork's
+        proof, and every entry it rests on in the fork, become entries of
+        this log (Log.adopt), as does the fork's Assume leaf, which the
+        Split discharges. A Hole stands for a fork's proof if its rules do
+        not record their steps.
+        """
+        roots, leaves = [], []
+        for fork, v in cases:
+            root = fork.proof_of(v)
+            if root is None:
+                site = "_rule_qc" if v.rule == "qc-split" else "_rule_i_split"
+                root = self.log.hole(goal, site, (*v.premises, *v.solved))
+            else:
+                self.log.adopt(fork.log, root)
+            (leaf,) = fork._assumed
+            self.log.adopt(fork.log, leaf)
+            roots.append(root)
+            leaves.append(leaf)
+        return self.log.derive("Split", goal, roots, discharges=leaves)
 
     def _seed_vars(self, name: str, defs: Defs) -> set[Var]:
         """The declared variables behind ``name``: itself, or those its definition mentions."""
@@ -2994,18 +3296,41 @@ class PolySolver:
     def _nonzero_contradicted(self) -> Implied | None:
         """Some e assumed nonzero has e = 0 implied: then this fork has no model.
 
-        The verdict rests on e = 0 and the tags of the entry.
+        The verdict rests on e = 0 and the tags of the entry. Its proof
+        (pending, _conflict_entry) is of bottom, not of a goal: Conflict of
+        the entry read under the solved equations, e != 0, and the proof of
+        e = 0. A rule that uses it concludes its goal by ExFalso.
         """
-        for e, tags, _ in self._nonzero:
+        for e, tags, entry in self._nonzero:
             try:
-                k = P.zkey(self._apply_solved(e), self.p)
+                a = self._apply_solved(e)
             except P.ExpansionLimit:
                 continue
+            k = P.zkey(a, self.p)
             v = self._decide_cached(k)
             if isinstance(v, Implied):
+                read = _NonzeroRead(tags, a, e, entry)
+                proof = _LazyProof(self._conflict_entry, read, self._solved_values(P.variables_of(e)), k, v)
                 v = self._with_solved_tags(v, P.variables_of(e))
-                return replace(self._merged("trivial", [v], tags), solved=v.solved)
+                return replace(self._merged("trivial", [v], tags), solved=v.solved, proof=proof)
         return None
+
+    def _conflict_entry(self, read: _NonzeroRead, values: tuple, k: P.Key, verdict: Implied) -> int:
+        """The log entry for bottom: Conflict of an index entry e != 0 and e = 0 (_nonzero_contradicted).
+
+        ``read`` is the entry as it read, under the solved values
+        ``values``, when ``verdict`` proved its zero key k = 0. The entry
+        read under them is a != 0, and Match of the proof gives a = 0.
+        """
+        a = read.poly
+        nonzero = self._index_reading(read, values)
+        lead = a[k[0][0]] if a else 0  # a is lead * k
+        zero = self._match_key(self._proof_or_hole(verdict, EqZero(k), "_nonzero_contradicted"), k, lead)
+        return self.log.derive("Conflict", Bottom(), (nonzero, zero))
+
+    def _ex_falso(self, bottom: object, goal: Fact) -> int:
+        """The log entry for ``goal`` by ExFalso, from ``bottom``: a proof of bottom (an entry, or pending)."""
+        return self.log.derive("ExFalso", goal, (self._forced(bottom),))
 
     def _nonzero_keys(self) -> dict[P.Key, _NonzeroRead]:
         """The nonzero index as it reads now: zero key -> the first entry with that key, read.
@@ -3032,17 +3357,19 @@ class PolySolver:
     def _classify(self, g: P.Poly) -> _GuardZero | _GuardNonzero | None:
         """What this solver knows of a guard g (under Sol); None if nothing (rule I).
 
-        Zero first: a g both zero and assumed nonzero is caught before
-        (_nonzero_contradicted).
+        Zero first, by the cheap check (_cheap_check): a g both zero and
+        assumed nonzero is caught before (_nonzero_contradicted).
         """
         k = P.zkey(g, self.p)
-        zero = self._decide_cached(k)
+        zero = self._cheap_check(k)
         if isinstance(zero, Implied):
             return _GuardZero(zero)
         if P.is_constant(k):
-            return _GuardNonzero(())
+            return _GuardNonzero((), None, ())
         read = self._nonzero_keys().get(k)
-        return None if read is None else _GuardNonzero(read.tags)
+        if read is None:
+            return None
+        return _GuardNonzero(read.tags, read, self._solved_values(P.variables_of(read.e)))
 
     def _inverse(self, d: P.Poly) -> P.Poly:
         """``1 / d``: a constant if d is one, else c * I for the inverse atom I of D.
@@ -3094,7 +3421,9 @@ class PolySolver:
         deeper (COND_CAP). Rule NZ' proposes only in add_solved_all. So a fork that only
         propagates (a != 0, or an a that is not a sum of squares) replaces
         nothing by NZ''s equations; a fork that checks its square equations
-        lets NZ' propose there, after them.
+        lets NZ' propose there, after them. The Assume leaves of the
+        assumptions are the fork's ``_assumed``, in order: what Split (and
+        Cases) discharge.
         """
         ids: set[int] = set()
         frontier, seen = set(seeds), set()
@@ -3173,12 +3502,14 @@ class PolySolver:
             child._add_gated(replace(gr))
         if nonzero:
             assumed = child.log.leaf("Assume", NonZero(P.freeze(a)), tag=tag)
+            child._assumed = (assumed,)
             child._nonzero.append((a, (tag,), assumed))
             child._settle()
         else:
             ai = len(child._premises)
             for b in (a, *also):
                 assumed = child.log.leaf("Assume", EqZero(P.freeze(b)), tag=tag)
+                child._assumed += (assumed,)
                 child._add_premise(self._poly_expr(b), tag, entry=assumed)
             child._settle()
             # The assumption may be a sum of squares, e.g. sum (a_i - b_i)^2. Its
@@ -4429,14 +4760,22 @@ class PolySolver:
             at, lo, _ = self._interval_entry(kf, why.domains)
             nonzero = self.log.derive("NonzeroInterval", NonZero(P.freeze(kf)), (at,), j=lo // p)
             return self._scaled_nonzero(nonzero, f, pow(why.k, p - 2, p))
+        read = self._index_reading(why, values)
+        m = next(iter(f))  # f and the reading differ by a constant factor
+        return self._scaled_nonzero(read, f, f[m] * pow(why.poly[m], p - 2, p) % p)
+
+    def _index_reading(self, why: _NonzeroRead, values: tuple) -> int:
+        """The log entry for an entry of the nonzero index read under ``values`` (as _read_under takes them): why.poly != 0.
+
+        Cached per entry and equations, as several rules read one entry.
+        """
         held = (why.entry, tuple(eq for _, eq, _ in values))
         read = self._nonzero_readings.get(held)
         if read is None:
             last = NonZero(P.freeze(why.poly))
             read = self._read_under(why.entry, self._poly_expr(why.e), values, NonZero, last)
             self._nonzero_readings[held] = read
-        m = next(iter(f))  # f and the reading differ by a constant factor
-        return self._scaled_nonzero(read, f, f[m] * pow(why.poly[m], p - 2, p) % p)
+        return read
 
     def _scaled_nonzero(self, entry: int, f: P.Poly, c: int) -> int:
         """From ``entry``, of e != 0, the log entry for f != 0 with f = c * e: NonzeroMul by c (NonzeroConst)."""

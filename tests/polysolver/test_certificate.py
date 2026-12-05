@@ -2,10 +2,10 @@
 
 import json
 
-from src.polysolver import Implied, PolySolver, Unknown, VarTable
+from src.polysolver import Cond, Implied, PolySolver, Unknown, VarTable
 from src.polysolver import poly as P
 from src.polysolver.certificate import encode
-from src.polysolver.proof import LEAVES, RULES, EqZero, IntRange, InSet, Log, Range, Written
+from src.polysolver.proof import LEAVES, RULES, EqZero, IntRange, InSet, Log, NonZero, Range, Written
 
 p = 2013265921
 
@@ -13,6 +13,13 @@ p = 2013265921
 def term_vars(t) -> list[int]:
     """The variable indices of an encoded term; none for one as written."""
     return [] if isinstance(t, dict) else [v for _, mono in t for v, _ in mono]
+
+
+def branch_vars(b) -> list[int]:
+    """The variable indices of an encoded branch: a term, or a Case {"c", "a", "b"}."""
+    if isinstance(b, dict) and "c" in b:
+        return [*term_vars(b["c"]), *branch_vars(b["a"]), *branch_vars(b["b"])]
+    return term_vars(b)
 
 
 def fact_vars(f: dict) -> list[int]:
@@ -24,7 +31,7 @@ def fact_vars(f: dict) -> list[int]:
     if k == "onehot":
         return f["xs"]
     if k == "case":
-        return [f["f"], *term_vars(f["c"]), *term_vars(f["a"]), *term_vars(f["b"])]
+        return [f["f"], *term_vars(f["c"]), *branch_vars(f["a"]), *branch_vars(f["b"])]
     if k == "anyof":
         return [v for o in f["options"] for g in o for v in fact_vars(g)]
     return []
@@ -43,6 +50,9 @@ def well_formed(cert: dict) -> None:
         if e["rule"] == "Rewrite":  # the equation x - t = 0, then the fact it rewrites
             assert len(e["premises"]) == 2 and seen[e["premises"][0]]["fact"]["kind"] == "eq0", e
             assert 0 <= e["data"]["x"] < len(cert["variables"]), e
+        if e["rule"] == "Split":  # one Assume leaf per premise, listed before it
+            gone = e["data"]["discharges"]
+            assert len(gone) == len(e["premises"]) and all(seen[d]["rule"] == "Assume" for d in gone), e
         seen[e["id"]] = e
     for a in cert["answers"]:
         assert a["proof"] is None or a["proof"] in seen
@@ -203,3 +213,45 @@ def test_the_run_of_the_rule_calculus():
     # x's range [2, 2] is Hull of its set, an entry no answer reaches.
     hull = s.log[s._domains[x].range_entry]
     assert hull.rule == "Hull" and hull.premises == (3,) and hull.fact == Range(((((x, 1),), 1),), 2, 2)
+
+
+def test_a_split_lists_the_assumptions_it_discharges():
+    # m := (y = 0 ? (x = 0 ? 0 : 2) : 1), the goal m y - y = 0, x = 0 a
+    # premise: rule I splits on y. The certificate lists the entries of each
+    # fork that the answer reaches, its Assume leaf among them. The Case's
+    # inner Case is written as {"c", "a", "b"}.
+    s = PolySolver(VarTable(), declared=["x", "y"])
+    s.add_premise("x", "c")
+    s.propagate()
+    defs = s.make_defs({"m": Cond("y", Cond("x", 0, 2), 1)})
+    v = s.implies([["m", "*", "y"], "-", "y"], defs)
+    cert = s.certificate([("a8", v)])
+    well_formed(cert)
+    by_id = {e["id"]: e for e in cert["entries"]}
+    root = by_id[cert["answers"][0]["proof"]]
+    assert root["rule"] == "Split"
+    zero, nonzero = (by_id[d] for d in root["data"]["discharges"])
+    assert zero["fact"]["kind"] == "eq0" and nonzero["fact"]["kind"] == "ne0"
+    assert {e["rule"] for e in cert["entries"]} >= {"Def", "Assume", "CaseZero", "CaseNonzero", "Split"}
+    cases = [e["fact"] for e in cert["entries"] if e["rule"] == "Def"]
+    assert cases and all(c["kind"] == "case" and set(c["a"]) == {"c", "a", "b"} for c in cases)
+
+
+def test_a_discharged_leaf_is_listed_even_if_its_premise_does_not_reach_it():
+    log, table = Log(), VarTable()
+    x, y = table.var("x"), table.var("y")
+    xt, yt = P.freeze(P.var_poly(x)), P.freeze(P.var_poly(y))
+    zero, nonzero = log.child(), log.child()
+    psi0 = zero.leaf("Assume", EqZero(xt), tag="x = 0")
+    psi1 = nonzero.leaf("Assume", NonZero(xt), tag="x != 0")
+    goal = EqZero(yt)
+    p0 = zero.hole(goal, site="_rule_s", tags=())
+    p1 = nonzero.hole(goal, site="_rule_s", tags=())
+    for fork, root, leaf in ((zero, p0, psi0), (nonzero, p1, psi1)):
+        log.adopt(fork, root)
+        log.adopt(fork, leaf)
+    split = log.derive("Split", goal, (p0, p1), discharges=[psi0, psi1])
+    cert = encode(log, table, p, [("q", "implied", split)])
+    well_formed(cert)
+    assert [e["id"] for e in cert["entries"]] == [psi0, psi1, p0, p1, split]
+    assert cert["entries"][-1]["data"] == {"discharges": [psi0, psi1]}

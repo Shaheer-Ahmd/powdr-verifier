@@ -108,3 +108,49 @@ def test_a_long_chain_needs_no_recursion():
         j = log.leaf("Input", Range(poly((1, X)), 0, hi), tag=f"r{hi}")
         i = log.derive("Meet", Range(poly((1, X)), 0, hi), (i, j))
     assert first in log.leaves(i) and len(log.leaves(i)) == 10_000
+
+
+def test_a_split_cites_its_forks_adopted_entries_and_discharges_their_assumptions():
+    # Two forks of one log, for x = 0 and x != 0, each prove y = 0 from their
+    # assumption. The parent adopts each fork's proof (only what it reaches)
+    # and the Assume leaf, and Split cites both: its scope has neither leaf.
+    log = Log()
+    c = log.leaf("Input", EqZero(poly((1, Y), (-1, X))), tag="y = x")
+    zero, nonzero = log.child(), log.child()
+    psi0 = zero.leaf("Assume", EqZero(poly((1, X))), tag="assume x = 0")
+    unused = zero.leaf("Input", Range(poly((1, Y)), 0, 1), tag="unread")
+    y0 = zero.derive("Rewrite", EqZero(poly((1, Y))), (psi0, c), x=Variable(X))
+    psi1 = nonzero.leaf("Assume", NonZero(poly((1, X))), tag="assume x != 0")
+    y1 = nonzero.hole(EqZero(poly((1, Y))), site="_rule_s", tags=("assume x != 0",))
+    assert zero.scope(y0) == {psi0} and y0 not in log
+    log.adopt(zero, y0)
+    log.adopt(nonzero, y1)
+    log.adopt(nonzero, psi1)
+    assert y0 in log and psi0 in log and y1 in log and psi1 in log and unused not in log
+    assert log.scope(y0) == {psi0}  # an adopted entry keeps its scope
+    split = log.derive("Split", EqZero(poly((1, Y))), (y0, y1), discharges=[psi0, psi1])
+    assert not log.scope(split) and log.leaves(split) == {psi0, c, y1}
+    # A premise's assumption must be an Assume leaf, one per premise.
+    with pytest.raises(ValueError):
+        log.derive("Split", EqZero(poly((1, Y))), (y0, y1), discharges=[psi0])
+    with pytest.raises(ValueError):
+        log.derive("Split", EqZero(poly((1, Y))), (y0, y1), discharges=[psi0, c])
+    with pytest.raises(ValueError):
+        zero.child().adopt(zero, y0)  # only a log's own fork
+
+
+def test_a_split_discharges_each_premises_own_assumption_only():
+    # A premise that rests on another assumption than its own keeps it.
+    log = Log()
+    outer = log.child()
+    a = outer.leaf("Assume", EqZero(poly((1, Y))), tag="assume y = 0")
+    zero, nonzero = outer.child(), outer.child()
+    psi0 = zero.leaf("Assume", EqZero(poly((1, X))), tag="assume x = 0")
+    p0 = zero.derive("Rewrite", EqZero(poly((1, Y), (1, X))), (psi0, a), x=Variable(X))
+    psi1 = nonzero.leaf("Assume", NonZero(poly((1, X))), tag="assume x != 0")
+    p1 = nonzero.hole(EqZero(poly((1, Y), (1, X))), site="_rule_s", tags=())
+    outer.adopt(zero, p0)
+    outer.adopt(nonzero, psi1)
+    outer.adopt(nonzero, p1)
+    split = outer.derive("Split", EqZero(poly((1, Y), (1, X))), (p0, p1), discharges=[psi0, psi1])
+    assert outer.scope(split) == {a}

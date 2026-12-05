@@ -14,13 +14,21 @@ their order, and the data their checks read (check_shape); the integer
 ones are checked, and the polynomial ones where the polynomials are affine
 and expanded, to stay fast. No internal name may stand for two
 expressions among a solver and its forks (check_names). An answer of
-implies must have, as its proof's fact, the goal exactly as asked.
+implies must have, as its proof's fact, the goal exactly as asked. Rule
+I's, U's and the contradictions' entries are checked in full (they are
+few): Split, CaseZero, CaseNonzero, UnitCancel, Conflict and ExFalso. A
+fork's Assume leaf may be in the log of a solver that is no fork only as
+the assumption a Split discharges, and an answer there rests on no Assume
+leaf (no Split below it left one undischarged).
 """
 
 from __future__ import annotations
 
 from src.polysolver import poly as P
 from src.polysolver.proof import (
+    Bottom,
+    Case,
+    CaseDef,
     EqZero,
     Gated,
     InSet,
@@ -77,11 +85,17 @@ def check_log(s) -> None:
         rests_well(entry, f"group {i}")
     for gr in s._gated:
         check(gr.entry, Gated(Written.of(gr.gate), Written.of(gr.e), gr.lo, gr.hi), f"gated {gr.tag}")
+    discharged = set()
     for i, e in log._entries.items():
         if e.rule == "Rewrite":
             check_rewrite(s, i)
         elif e.rule in _SHAPES:
             check_shape(s, i)
+        discharged.update(e.data.get("discharges", ()))
+    if s._i_depth == 0:
+        # A fork's Assume leaf is here only because a Split adopted it.
+        assumed = {i for i, e in log._entries.items() if e.rule == "Assume"}
+        assert assumed <= discharged, f"Assume leaves {sorted(assumed - discharged)} no Split discharges"
 
 
 # Rule -> (the premises' fact kinds, the conclusion's); None: their number varies, and the
@@ -109,6 +123,12 @@ _SHAPES = {
     "ExcludeLow": ((NonZero, Range), Range),
     "ExcludeHigh": ((NonZero, Range), Range),
     "OpenGate": ((Gated, NonZero), Range),
+    "Split": (None, object),
+    "CaseZero": ((CaseDef, EqZero), object),
+    "CaseNonzero": ((CaseDef, NonZero), object),
+    "UnitCancel": (None, EqZero),
+    "Conflict": ((NonZero, EqZero), Bottom),
+    "ExFalso": ((Bottom,), object),
 }
 
 
@@ -261,6 +281,43 @@ def check_shape(s, i: int) -> None:
         assert _expand(s, gate.g) == _expand(s, nonzero.e), f"OpenGate {i}: {gate} and {nonzero}"
         assert (e.fact.lo, e.fact.hi) == (gate.lo, gate.hi), f"OpenGate {i}: {gate} gives {e.fact}"
         assert _expand(s, e.fact.e) == _expand(s, gate.e), f"OpenGate {i}: {gate} gives {e.fact}"
+    elif e.rule == "Split":
+        # Gamma, c = 0 |- phi and Gamma, c != 0 |- phi give phi, discharging each premise's assumption.
+        zero, nonzero = (log[j] for j in e.data["discharges"])
+        assert len(facts) == 2 and facts[0] == facts[1] == e.fact, f"Split {i}: {facts} to {e.fact}"
+        assert zero.rule == nonzero.rule == "Assume", f"Split {i}: discharges {zero}, {nonzero}"
+        assert isinstance(zero.fact, EqZero) and isinstance(nonzero.fact, NonZero), f"Split {i}"
+        assert _expand(s, zero.fact.e) == _expand(s, nonzero.fact.e), f"Split {i}: {zero.fact}, {nonzero.fact}"
+        assert not log.scope(i) & set(e.data["discharges"]), f"Split {i}: rests on its assumptions"
+    elif e.rule in ("CaseZero", "CaseNonzero"):
+        # f := (c = 0 ? a : b) and c = 0 (c != 0) give f := a (b): f - a = 0 for a polynomial a.
+        case, guard = facts
+        assert _expand(s, guard.e) == _expand(s, case.c), f"{e.rule} {i}: {guard} is not about {case.c}"
+        branch = case.a if e.rule == "CaseZero" else case.b
+        if isinstance(branch, Case):
+            assert e.fact == CaseDef(case.f, branch.c, branch.a, branch.b), f"{e.rule} {i}: {e.fact}"
+        else:
+            f_minus = P.add(P.var_poly(case.f), dict(branch), p, -1)
+            assert isinstance(e.fact, EqZero) and _expand(s, e.fact.e) == f_minus, f"{e.rule} {i}: {e.fact}"
+    elif e.rule == "UnitCancel":
+        # d != 0 for each inverse, then q' = 0, with (prod d) * q - q' = sum h * (d * inv - 1).
+        inverses, cofactors = e.data["inverses"], e.data["cofactors"]
+        n = len(inverses)
+        assert len(facts) == n + 1 and len(cofactors) == n, f"UnitCancel {i}: {facts}, data {e.data}"
+        assert all(isinstance(f, NonZero) for f in facts[:n]) and isinstance(facts[n], EqZero), f"UnitCancel {i}"
+        times, units = _expand(s, e.fact.e), {}
+        for d, inv, h in zip(facts[:n], inverses, cofactors, strict=True):
+            d = _expand(s, d.e)
+            assert d == s._inverse_of[inv.v], f"UnitCancel {i}: {inv} is not the inverse of {d}"
+            times = P.mul(times, d, p, _CHECK_LIMIT)
+            unit = P.add(P.mul(d, P.var_poly(inv.v), p, _CHECK_LIMIT), P.const(1, p), p, -1)
+            units = P.add(units, P.mul(dict(h.e), unit, p, _CHECK_LIMIT), p)
+        left = P.add(times, _expand(s, facts[n].e), p, -1)
+        assert left == units, f"UnitCancel {i}: (prod d) * q - q' is not the cofactors' sum"
+    elif e.rule == "Conflict":
+        # e != 0 and e = 0 give bottom.
+        nonzero, zero = facts
+        assert _expand(s, nonzero.e) == _expand(s, zero.e), f"Conflict {i}: {nonzero} and {zero}"
 
 
 def check_names(solvers) -> None:
@@ -335,3 +392,6 @@ def check_answer(s, q, verdict) -> None:
     assert s.log[proof].fact == EqZero(Written.of(q)), f"answer to {q!r} proves {s.log[proof].fact}"
     kinds = {s.log[j].rule for j in s.log.leaves(proof)}
     assert kinds <= {"Input", "Name", "Hole", "Def", "Assume"}, kinds
+    if s._i_depth == 0:
+        left = [j for j in s.log.scope(proof) if s.log[j].rule == "Assume"]
+        assert not left, f"answer to {q!r} rests on assumptions {left} no Split discharges"

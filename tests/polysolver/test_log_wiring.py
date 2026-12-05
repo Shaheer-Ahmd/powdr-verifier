@@ -1,8 +1,22 @@
 """The store's writes and the log: what each record's entry is, while rules still leave Holes."""
 
-from src.polysolver import Implied, PolySolver, VarTable
+from src.polysolver import Cond, Implied, PolySolver, Quotient, VarTable
 from src.polysolver import poly as P
-from src.polysolver.proof import EqZero, Gated, InSet, IntRange, NonZero, OneHot, Polynomial, Range, Written
+from src.polysolver.proof import (
+    Bottom,
+    Case,
+    CaseDef,
+    EqZero,
+    Gated,
+    InSet,
+    IntRange,
+    NonZero,
+    OneHot,
+    Polynomial,
+    Range,
+    Variable,
+    Written,
+)
 from tests.log_check import check_rewrite
 
 
@@ -902,3 +916,196 @@ def test_a_gate_on_a_replaced_variable_reads_its_value():
             assert named.rule == "Name" and s._premises[s._name_premise[r]].expr[0] == "#gated:g"
             assert s.log[s.log[d.range_entry].premises[1]].fact == Range(poly(s, {"a": 1, "b": 256}), 0, 15)
         assert not any(s.log.holes(d.range_entry) for d in s._domains.values())
+
+
+# ------------------------------------------------------------ rule I, rule U and contradictions
+
+
+def entries(s, root, rule):
+    """The entries of ``rule`` that root's derivation uses, by id."""
+    return [j for j in s.log.reach(root) if s.log[j].rule == rule]
+
+
+def const(s, c):
+    return P.freeze(P.const(c, s.p))
+
+
+def test_split_proves_a8s_example_in_both_forks():
+    # A8's example: m := (y = 0 ? 0 : 1) and the goal m y - y = 0, with y
+    # open, so rule I splits. Where y = 0 (the fork's Assume leaf, which pins
+    # y), CaseZero gives m = 0; where y != 0, CaseNonzero gives m = 1. Each
+    # fork proves the goal, and Split over the two, the case y = 0 first,
+    # discharges both assumptions: the answer rests only on m's definition,
+    # the Case (each fork read it, so a Def leaf for it each).
+    s = PolySolver(VarTable(), declared=["y"])
+    defs = s.make_defs({"m": Cond("y", 0, 1)})
+    q = [["m", "*", "y"], "-", "y"]
+    v = s.implies(q, defs)
+    assert isinstance(v, Implied) and v.rule == "cond-split" and s.forks == 2
+    root = s.proof_of(v)
+    split = s.log[root]
+    assert split.rule == "Split" and split.fact == EqZero(Written.of(q))
+    assert [s.log[j].fact for j in split.premises] == [split.fact, split.fact]
+    zero, nonzero = split.data["discharges"]
+    assert (s.log[zero].rule, s.log[zero].fact) == ("Assume", EqZero(var(s, "y")))
+    assert (s.log[nonzero].rule, s.log[nonzero].fact) == ("Assume", NonZero(var(s, "y")))
+    case = CaseDef(s.table.var("m"), var(s, "y"), (), ONE)
+    scope = s.log.scope(root)
+    assert scope and all(s.log[j].rule == "Def" and s.log[j].fact == case for j in scope)
+    for j, leaf, rule in zip(split.premises, (zero, nonzero), ("CaseZero", "CaseNonzero"), strict=True):
+        assert leaf in s.log.scope(j) and rule in reached(s, j)
+    assert not s.log.holes(root)
+    # y = 0 in the first fork: rule N's 0 = 0 read back through y's pin.
+    (case_zero,) = entries(s, split.premises[0], "CaseZero")
+    assert rules(s, case_zero) == ("CaseZero", ["Def", "Rewrite"])
+    assert s.log[case_zero].fact == EqZero(var(s, "m"))
+    (case_nonzero,) = entries(s, split.premises[1], "CaseNonzero")
+    assert rules(s, case_nonzero) == ("CaseNonzero", ["Def", "Assume"])
+    assert s.log[case_nonzero].fact == EqZero(poly(s, {"m": 1}, -1))
+
+
+def test_a_known_zero_guard_proves_its_branch_by_case_zero():
+    # x = 0 is a premise (x is pinned): f := (x = 0 ? 5 : 7) is 5 by CaseZero,
+    # from the Case's Def leaf and x = 0, which is 0 = 0 read back by x's pin.
+    s = PolySolver(VarTable(), declared=["x"])
+    s.add_premise("x", "c")
+    s.propagate()
+    defs = s.make_defs({"f": Cond("x", 5, 7)})
+    v = s.implies(["f", "-", 5], defs)
+    root = s.proof_of(v)
+    f = s.table.var("f")
+    (leaf,) = s.log.scope(root)
+    assert s.log[leaf].rule == "Def" and s.log[leaf].fact == CaseDef(f, var(s, "x"), const(s, 5), const(s, 7))
+    (case,) = entries(s, root, "CaseZero")
+    assert rules(s, case) == ("CaseZero", ["Def", "Rewrite"]) and s.log[case].premises[0] == leaf
+    assert s.log[case].fact == EqZero(poly(s, {"f": 1}, -5))
+    guard = s.log[s.log[case].premises[1]]
+    assert guard.fact == EqZero(var(s, "x")) and [s.log[j].rule for j in guard.premises] == ["Pin", "Zero"]
+    assert not s.log.holes(root)
+
+
+def test_a_constant_guard_proves_its_branch_by_case_nonzero():
+    # f := (3 = 0 ? 5 : 7): NonzeroConst gives 3 != 0, and CaseNonzero f - 7 = 0
+    # from the Case's Def leaf. No Def leaf says f - 7 = 0: the query never gave it.
+    s = PolySolver(VarTable(), declared=["x"])
+    defs = s.make_defs({"f": Cond(3, 5, 7)})
+    v = s.implies(["f", "-", 7], defs)
+    root = s.proof_of(v)
+    (case,) = entries(s, root, "CaseNonzero")
+    assert rules(s, case) == ("CaseNonzero", ["Def", "NonzeroConst"])
+    assert s.log[case].fact == EqZero(poly(s, {"f": 1}, -7))
+    defs_used = [s.log[j].fact for j in s.log.leaves(root) if s.log[j].rule == "Def"]
+    assert defs_used == [CaseDef(s.table.var("f"), const(s, 3), const(s, 5), const(s, 7))]
+
+
+def test_an_index_entry_proves_a_guard_nonzero():
+    # In a fork that assumes y != 0, f := (y = 0 ? 5 : 7) is 7 by CaseNonzero
+    # from the Assume leaf, which is y's entry of the nonzero index.
+    s = PolySolver(VarTable(), declared=["y"])
+    y = s.table.var("y")
+    fork = s._assuming(P.var_poly(y), {y}, "y != 0", nonzero=True)
+    v = fork.implies(["f", "-", 7], s.make_defs({"f": Cond("y", 5, 7)}))
+    root = fork.proof_of(v)
+    (case,) = entries(fork, root, "CaseNonzero")
+    assert rules(fork, case) == ("CaseNonzero", ["Def", "Assume"])
+    assert {fork.log[j].rule for j in fork.log.scope(root)} == {"Def", "Assume"}
+
+
+def test_a_nested_case_resolves_one_guard_at_a_time():
+    # f := (x = 0 ? (y = 0 ? 1 : 2) : 3), with x = 0 and y = 0: CaseZero on
+    # the Def leaf gives f := (y = 0 ? 1 : 2), a Case again, and CaseZero on
+    # that gives f - 1 = 0.
+    s = PolySolver(VarTable(), declared=["x", "y"])
+    s.add_premise("x", "cx")
+    s.add_premise("y", "cy")
+    s.propagate()
+    v = s.implies(["f", "-", 1], s.make_defs({"f": Cond("x", Cond("y", 1, 2), 3)}))
+    root = s.proof_of(v)
+    f = s.table.var("f")
+    inner, outer = (s.log[j] for j in sorted(entries(s, root, "CaseZero"), reverse=True))
+    inner_case = Case(var(s, "y"), const(s, 1), const(s, 2))
+    assert s.log[outer.premises[0]].fact == CaseDef(f, var(s, "x"), inner_case, const(s, 3))
+    assert outer.fact == CaseDef(f, var(s, "y"), const(s, 1), const(s, 2))
+    assert s.log[inner.premises[0]] == outer and inner.fact == EqZero(poly(s, {"f": 1}, -1))
+
+
+def test_unit_cancel_proves_a6s_example():
+    # A6's example: s != 0 (the fork's assumption) and f := 1/s, the Case
+    # (s = 0 ? 0 : inv) with inv the inverse atom of s; the goal
+    # s (1 - s f) = 0. CaseNonzero gives f - inv = 0, and the goal reads
+    # s - s^2 inv = 0, whose key is k = s^2 inv - s. Times s it is
+    # s^2 (s inv) - s^2, which is 0 modulo s inv - 1, with the cofactor s^2:
+    # q' = 0 by Zero, and UnitCancel gives k = 0.
+    t = PolySolver(VarTable(), declared=["s"])
+    x = t.table.var("s")
+    fork = t._assuming(P.var_poly(x), {x}, "s != 0", nonzero=True)
+    q = ["s", "*", [1, "-", ["s", "*", "f"]]]
+    v = fork.implies(q, t.make_defs({"f": Quotient(1, "s")}))
+    assert isinstance(v, Implied) and v.rule == "unit-cancel"
+    root = fork.proof_of(v)
+    (inv,) = t._inverse_of
+    (unit,) = entries(fork, root, "UnitCancel")
+    assert rules(fork, unit) == ("UnitCancel", ["Assume", "Zero"])
+    squared = P.freeze({((x, 2),): 1})
+    assert fork.log[unit].data == {"inverses": [Variable(inv)], "cofactors": [Polynomial(squared)]}
+    assert fork.log[unit].fact == EqZero(P.freeze({tuple(sorted(((inv, 1), (x, 2)))): 1, ((x, 1),): t.p - 1}))
+    (case,) = entries(fork, root, "CaseNonzero")
+    assert rules(fork, case) == ("CaseNonzero", ["Def", "Assume"])
+    inverse = P.freeze(P.var_poly(inv))
+    assert fork.log[fork.log[case].premises[0]].fact == CaseDef(t.table.var("f"), var(t, "s"), (), inverse)
+    assert fork.log[root].fact == EqZero(Written.of(q))
+    assert {fork.log[j].rule for j in fork.log.scope(root)} == {"Def", "Assume"}
+
+
+def test_unit_cancel_puts_in_a_constant_inverse():
+    # d := 2 is accepted, f := n/d: f is n * inv with inv the inverse atom of
+    # d, and d reads 2. UnitCancel gives inv - 1/2 = 0 (d != 0 from 2 != 0
+    # read back, and 1 - d/2 reads 0), and Rewrite by it carries the goal
+    # 2 f - n = 0, which reads 0 once inv is 1/2, back to the goal with inv.
+    s = PolySolver(VarTable(), declared=["n", "d"])
+    s.add_premise(["d", "-", 2], "c")
+    s.propagate()
+    defs = s.make_defs({"f": Quotient("n", "d")})
+    v = s.implies([[2, "*", "f"], "-", "n"], defs)
+    root = s.proof_of(v)
+    (unit,) = entries(s, root, "UnitCancel")
+    (inv,) = s._inverse_of
+    half = pow(2, s.p - 2, s.p)
+    assert s.log[unit].fact == EqZero(P.freeze({((inv, 1),): 1, (): s.p - half}))
+    assert rules(s, unit) == ("UnitCancel", ["Rewrite", "Rewrite"])
+    assert any(s.log[j].data.get("x") == Variable(inv) for j in entries(s, root, "Rewrite"))
+    assert not s.log.holes(root)
+
+
+def test_a_fork_with_no_model_proves_the_goal_by_conflict_and_ex_falso():
+    # d = 0 is a premise (d is pinned), and the fork assumes d != 0: read
+    # under d's pin, the assumption is 0 != 0, and Zero gives 0 = 0. Conflict
+    # gives bottom, and ExFalso the goal, which needs no definition.
+    s = PolySolver(VarTable(), declared=["n", "d"])
+    s.add_premise("d", "d=0")
+    s.propagate()
+    d = s.table.var("d")
+    fork = s._assuming(P.var_poly(d), {d}, "d != 0", nonzero=True)
+    q = ["f", "-", 1]
+    v = fork.implies(q, s.make_defs({"f": Quotient("n", "d")}))
+    root = fork.proof_of(v)
+    assert rules(fork, root) == ("ExFalso", ["Conflict"]) and fork.log[root].fact == EqZero(Written.of(q))
+    conflict = fork.log[root].premises[0]
+    assert rules(fork, conflict) == ("Conflict", ["Rewrite", "Zero"]) and fork.log[conflict].fact == Bottom()
+    (assumed,) = fork.log.scope(root)
+    assert fork.log[assumed].rule == "Assume"
+
+
+def test_a_gate_opens_only_on_the_cheap_check():
+    # The cache holds an Implied of m - 1 that the full check gave (a
+    # stand-in for rule QC's): it does not open the gate. A premise m - 1 = 0
+    # then lets rule N prove it, and the gate opens.
+    s = PolySolver(VarTable(), declared=["m", "v"], constants=False)
+    m = s.table.var("m")
+    s._implied[P.zkey(P.add(P.var_poly(m), P.const(1, s.p), s.p, -1), s.p)] = Implied("qc-split")
+    s.add_gated_range("m", ["v", "-", 1], 0, 255, "g")
+    s.propagate()
+    assert s.gated_ranges_opened == 0
+    s.add_premise(["m", "-", 1], "on")
+    s.propagate()
+    assert s.gated_ranges_opened == 1
