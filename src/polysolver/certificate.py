@@ -67,11 +67,17 @@ The data of each rule the solver records so far:
   conclusion's G times T;
 - Interval: none; its premises are one range per variable of e, in the
   order the variables occur in e's polynomial;
+- Reduce: "j", with j*p <= L and H < (j + 1)*p for the premise
+  L <= N(e) <= H;
+- IntBound: "x": i and "w", the positive signed value of x's coefficient
+  in the first premise N(e) = 0's polynomial e; the second premise's
+  polynomial r is e without its term w*x;
 - Zero, FullRange, Hull, Enumerate, Meet, MeetSet, Filter, Pin, SumSplit,
-  NonzeroConst, NonzeroMul, Cancel: none, as each is checked from the
-  premises' and the conclusion's polynomials (SumSplit: the conclusion's
-  is the sum of the premises'; NonzeroMul: the product; Cancel: the
-  first premise's is the conclusion's times the second's).
+  NonzeroConst, NonzeroMul, Cancel, ExactZero: none, as each is checked
+  from the premises' and the conclusion's polynomials (SumSplit: the
+  conclusion's is the sum of the premises'; NonzeroMul: the product;
+  Cancel: the first premise's is the conclusion's times the second's;
+  ExactZero: the two premises' are equal once expanded).
 An answer with "proof": null was not proved, or its rules do not record
 their steps yet; one whose proof rests on a Hole is incomplete.
 """

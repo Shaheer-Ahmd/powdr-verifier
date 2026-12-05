@@ -314,3 +314,176 @@ def test_an_index_entry_is_read_under_the_solved_equations():
     nonzero = s.log[s.log[cancel].premises[1]]
     assert nonzero.rule == "Rewrite" and nonzero.premises == (s._solved_entry[s.table.var("a")], indexed)
     assert nonzero.fact == NonZero(P.freeze({((s.table.var("f"), 1),): 1, (): 251}))
+
+
+def var(s, name):
+    return P.freeze(P.var_poly(s.table.var(name)))
+
+
+def poly(s, terms: dict, c0: int = 0):
+    """The frozen polynomial c0 + sum c * name over ``terms`` ({name: c})."""
+    e = {((s.table.var(n), 1),): c % s.p for n, c in terms.items()}
+    if c0 % s.p:
+        e[()] = c0 % s.p
+    return P.freeze(e)
+
+
+def int_bound(s, name):
+    """The IntBound step x's range entry meets: (its entry, N(e) = 0's entry, the rest's Interval entry)."""
+    met = s.log[s._domains[s.table.var(name)].range_entry]
+    assert met.rule == "Meet"
+    bound = met.premises[1]
+    assert s.log[bound].rule == "IntBound" and s.log[bound].data["x"].v == s.table.var(name)
+    exact, rest = s.log[bound].premises
+    assert rules(s, exact) == ("ExactZero", [s.log[s.log[exact].premises[0]].rule, "Interval"])
+    assert s.log[rest].rule == "Interval"
+    return bound, exact, rest
+
+
+def test_a_sum_narrows_by_exact_zero_and_int_bound():
+    # A7's example: x + 2y - 5 = 0 with x in [0, 3] and y in [0, 255]. Interval
+    # and ExactZero give N(x + 2y - 5) = 0. For y, the rest x - 5 lies in
+    # [-5, -2], so y is in [1, 2]; then, read again, for x the rest 2y - 5
+    # lies in [-3, -1], so x is in [1, 3].
+    s = PolySolver(VarTable(), declared=["x", "y"])
+    s.add_range("x", 0, 3, "rx")
+    s.add_range("y", 0, 255, "ry")
+    s.add_premise([["x", "+", [2, "*", "y"]], "-", 5], "c")
+    s.propagate()
+    e = poly(s, {"x": 1, "y": 2}, -5)
+    bound, exact, rest = int_bound(s, "y")
+    assert s.log[bound].fact == Range(var(s, "y"), 1, 2) and s.log[bound].data["w"] == 2
+    assert s.log[exact].fact == IntRange(e, 0, 0)
+    assert s.log[s.log[exact].premises[1]].fact == IntRange(e, -5, 508)
+    assert s.log[rest].fact == IntRange(poly(s, {"x": 1}, -5), -5, -2)
+    bound, exact, rest = int_bound(s, "x")
+    assert s.log[bound].fact == Range(var(s, "x"), 1, 3) and s.log[bound].data["w"] == 1
+    assert s.log[s.log[exact].premises[1]].fact == IntRange(e, -3, 2)  # y is in [1, 2] now
+    assert s.log[rest].fact == IntRange(poly(s, {"y": 2}, -5), -3, -1)
+    for name in "xy":
+        assert not s.log.holes(s._domains[s.table.var(name)].range_entry)
+
+
+def test_a_negative_coefficient_bounds_through_match_by_minus_one():
+    # A7's example: x - 2y + 3 = 0 with x in [0, 5] and y in [0, 255]. y's
+    # weight is negative, so Match by -1 gives -x + 2y - 3 = 0, whose integer
+    # range [-8, 507] gives N = 0 by ExactZero. For y, the rest -x - 3 lies in
+    # [-8, -3], so y is in [2, 4].
+    s = PolySolver(VarTable(), declared=["x", "y"])
+    s.add_range("x", 0, 5, "rx")
+    s.add_range("y", 0, 255, "ry")
+    s.add_premise([["x", "-", [2, "*", "y"]], "+", 3], "c")
+    s.propagate()
+    minus_e = poly(s, {"x": -1, "y": 2}, -3)
+    bound, exact, rest = int_bound(s, "y")
+    assert s.log[bound].fact == Range(var(s, "y"), 2, 4) and s.log[bound].data["w"] == 2
+    match = s.log[s.log[exact].premises[0]]
+    assert match.rule == "Match" and match.data == {"c": s.p - 1} and match.fact == EqZero(minus_e)
+    assert s.log[s.log[exact].premises[1]].fact == IntRange(minus_e, -8, 507)
+    assert s.log[rest].fact == IntRange(poly(s, {"x": -1}, -3), -8, -3)
+    assert not s.log.holes(s._domains[s.table.var("y")].range_entry)
+
+
+def test_transfer_moves_a_range_by_int_bound():
+    # A7's example of moving a range: x in [0, 255] and x + y - 300 = 0, with y
+    # unranged, once x := 300 - y is accepted. Interval over x's range and
+    # FullRange for y gives [-300, p - 46], ExactZero N = 0, and for y the
+    # rest x - 300 lies in [-300, -45]: y in [45, 300], met with FullRange.
+    s = PolySolver(VarTable(), declared=["x", "y"])
+    s.add_range("x", 0, 255, "rx")
+    s.add_premise([["x", "+", "y"], "-", 300], "c")
+    s.add_solved_all([("x", [300, "-", "y"], "h:x")])
+    x, y = s.table.var("x"), s.table.var("y")
+    d = s._domains[y]
+    assert (d.lo, d.hi) == (45, 300)
+    assert rules(s, d.range_entry) == ("Meet", ["FullRange", "IntBound"])
+    bound, exact, rest = int_bound(s, "y")
+    e = poly(s, {"x": 1, "y": 1}, -300)
+    assert s.log[exact].premises[0] == s._solved_entry[x]
+    interval = s.log[s.log[exact].premises[1]]
+    assert interval.fact == IntRange(e, -300, s.p - 46)
+    assert [s.log[j].rule for j in interval.premises] == ["Meet", "FullRange"]
+    assert s.log[rest].fact == IntRange(poly(s, {"x": 1}, -300), -300, -45)
+    assert s.log[bound].data["w"] == 1 and not s.log.holes(d.range_entry)
+
+
+def test_transfer_with_a_shift_matches_by_minus_one():
+    # x in [10, 255] and x := y + 3: x - (y + 3) has y's weight -1, so Match by
+    # -1 gives -x + y + 3 = 0, in [-252, p - 8], and y is in [7, 252].
+    s = PolySolver(VarTable(), declared=["x", "y"])
+    s.add_range("x", 10, 255, "rx")
+    s.add_premise(["x", "-", ["y", "+", 3]], "c")
+    s.add_solved_all([("x", ["y", "+", 3], "h:x")])
+    d = s._domains[s.table.var("y")]
+    assert (d.lo, d.hi) == (7, 252)
+    bound, exact, rest = int_bound(s, "y")
+    match = s.log[s.log[exact].premises[0]]
+    assert match.rule == "Match" and match.data == {"c": s.p - 1}
+    assert match.premises == (s._solved_entry[s.table.var("x")],)
+    assert s.log[s.log[exact].premises[1]].fact == IntRange(poly(s, {"x": -1, "y": 1}, 3), -252, s.p - 8)
+    assert s.log[rest].fact == IntRange(poly(s, {"x": -1}, 3), -252, -7)
+    assert not s.log.holes(d.range_entry)
+
+
+def test_a_nowrap_pin_is_nowrap_then_roots():
+    # x + (y - 3)^2 = 0 with x, y in [0, 100]: as integers the sum is at most
+    # 100 + 97^2 < p, so NoWrap (G = 1) gives x = 0 and y - 3 = 0, and Roots
+    # the sets {0} and {3}. Both NoWraps read the same premises.
+    s = PolySolver(VarTable(), declared=["x", "y"])
+    s.add_range("x", 0, 100, "rx")
+    s.add_range("y", 0, 100, "ry")
+    s.add_premise(["x", "+", [["y", "-", 3], "*", ["y", "-", 3]]], "c")
+    s.propagate()
+    nowraps = []
+    for name, value, factor in (("x", 0, (1, 0)), ("y", 3, (1, s.p - 3))):
+        d = s._domains[s.table.var(name)]
+        assert d.values == {value}
+        assert rules(s, d.set_entry) == ("Filter", ["Roots", "Meet"])
+        roots = s.log[s.log[d.set_entry].premises[0]]
+        assert roots.data == {"c": 1, "factors": (factor,)} and roots.fact == InSet(var(s, name), {value})
+        assert rules(s, roots.premises[0])[0] == "NoWrap"
+        nowraps.append(s.log[roots.premises[0]])
+        assert not s.log.holes(d.set_entry)
+    nx, ny = nowraps
+    assert nx.premises == ny.premises and (nx.data["T"], ny.data["T"]) == (0, 1)
+    assert nx.fact == EqZero(var(s, "x")) and ny.fact == EqZero(poly(s, {"y": 1}, -3))
+    assert nx.data["G"] == Polynomial((((), 1),)) and nx.data["bound"] == 100 + 97 * 97
+    key, range_x, interval_y = nx.premises
+    assert s.log[range_x].fact == Range(var(s, "x"), 0, 100)
+    assert s.log[interval_y].fact == IntRange(poly(s, {"y": 1}, -3), -3, 97)
+
+
+def test_the_open_end_is_match_interval_reduce_rewrite():
+    # The caller's v - 1 in [0, 255] is r - (v - 1) = 0 with r in [0, 255].
+    # Match gives v - (r + 1) = 0, Interval 1 <= N(r + 1) <= 256, Reduce
+    # (j = 0) r + 1 in [1, 256], and Rewrite moves it onto v, which had no
+    # range: Meet with FullRange.
+    s = PolySolver(VarTable(), declared=["v"])
+    name = s.add_range_of(["v", "-", 1], 0, 255, "lookup")
+    s.propagate()
+    v = s.table.var("v")
+    d = s._domains[v]
+    assert (d.lo, d.hi) == (1, 256)
+    assert rules(s, d.range_entry) == ("Meet", ["FullRange", "Rewrite"])
+    moved = s.log[s.log[d.range_entry].premises[1]]
+    assert moved.data["x"].v == v and moved.fact == Range(var(s, "v"), 1, 256)
+    eq, reduced = moved.premises
+    assert s.log[eq].fact == EqZero(poly(s, {"v": 1, name: -1}, -1))
+    assert rules(s, reduced) == ("Reduce", ["Interval"]) and s.log[reduced].data == {"j": 0}
+    assert s.log[reduced].fact == Range(poly(s, {name: 1}, 1), 1, 256)
+    assert {s.log[j].rule for j in s.log.leaves(d.range_entry)} == {"Input", "Name"}
+
+
+def test_the_open_end_below_zero_reduces_by_minus_one():
+    # v + 300 in [0, 255]: v = r - 300 has the integer range [-300, -45], which
+    # lies in [-p, 0): Reduce with j = -1 gives v in [p - 300, p - 45].
+    s = PolySolver(VarTable(), declared=["v"])
+    s.add_range_of(["v", "+", 300], 0, 255, "lookup")
+    s.propagate()
+    d = s._domains[s.table.var("v")]
+    assert (d.lo, d.hi) == (s.p - 300, s.p - 45)
+    moved = s.log[d.range_entry].premises[1]
+    reduced = s.log[s.log[moved].premises[1]]
+    assert reduced.rule == "Reduce" and reduced.data == {"j": -1}
+    assert s.log[reduced.premises[0]].fact.L == -300 and s.log[reduced.premises[0]].fact.H == -45
+    assert not s.log.holes(d.range_entry)

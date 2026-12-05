@@ -8,9 +8,10 @@ rules not converted yet (Hole), and inside a fork also the fork's
 assumptions (Assume); never a query's definitions (Def). Every Rewrite must
 be one: one equation x - t = 0, then the fact it rewrites, and a conclusion
 that agrees with that fact once x is replaced by t. The other rules of the
-cheap check and the non-zero index must have their premises' kinds, in
-their order, and the data their checks read (check_shape); the integer
-ones are checked, the polynomial ones are not, to stay fast. An answer of
+cheap check, the non-zero index and the integer ranges must have their
+premises' kinds, in their order, and the data their checks read
+(check_shape); the integer ones are checked, the polynomial ones are not,
+to stay fast. An answer of
 implies must have, as its proof's fact, the goal exactly as asked.
 """
 
@@ -90,6 +91,10 @@ _SHAPES = {
     "NonzeroInterval": ((IntRange,), NonZero),
     "Interval": (None, IntRange),
     "NoWrap": (None, EqZero),
+    "ExactZero": ((EqZero, IntRange), IntRange),
+    "Reduce": ((IntRange,), Range),
+    "IntBound": ((IntRange, IntRange), Range),
+    "Roots": ((EqZero,), InSet),
 }
 
 
@@ -140,6 +145,34 @@ def check_shape(s, i: int) -> None:
         bound = sum(x * f.hi for x, f in zip(c, facts[1 : 1 + n], strict=True))
         bound += sum(x * max(f.L**2, f.H**2) for x, f in zip(d, facts[1 + n :], strict=True))
         assert bound == e.data["bound"] < p, f"NoWrap {i}: bound {bound}, data {e.data}"
+    elif e.rule == "ExactZero":
+        # e = 0 and L <= N(e) <= H inside (-p, p) give N(e) = 0.
+        eq, f = facts
+        assert e.fact == IntRange(f.e, 0, 0) and -p < f.L and f.H < p, f"ExactZero {i}: {f}"
+        assert _expand(s, eq.e) == dict(f.e), f"ExactZero {i}: {eq} and {f} differ"
+    elif e.rule == "Reduce":
+        # L <= N(e) <= H between j*p and (j + 1)*p gives L - j*p <= e <= H - j*p.
+        (f,) = facts
+        j = e.data["j"]
+        assert j * p <= f.L and f.H < (j + 1) * p, f"Reduce {i}: j = {j} for {f}"
+        assert e.fact == Range(f.e, f.L - j * p, f.H - j * p), f"Reduce {i}: {f} gives {e.fact}"
+    elif e.rule == "IntBound":
+        # N(e) = 0 with e = w*x + r, and L <= N(r) <= H: x in [ceil(-H/w), floor(-L/w)], within [0, p).
+        zero, rest = facts
+        x, w = e.data["x"], e.data["w"]
+        assert isinstance(x, Variable) and isinstance(w, int) and w > 0, f"IntBound {i}: data {e.data}"
+        assert (zero.L, zero.H) == (0, 0), f"IntBound {i}: {zero} is not N(e) = 0"
+        r = dict(zero.e)
+        c = r.pop(((x.v, 1),), 0)
+        assert (c - p if c > p // 2 else c) == w and r == dict(rest.e), f"IntBound {i}: {zero}, {rest}"
+        lo, hi = max(0, -(rest.H // w)), min(p - 1, -rest.L // w)
+        assert e.fact == Range(((((x.v, 1),), 1),), lo, hi), f"IntBound {i}: {e.fact}, not [{lo}, {hi}]"
+    elif e.rule == "Roots":
+        # c * prod (a*x + b) = 0 gives x in {-b/a}; the product itself is not expanded.
+        factors = e.data["factors"]
+        assert e.data["c"] % p and all(a % p for a, _ in factors), f"Roots {i}: data {e.data}"
+        roots = frozenset(-b * pow(a, p - 2, p) % p for a, b in factors)
+        assert e.fact.values == roots, f"Roots {i}: {e.fact}, roots {sorted(roots)}"
 
 
 def check_rewrite(s, i: int) -> None:

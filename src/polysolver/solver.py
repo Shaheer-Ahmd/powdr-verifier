@@ -512,12 +512,18 @@ class _SumTerm(NamedTuple):
 
 
 class _IntegerSum(NamedTuple):
-    """A premise read by rule IB as an integer: const + the terms' values."""
+    """A premise read by rule IB as an integer: const + the terms' values.
+
+    The sum is the integer value of k * e, for the premise's key e; its
+    terms' intervals read the variables' domains as ``domains`` holds them.
+    """
 
     const: int
     terms: list[_SumTerm]
     lo: int  # const + the terms' lo: the least value the sum can take
     hi: int  # const + the terms' hi: the greatest
+    k: int  # the nonzero constant the key is scaled by
+    domains: dict[Var, _Domain]  # the domains of the sum's variables and groups' members
 
 
 class _Pivot(NamedTuple):
@@ -878,6 +884,7 @@ class PolySolver:
         # under) -> the entry for its reading (_nonzero_entry).
         self._nonzero_readings: dict[tuple[int, tuple[int, ...]], int] = {}
         self._nonzero_consts: dict[int, int] = {}  # c -> the entry for c != 0 (NonzeroConst)
+        self._full_ranges: dict[Var, int] = {}  # v -> the entry for 0 <= v <= p - 1 (FullRange)
         self._i_depth = 0  # how many rule I forks deep this solver is
         # (tag, last verdict, agreed with x's value) per equation, in call order
         self.solved_log: list[tuple[str, Verdict, bool]] = []
@@ -1290,8 +1297,9 @@ class PolySolver:
         Changes the store (tags: x's domain and the solved equation):
         - t = y + b or t = b - y: y's domain narrows to x's, shifted
           (y = x - b) or mirrored (y = b - x). A finite set carries over
-          value by value; a range only if the moved range does not wrap
-          around p (y is x - b as an integer only then).
+          value by value (Rewrite, Invert); a range only if the moved range
+          does not wrap around p (y is x - b as an integer only then), by
+          Interval, ExactZero and IntBound.
         - any other affine t: a fresh variable r, declared here, with the
           premise r - t, x's range and x's set if it has one: r is a name
           for t, so every model extends by r := t. Each record moves onto
@@ -1309,16 +1317,12 @@ class PolySolver:
 
                 def carried() -> int:
                     # x - t = 0 turns x's set D into t in D, and Invert with
-                    # t = a*y + b gives y's. A range is moved the same way,
-                    # Invert standing in for Interval, ExactZero and IntBound,
-                    # which do not record themselves yet.
-                    eq, on_t = (x, self._solved_entry[x]), P.freeze(t)
+                    # t = a*y + b gives y's. A range moves by IntBound.
                     if values is None:
-                        on_t = self._rewrite_chain(d.range_entry, [(eq, Range(on_t, d.lo, d.hi))])
-                        fact = Range(self._var_term(y), lo, hi)
-                    else:
-                        on_t = self._rewrite_chain(d.set_entry, [(eq, InSet(on_t, d.values))])
-                        fact = InSet(self._var_term(y), values)
+                        return self._transfer_range_entry(x, t, y, lo, hi, why)
+                    eq, on_t = (x, self._solved_entry[x]), P.freeze(t)
+                    on_t = self._rewrite_chain(d.set_entry, [(eq, InSet(on_t, d.values))])
+                    fact = InSet(self._var_term(y), values)
                     return self.log.derive("Invert", fact, (on_t,), a=a, b=b)
 
                 self.ranges_carried += self._narrow_domain(y, lo, hi, why, values, entry=carried)
@@ -1347,6 +1351,33 @@ class PolySolver:
         # for the caller's _substitute_pins.
         self._store_domain(r, _Domain(d.lo, d.hi, d.values, why, range_entry, set_entry), None)
         self.ranges_carried += 1
+
+    def _transfer_range_entry(
+        self, x: Var, t: P.Poly, y: Var, lo: int, hi: int, tags: list[str]
+    ) -> int:
+        """Rule RT's range [lo, hi] for y, from x's range and x - t = 0 with t = a*y + b, a = 1 or -1: its log entry.
+
+        e = x - t has y's coefficient -a; for a = 1, Match by -1 turns
+        e = 0 into -e = 0, so that y's weight is 1. Interval over x's range
+        and y's (FullRange if y has none) puts N(e) inside (-p, p), and
+        ExactZero gives N(e) = 0. Interval of the rest r = e - y and
+        IntBound give y's range. When the moved range [lo, hi] does not
+        wrap around p, as for every range rule RT moves, both hold and the
+        range is [lo, hi]; a Hole would stand for it otherwise.
+        """
+        p = self.p
+        at, e = self._solved_entry[x], dict(self._minus(x, t))
+        if e[((y, 1),)] != 1:
+            e = P.scale(e, p - 1, p)
+            at = self.log.derive("Match", EqZero(P.freeze(e)), (at,), c=p - 1)
+        interval, lo_e, hi_e = self._interval_entry(e)
+        if -p < lo_e and hi_e < p:
+            exact = self.log.derive("ExactZero", IntRange(P.freeze(e), 0, 0), (at, interval))
+            rest, lo_r, hi_r = self._interval_entry({m: c for m, c in e.items() if m != ((y, 1),)})
+            if (max(0, -hi_r), min(p - 1, -lo_r)) == (lo, hi):
+                fact = Range(self._var_term(y), lo, hi)
+                return self.log.derive("IntBound", fact, (exact, rest), x=Variable(y), w=1)
+        return self._hole(Range(self._var_term(y), lo, hi), tags, "_rule_rt")
 
     def _rt_single(self, t: P.Poly) -> tuple[Var, int, int] | None:
         """(y, a, b) if t = a*y + b with a = 1 or -1 (p - 1): the t rule RT moves a domain onto exactly."""
@@ -1431,7 +1462,7 @@ class PolySolver:
         if old is not None:
             known = old.range_entry
         else:
-            known = self.log.derive("FullRange", Range(term, 0, self.p - 1))
+            known = self._full_range(v)
         if kept is None:
             set_entry = None
             range_entry = self.log.derive("Meet", Range(term, new_lo, new_hi), (known, entry))
@@ -2377,12 +2408,7 @@ class PolySolver:
         p = self.p
         s, picks, bound = self._no_wrap_witness(linear, squares, domains)
         xs = sorted(linear)
-        forms = []  # each square's form L = w.x + t, at its pivot
-        for _, w, t in picks:
-            form = {((v, 1),): wv for v, wv in w.items()}
-            if t:
-                form[()] = t
-            forms.append(form)
+        forms = self._no_wrap_forms(picks)
         if a in linear:
             term, ti = P.var_poly(a), xs.index(a)
         else:
@@ -2400,22 +2426,55 @@ class PolySolver:
         if s != 1:
             e = Written([self._poly_expr(g), "*", self._poly_expr(P.scale(polys[fi], s, p))])
             at = self.log.derive("Match", EqZero(e), (at,), c=s)
-        ranges = [domains[x].range_entry for x in xs]
-        intervals = [self._interval_entry(form, domains)[0] for form in forms]
-        at = self.log.derive(
-            "NoWrap",
-            EqZero(P.freeze(gt)),
-            (at, *ranges, *intervals),
-            c=tuple(s * linear[x] % p for x in xs),
-            d=tuple(s * c % p for c, _, _ in picks),
-            T=ti,
-            G=Polynomial(P.freeze(g)),
-            bound=bound,
-        )
+        premises, data = self._no_wrap_premises(at, linear, picks, forms, s, bound, g, domains)
+        at = self.log.derive("NoWrap", EqZero(P.freeze(gt)), premises, T=ti, **data)
         lead = gt[k[0][0]]
         if lead == 1:
             return at
         return self.log.derive("Match", EqZero(k), (at,), c=pow(lead, p - 2, p))
+
+    @staticmethod
+    def _no_wrap_forms(picks: list[tuple[int, dict, int]]) -> list[P.Poly]:
+        """Each square's form L = w.x + t, for its pivot's (c, w, t) in ``picks``."""
+        forms = []
+        for _, w, t in picks:
+            form = {((v, 1),): wv for v, wv in w.items()}
+            if t:
+                form[()] = t
+            forms.append(form)
+        return forms
+
+    def _no_wrap_premises(
+        self,
+        at: int,
+        linear: dict,
+        picks: list[tuple[int, dict, int]],
+        forms: list[P.Poly],
+        s: int,
+        bound: int,
+        g: P.Poly,
+        domains: Mapping[Var, _Domain],
+    ) -> tuple[tuple[int, ...], dict]:
+        """NoWrap's premises and its data but T, for a sum S = sum c_i * a_i + sum c_k * L_k^2.
+
+        ``at`` is the log entry for G * (s * S) = 0, for the scaling s and
+        the product G of the other factors (``g``). S has the terms
+        ``linear`` ({a_i: c_i}) and squares whose pivots' (c, w, t) are
+        ``picks`` and whose forms are ``forms``; ``bound`` is the sum's
+        least bound below p. The premises: ``at``, the range of each a_i in
+        ``domains`` (by id), then Interval of each form over them.
+        """
+        p = self.p
+        xs = sorted(linear)
+        ranges = [domains[x].range_entry for x in xs]
+        intervals = [self._interval_entry(form, domains)[0] for form in forms]
+        data = {
+            "c": tuple(s * linear[x] % p for x in xs),
+            "d": tuple(s * c % p for c, _, _ in picks),
+            "G": Polynomial(P.freeze(g)),
+            "bound": bound,
+        }
+        return (at, *ranges, *intervals), data
 
     def _no_wrap_witness(
         self, linear: dict, squares: list, domains: dict[Var, _Domain]
@@ -3047,6 +3106,12 @@ class PolySolver:
         premises over the variable again: that is how a narrowing passes
         along a chain of premises. At most INTEGER_BOUNDS_CAP narrowing
         rounds per premise (a policy).
+
+        The range a term w * x gives x rests on Match by k (Scaling),
+        Interval and ExactZero, which give N(k * e) = 0 for the key e, then
+        Interval of the other terms and IntBound (_int_bound_entry). With
+        groups, the integer ranges need IntervalGroup and the members'
+        sets IntBoundGroup, which do not record themselves yet: Holes.
         """
         lin = self._linear(self._premise_key(i))
         if lin is None or len(lin[0]) < 2:
@@ -3067,9 +3132,11 @@ class PolySolver:
         tags = self._premise_tags(i) + [t for g, _ in groups for t in self._premise_tags(g)]
         tags += self._domain_tags(sorted(read, key=self.table.name))
         narrowed = False
+        # The premise, its reading and the steps its narrowings share; None with groups.
+        steps = None if groups else (i, total, {})
         for term in total.terms:
             # term = -(the other terms), and those lie in [total.lo - term.lo, total.hi - term.hi].
-            changed = self._narrow_term(term, term.hi - total.hi, term.lo - total.lo, tags)
+            changed = self._narrow_term(term, term.hi - total.hi, term.lo - total.lo, tags, steps)
             if changed is None:
                 self.integer_bound_contradictions += 1
                 return
@@ -3091,7 +3158,10 @@ class PolySolver:
         rule_IB_open). Otherwise nothing: y may be either side of the
         multiple. The range goes through _narrow_domain, tagged with the
         premise, the groups used and the domains read. Once y is ranged,
-        rule IB reads the premise as a whole.
+        rule IB reads the premise as a whole. The range rests on Match,
+        Interval, Reduce and Rewrite (_open_end_entry); with groups, the
+        integer range needs IntervalGroup, which does not record itself
+        yet: a Hole.
         A policy (_propagate_premise): only premises that mention a fresh
         name are read, unless OPEN_END_EVERYWHERE. Everywhere, every
         variable an equality ties to a ranged one gets a range; on the keccak
@@ -3129,15 +3199,53 @@ class PolySolver:
             return  # crosses a multiple of p, or says nothing
         tags = self._premise_tags(i) + [t for g, _ in groups for t in self._premise_tags(g)]
         tags += self._domain_tags(sorted(set(others) | grouped, key=self.table.name))
-        if self._narrow_domain(y, lo - j * p, hi - j * p, tags):
+
+        def open_end() -> int:
+            return self._open_end_entry(self._key_proof(i), dict(self._premise_key(i)), y, j)
+
+        # With groups, t's integer range needs IntervalGroup, which does not record itself yet.
+        entry = None if groups else open_end
+        if self._narrow_domain(y, lo - j * p, hi - j * p, tags, entry=entry):
             self.integer_bound_open_ends += 1
             self._integer_bound_rounds[i] += 1
 
-    def _narrow_term(self, term: _SumTerm, lo: int, hi: int, tags: list[str]) -> bool | None:
+    def _open_end_entry(
+        self, at: int, e: P.Poly, y: Var, j: int, domains: Mapping[Var, _Domain] | None = None
+    ) -> int:
+        """IB's open end on the affine e = 0 (``at``'s fact), for its variable y: the log entry for y's range.
+
+        Match by 1/c_y, for y's coefficient c_y, gives y - t = 0. Interval
+        of t over the ranges in ``domains`` (the store's, if None) gives
+        L <= N(t) <= H, and Reduce, with j * p <= L and H < (j + 1) * p,
+        gives L - j*p <= t <= H - j*p. Rewrite with y - t = 0 moves that
+        range onto y.
+        """
+        p = self.p
+        c = pow(e[((y, 1),)], p - 2, p)
+        if c != 1:
+            e = P.scale(e, c, p)
+            at = self.log.derive("Match", EqZero(P.freeze(e)), (at,), c=c)
+        t = {m: p - v for m, v in e.items() if m != ((y, 1),)}  # e is y - t
+        interval, lo, hi = self._interval_entry(t, domains)
+        lo, hi = lo - j * p, hi - j * p
+        reduced = self.log.derive("Reduce", Range(P.freeze(t), lo, hi), (interval,), j=j)
+        return self._rewrite_chain(reduced, [((y, at), Range(self._var_term(y), lo, hi))])
+
+    def _narrow_term(
+        self,
+        term: _SumTerm,
+        lo: int,
+        hi: int,
+        tags: list[str],
+        steps: tuple[int, _IntegerSum, dict] | None = None,
+    ) -> bool | None:
         """Narrow the domains so that rule IB's ``term`` lies in [lo, hi]: True if any changed.
 
         None if no value fits (the premises contradict each other); then
-        nothing is narrowed.
+        nothing is narrowed. ``steps`` holds the premise's id, its integer
+        sum and the steps its narrowings share so far, for the entry of a
+        variable's new range; None leaves a Hole, as a group term always
+        does.
         """
         if term.group is None:
             ((x, w),) = term.weights.items()
@@ -3149,7 +3257,12 @@ class PolySolver:
             new_lo, new_hi = max(d.lo, -(-lo // w)), min(d.hi, hi // w)  # ceil, floor
             if new_lo > new_hi:
                 return None
-            changed = self._narrow_domain(x, new_lo, new_hi, tags)
+
+            def bound() -> int:
+                return self._int_bound_entry(*steps, term)
+
+            entry = None if steps is None else bound
+            changed = self._narrow_domain(x, new_lo, new_hi, tags, entry=entry)
             self.integer_bound_narrowings += changed
             return changed
         # A group term is the weight of the member that is 1: that member's
@@ -3166,6 +3279,53 @@ class PolySolver:
             changed |= self._narrow_domain(fits[0], 1, 1, tags, _SET_1)
         self.integer_bound_narrowings += changed
         return changed
+
+    def _int_bound_entry(self, i: int, total: _IntegerSum, shared: dict, term: _SumTerm) -> int:
+        """IntBound for ``term``, w * x in premise i's integer sum ``total``: the log entry for x's range.
+
+        IntBound reads N(e) = 0 for an e in which x's weight is positive:
+        e = k * key for w > 0, -(k * key) for w < 0 (_exact_zero_entry).
+        The rest r = e - |w| * x has its integer range by Interval over
+        ``total``'s domains, and IntBound gives
+        max(0, ceil(-H / |w|)) <= x <= min(p - 1, floor(-L / |w|)).
+        ``shared`` holds the steps the premise's narrowings share, made on
+        first use.
+        """
+        ((x, w),) = term.weights.items()
+        sign = 1 if w > 0 else -1
+        held = shared.get(sign)
+        if held is None:
+            held = shared[sign] = self._exact_zero_entry(i, total, shared, sign)
+        at, e = held
+        rest, lo, hi = self._interval_entry({m: c for m, c in e.items() if m != ((x, 1),)}, total.domains)
+        w = abs(w)
+        fact = Range(self._var_term(x), max(0, -(hi // w)), min(self.p - 1, -lo // w))
+        return self.log.derive("IntBound", fact, (at, rest), x=Variable(x), w=w)
+
+    def _exact_zero_entry(
+        self, i: int, total: _IntegerSum, shared: dict, sign: int
+    ) -> tuple[int, P.Poly]:
+        """N(e) = 0 for e = sign * k * key, premise i's key read as ``total`` reads it: the log entry and e.
+
+        Match by k from the key = 0 gives k * key = 0 (Scaling; the key's
+        own entry if k = 1), kept in ``shared`` under 0; Match by -1 then
+        gives -(k * key) = 0 for sign -1. Interval over ``total``'s domains
+        puts N(e) inside (-p, p), and ExactZero gives N(e) = 0.
+        """
+        p = self.p
+        scaled = shared.get(0)
+        if scaled is None:
+            at, e = self._key_proof(i), dict(self._premise_key(i))
+            if total.k != 1:
+                e = P.scale(e, total.k, p)
+                at = self.log.derive("Match", EqZero(P.freeze(e)), (at,), c=total.k)
+            scaled = shared[0] = (at, e)
+        at, e = scaled
+        if sign < 0:
+            e = P.scale(e, p - 1, p)
+            at = self.log.derive("Match", EqZero(P.freeze(e)), (at,), c=p - 1)
+        interval, _, _ = self._interval_entry(e, total.domains)
+        return self.log.derive("ExactZero", IntRange(P.freeze(e), 0, 0), (at, interval)), e
 
     def _ib_groups(self, i: int, coeffs: dict[Var, int]) -> list[tuple[int, list[Var]]]:
         """The one-hot groups whose members rule IB counts as one term in premise i.
@@ -3203,20 +3363,24 @@ class PolySolver:
         within (-p, p). (Ties go to the smallest multiplier, so the choice
         is deterministic.) The members of ``groups`` form one term each;
         a group none of whose members can be 1 is a contradiction: None.
+        The reading keeps its multiplier k and the domains it read, which
+        the steps behind a narrowing read again, after the narrowings of
+        earlier terms have changed the store.
         """
         p = self.p
         grouped = {m for _, members in groups for m in members}
+        domains = {x: self._domains[x] for x in (*coeffs, *grouped)}
         best = None
         for k in sorted({1, p - 1} | {pow(c, p - 2, p) for c in coeffs.values()}):
             terms = []
             for x, c in coeffs.items():
                 if x not in grouped:
-                    w, d = _signed(c * k % p, p), self._domains[x]
+                    w, d = _signed(c * k % p, p), domains[x]
                     ends = (w * d.lo, w * d.hi)
                     terms.append(_SumTerm({x: w}, None, min(ends), max(ends)))
             for g, members in groups:
                 weights = {m: _signed(coeffs.get(m, 0) * k % p, p) for m in members}
-                on = [weights[m] for m in members if self._domains[m].hi >= 1]
+                on = [weights[m] for m in members if domains[m].hi >= 1]
                 if not on:
                     return None
                 terms.append(_SumTerm(weights, g, min(on), max(on)))
@@ -3224,7 +3388,7 @@ class PolySolver:
             lo = const + sum(t.lo for t in terms)
             hi = const + sum(t.hi for t in terms)
             if -p < lo and hi < p and (best is None or hi - lo < best.hi - best.lo):
-                best = _IntegerSum(const, terms, lo, hi)
+                best = _IntegerSum(const, terms, lo, hi, k, domains)
         return best
 
     def _rule_s_pins(self, i: int) -> None:
@@ -3237,7 +3401,8 @@ class PolySolver:
         an L_j = w*x + t over one variable. An L_j over several variables is
         an equation, which no domain holds: rule S proves it as a query, and
         it enters Sol only as a checked equation (see _square_equations).
-        Tags: the premise and the domains of all its variables.
+        Tags: the premise and the domains of all its variables. Each pin's
+        set rests on NoWrap with G = 1 and Roots (_no_wrap_pin_entry).
         """
         k = self._premise_key(i)
         terms = self._nonneg_terms(dict(k)) if k else None
@@ -3248,14 +3413,65 @@ class PolySolver:
             return  # one variable: rule D's
         if self._no_wrap_terms(linear, squares):
             return
-        tags = self._premise_tags(i) + self._domain_tags(sorted(self._term_vars(linear, squares)))
+        term_vars = self._term_vars(linear, squares)
+        tags = self._premise_tags(i) + self._domain_tags(sorted(term_vars))
+        # The domains the bound read, before the pins below narrow them, and
+        # NoWrap's premises and data, which the pins share.
+        domains = {v: self._domains[v] for v in term_vars}
+        shared: list = []
+
+        def pin(ti: int) -> Callable[[], int]:
+            return lambda: self._no_wrap_pin_entry(i, linear, squares, domains, shared, ti)
+
+        xs = sorted(linear)
         for v in linear:
-            self.nowrap_pins += self._narrow_domain(v, 0, 0, tags, _SET_0)
-        for _, w, t in squares:
+            self.nowrap_pins += self._narrow_domain(v, 0, 0, tags, _SET_0, entry=pin(xs.index(v)))
+        for j, (_, w, t) in enumerate(squares):
             if len(w) == 1:
                 ((x, wx),) = w.items()
                 value = -t * pow(wx, self.p - 2, self.p) % self.p
-                self.nowrap_pins += self._narrow_domain(x, value, value, tags, frozenset((value,)))
+                entry = pin(len(xs) + j)
+                self.nowrap_pins += self._narrow_domain(
+                    x, value, value, tags, frozenset((value,)), entry=entry
+                )
+
+    def _no_wrap_pin_entry(
+        self,
+        i: int,
+        linear: dict,
+        squares: list,
+        domains: dict[Var, _Domain],
+        shared: list,
+        ti: int,
+    ) -> int:
+        """Rule S' on premise i: the log entry for x in {v}, from its sum's term T over one variable x.
+
+        Premise i's key is the sum S with terms ``linear`` and ``squares``;
+        T is the ti-th of its a_i (by id), then of its squares' forms. With
+        the scaling s and pivots of the least bound over ``domains``: Match
+        by s, if s != 1, gives s * S = 0 from the key = 0; NoWrap with G = 1
+        gives T = 0; Roots gives T's root. ``shared`` keeps NoWrap's
+        premises, its data and the terms, made by the premise's first pin.
+        """
+        p = self.p
+        if not shared:
+            s, picks, bound = self._no_wrap_witness(linear, squares, domains)
+            forms = self._no_wrap_forms(picks)
+            at = self._key_proof(i)
+            if s != 1:
+                e = P.scale(dict(self._premise_key(i)), s, p)
+                at = self.log.derive("Match", EqZero(P.freeze(e)), (at,), c=s)
+            one = P.const(1, p)
+            premises, data = self._no_wrap_premises(at, linear, picks, forms, s, bound, one, domains)
+            shared.extend((premises, data, [P.var_poly(x) for x in sorted(linear)] + forms))
+        premises, data, terms = shared
+        term = terms[ti]
+        at = self.log.derive("NoWrap", EqZero(P.freeze(term)), premises, T=ti, **data)
+        ((m, a),) = ((m, c) for m, c in term.items() if m)
+        ((x, _),) = m
+        b = term.get((), 0)
+        root = frozenset((-b * pow(a, p - 2, p) % p,))
+        return self.log.derive("Roots", InSet(self._var_term(x), root), (at,), c=1, factors=((a, b),))
 
     def _square_equations(self, i: int, tag: str) -> list[tuple[str, Expr, str]]:
         """Candidate equations x = t from premise i's squares over several variables.
@@ -3790,6 +4006,14 @@ class PolySolver:
             return entry
         return self.log.derive("NonzeroMul", NonZero(P.freeze(f)), (self._nonzero_const(c), entry))
 
+    def _full_range(self, v: Var) -> int:
+        """The log entry for 0 <= v <= p - 1 (FullRange), for a variable with no range record; made once per v."""
+        entry = self._full_ranges.get(v)
+        if entry is None:
+            fact = Range(self._var_term(v), 0, self.p - 1)
+            entry = self._full_ranges[v] = self.log.derive("FullRange", fact)
+        return entry
+
     def _nonzero_const(self, c: int) -> int:
         """The log entry for c != 0, for a nonzero constant c (NonzeroConst); made once per c."""
         entry = self._nonzero_consts.get(c)
@@ -3823,7 +4047,7 @@ class PolySolver:
             d = doms.get(x)
             if d is None:
                 lo, hi = 0, p - 1
-                premises.append(self.log.derive("FullRange", Range(self._var_term(x), lo, hi)))
+                premises.append(self._full_range(x))
             else:
                 lo, hi = d.lo, d.hi
                 premises.append(d.range_entry)
@@ -4267,7 +4491,8 @@ class PolySolver:
         As _rule_ib_open, without one-hot groups: y = k * (c0 + sum c_x * x)
         with k = -1/c_y, read with signed integers over the ranges, is some
         integer in [lo, hi]; if that crosses no multiple of p, y lies in
-        [lo - j*p, hi - j*p] with j = lo // p.
+        [lo - j*p, hi - j*p] with j = lo // p. Its steps are those of
+        _open_end_entry.
         """
         p = self.p
         k = (p - pow(coeffs[y], p - 2, p)) % p
