@@ -130,7 +130,8 @@ def test_a_split_cites_its_forks_adopted_entries_and_discharges_their_assumption
     assert y0 in log and psi0 in log and y1 in log and psi1 in log and unused not in log
     assert log.scope(y0) == {psi0}  # an adopted entry keeps its scope
     split = log.derive("Split", EqZero(poly((1, Y))), (y0, y1), discharges=[psi0, psi1])
-    assert not log.scope(split) and log.leaves(split) == {psi0, c, y1}
+    # The Split rests on neither assumption: psi0, which y0 reads, is discharged.
+    assert not log.scope(split) and log.leaves(split) == {c, y1}
     # A premise's assumption must be an Assume leaf, one per premise.
     with pytest.raises(ValueError):
         log.derive("Split", EqZero(poly((1, Y))), (y0, y1), discharges=[psi0])
@@ -189,3 +190,40 @@ def test_cases_discharges_a_list_of_leaves_per_case():
     log.adopt(outer, cases)
     assert all(j in log for j in leaves.values()) and other in log
     assert sorted(log[cases].discharged()) == sorted(leaves.values())
+
+
+def test_define_discharges_its_name_leaf():
+    # The Name leaf r - x = 0 (variable 2 is r) carries x in [0, 3] onto r
+    # and back by two Rewrites: a fact without r that rests on the leaf.
+    # Define discharges it, and the root rests on the Input leaf alone.
+    R = 2
+    log = Log()
+    name = log.leaf("Name", EqZero(poly((1, R), (-1, X))), tag="#range:x")
+    given = log.leaf("Input", Range(poly((1, X)), 0, 3), tag="rx")
+    on_r = log.derive("Rewrite", Range(poly((1, R)), 0, 3), (name, given), x=Variable(R))
+    back = log.derive("Rewrite", Range(poly((1, X)), 0, 3), (name, on_r), x=Variable(R))
+    assert log.leaves(back) == {name, given}
+    defined = log.derive("Define", log[back].fact, (back,), r=Variable(R), discharges=[name])
+    assert log.leaves(defined) == {given} and log[defined].discharged() == [name]
+    assert not log.scope(defined)
+    # One premise, and its Name leaf; r named in the data.
+    with pytest.raises(ValueError):
+        log.derive("Define", log[back].fact, (back,), r=Variable(R), discharges=[given])
+    with pytest.raises(ValueError):
+        log.derive("Define", log[back].fact, (back, on_r), r=Variable(R), discharges=[name, name])
+    with pytest.raises(ValueError):
+        log.derive("Define", log[back].fact, (back,), discharges=[name])
+
+
+def test_a_leaf_discharged_on_one_path_is_left_on_another():
+    # A Define over one premise of a Meet discharges the name there only: the
+    # Meet's other premise reads the Name leaf too, so the Meet rests on it.
+    R = 2
+    log = Log()
+    name = log.leaf("Name", EqZero(poly((1, R), (-1, X))), tag="#range:x")
+    given = log.leaf("Input", Range(poly((1, X)), 0, 3), tag="rx")
+    on_r = log.derive("Rewrite", Range(poly((1, R)), 0, 3), (name, given), x=Variable(R))
+    back = log.derive("Rewrite", Range(poly((1, X)), 0, 3), (name, on_r), x=Variable(R))
+    defined = log.derive("Define", log[back].fact, (back,), r=Variable(R), discharges=[name])
+    met = log.derive("Meet", Range(poly((1, X)), 0, 3), (defined, back))
+    assert log.leaves(met) == {name, given}

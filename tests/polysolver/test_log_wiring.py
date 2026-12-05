@@ -1,7 +1,21 @@
 """The store's writes and the log: what each record's entry is, while rules still leave Holes."""
 
-from src.polysolver import Cond, Implied, PolySolver, Quotient, VarTable
+import pytest
+
+from src.polysolver import (
+    AnyOf,
+    Bounded,
+    Cond,
+    Implied,
+    InvalidDefs,
+    PolySolver,
+    Quotient,
+    UndefinedVariable,
+    VarTable,
+    Zero,
+)
 from src.polysolver import poly as P
+from src.polysolver.proof import AnyOf as AnyOfFact
 from src.polysolver.proof import (
     Bottom,
     Case,
@@ -1259,3 +1273,130 @@ def test_unit_cancel_reads_q_prime_by_cases():
     (unit,) = entries(fork, root, "UnitCancel")
     assert "Cases" in reached(fork, unit) and not fork.log.holes(root)
     assert {fork.log[j].rule for j in fork.log.scope(root)} == {"Def", "Assume"}
+
+
+def test_a_goal_about_x_and_y_rests_on_no_name():
+    # A4's Define example: the caller's x + 2y in [0, 3] is named r, with
+    # r - (x + 2y) = 0 and r in [0, 3], and IB narrows the bytes x and y to
+    # [0, 3] and [0, 1] from r's range. The goal x + y in [0, 4] reads those
+    # ranges, so its derivation reaches r's Name leaf; Define discharges it,
+    # and the answer rests on the caller's facts alone.
+    s = PolySolver(VarTable(), declared=["x", "y"])
+    s.add_range("x", 0, 255, "rx")
+    s.add_range("y", 0, 255, "ry")
+    name = s.add_range_of(["x", "+", [2, "*", "y"]], 0, 3, "chk")
+    s.propagate()
+    v = s.bounded(["x", "+", "y"], 4)
+    root = s.proof_of(v)
+    define = s.log[root]
+    (leaf,) = define.data["discharges"]
+    assert define.rule == "Define" and define.data["r"] == Variable(s.table.var(name))
+    assert s.log[leaf].rule == "Name" and leaf in s.log.leaves(define.premises[0])
+    assert define.fact == s.log[define.premises[0]].fact == Range(Written.of(["x", "+", "y"]), 0, 4)
+    assert {s.log[j].rule for j in s.log.leaves(root)} == {"Input"}
+    assert s.proof_of(v) == root  # made once
+
+
+def test_names_are_defined_newest_first():
+    # r1 names a + b (in [0, 255]); a = r1 - b is accepted, and RT moves a's
+    # range [0, 10] onto the new name r2 of r1 - b: r2's definition mentions
+    # r1. b's range, given then, narrows to [0, 255] by IB on r2's premise.
+    # The goal b in [0, 255] rests on both Name leaves: Define discharges
+    # r2's first (inner), when r1 is still in r1's leaf and r2's, then r1's.
+    s = PolySolver(VarTable(), declared=["a", "b"])
+    s.add_range("a", 0, 10, "ra")
+    r1 = s.table.var(s.add_range_of(["a", "+", "b"], 0, 255, "lookup"))
+    s.add_solved_all([("a", [s.table.name(r1), "-", "b"], "h:a")])
+    s.add_range("b", 0, 300, "rb")
+    s.propagate()
+    (r2,) = set(s._name_premise) - {r1}
+    root = s.proof_of(s.bounded("b", 255))
+    outer = s.log[root]
+    inner = s.log[outer.premises[0]]
+    assert (outer.rule, inner.rule) == ("Define", "Define")
+    assert (outer.data["r"].v, inner.data["r"].v) == (r1, r2)
+    (newer,) = inner.data["discharges"]
+    assert r1 in P.variables_of(dict(s.log[newer].fact.e))  # r2 - (r1 - b) = 0
+    assert {s.log[j].rule for j in s.log.leaves(root)} == {"Input"}
+
+
+def test_a_goal_never_mentions_an_internal_name():
+    # Define could not discharge r from a goal, or from a definition, that
+    # mentions it: implies, bounded, entails and make_defs refuse r.
+    s = PolySolver(VarTable(), declared=["x", "y"])
+    s.add_range("x", 0, 255, "rx")
+    s.add_range("y", 0, 255, "ry")
+    r = s.add_range_of(["x", "+", "y"], 0, 3, "chk")
+    s.propagate()
+    with pytest.raises(UndefinedVariable, match="internal name"):
+        s.implies([r, "-", "x"])
+    with pytest.raises(UndefinedVariable, match="internal name"):
+        s.bounded(r, 3)
+    with pytest.raises(UndefinedVariable, match="internal name"):
+        # Even where an option without r holds: the AnyOf fact would mention r.
+        s.entails([AnyOf((("one", (Zero(["x", "-", "x"]),)), ("two", (Bounded(r, 3),))))])
+    with pytest.raises(InvalidDefs, match="internal name"):
+        s.make_defs({"f": [r, "+", 1]})
+    assert isinstance(s.bounded(["x", "+", "y"], 6), Implied)  # the caller's own names are fine
+
+
+def test_a_bounded_answer_is_interval_reduce_rewrites_and_weaken():
+    # x in [0, 15], y := x + 1 accepted, f := y + x. The goal f - 1 in
+    # [0, 40] expands to 2x: Interval 0 <= N(2x) <= 30, Reduce (j = 0) 2x in
+    # [0, 30], then Rewrites by y's equation and f's definition back to
+    # f - 1, and Weaken to [0, 40].
+    s = PolySolver(VarTable(), declared=["x", "y"])
+    s.add_range("x", 0, 15, "rx")
+    s.add_premise(["y", "-", ["x", "+", 1]], "c")
+    s.add_solved_all([("y", ["x", "+", 1], "h:y")])
+    defs = s.make_defs({"f": ["y", "+", "x"]})
+    q = ["f", "-", 1]
+    root = s.proof_of(s.bounded(q, 40, defs))
+    assert rules(s, root) == ("Weaken", ["Rewrite"]) and s.log[root].fact == Range(Written.of(q), 0, 40)
+    by_f = s.log[root].premises[0]
+    assert s.log[by_f].fact == Range(Written.of(q), 0, 30) and rules(s, by_f) == ("Rewrite", ["Def", "Rewrite"])
+    by_y = s.log[by_f].premises[1]
+    assert s.log[by_y].data["x"] == Variable(s.table.var("y"))
+    reduced = s.log[by_y].premises[1]
+    assert rules(s, reduced) == ("Reduce", ["Interval"]) and s.log[reduced].data == {"j": 0}
+    assert s.log[reduced].fact == Range(poly(s, {"x": 2}), 0, 30)
+    assert {s.log[j].rule for j in s.log.leaves(root)} == {"Input", "Def"}
+    # Nothing rewrote x: Weaken alone takes the reading to x as asked.
+    root = s.proof_of(s.bounded("x", 15))
+    assert rules(s, root) == ("Weaken", ["Reduce"]) and s.log[root].fact == Range(Written.of("x"), 0, 15)
+
+
+def test_an_any_of_answer_is_any_of_from_the_option_that_held():
+    # Option "one" (x - 3 = 0) is not implied; option "two" is: y in [0, 16]
+    # and y = x + 1. AnyOf, with i = 1, reads the proofs of its two goals.
+    s = PolySolver(VarTable(), declared=["x", "y"])
+    s.add_range("x", 0, 15, "rx")
+    s.add_premise(["y", "-", ["x", "+", 1]], "c")
+    s.add_solved_all([("y", ["x", "+", 1], "h:y")])
+    two = (Bounded("y", 16), Zero(["y", "-", ["x", "+", 1]]))
+    v = s.entails([AnyOf((("one", (Zero(["x", "-", 3]),)), ("two", two)))])
+    assert v.chosen == ("two",)
+    root = s.proof_of(v)
+    facts = (Range(Written.of("y"), 0, 16), EqZero(Written.of(two[1].e)))
+    assert s.log[root].fact == AnyOfFact(((EqZero(Written.of(["x", "-", 3])),), facts))
+    assert rules(s, root) == ("AnyOf", ["Weaken", "Rewrite"]) and s.log[root].data == {"i": 1}
+    assert tuple(s.log[j].fact for j in s.log[root].premises) == facts
+    # Several goals: AnyOf with one option, the goals' facts.
+    v = s.entails([Bounded("x", 15), two[1]])
+    root = s.proof_of(v)
+    assert s.log[root].fact == AnyOfFact(((Range(Written.of("x"), 0, 15), facts[1]),))
+    assert s.log[root].rule == "AnyOf" and s.log[root].data == {"i": 0}
+
+
+def test_a_bounded_goal_splits_on_a_guard():
+    # m := (y = 0 ? 0 : 1) with y in [0, 1]: m + y in [0, 2] holds in both
+    # forks (0 and 2), and Split over the two discharges their assumptions.
+    s = PolySolver(VarTable(), declared=["y"])
+    s.add_range("y", 0, 1, "ry")
+    defs = s.make_defs({"m": Cond("y", 0, 1)})
+    q = ["m", "+", "y"]
+    root = s.proof_of(s.bounded(q, 2, defs))
+    split = s.log[root]
+    assert split.rule == "Split" and split.fact == Range(Written.of(q), 0, 2)
+    assert [s.log[j].fact for j in split.premises] == [split.fact, split.fact]
+    assert {s.log[j].rule for j in s.log.leaves(root)} == {"Input", "Def"}

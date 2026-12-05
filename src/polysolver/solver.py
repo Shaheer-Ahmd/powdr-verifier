@@ -245,7 +245,13 @@ The contract that keeps each rule local:
   ExFalso. Rule QC's (pending) is Cases over its group's cases. A fork's
   entries stay in its own log; Split and Cases make those their proof
   reaches entries of the parent's (Log.adopt), and discharge the fork's
-  Assume leaves.
+  Assume leaves. An answer of bounded is Interval, Reduce, the Rewrites
+  back to e and Weaken to [0, hi]; one of an AnyOf (and of entails on
+  several goals, AnyOf with one option) is AnyOf from the proofs of the
+  option's goals. proof_of then discharges, by Define, each internal
+  name whose Name leaf the answer rests on, so its leaves are the
+  caller's facts and the query's definitions; a goal never mentions an
+  internal name (implies, bounded and make_defs refuse one).
 - _substitute is called only for pins (_substitute_pins) and for
   checked equations (_check_solved); for the latter it
   runs RT. An equation between several variables (a_i = b_i from a sum of
@@ -333,6 +339,7 @@ from .enumeration import (
     fixed_values,
 )
 from .expr import Expr, product_factors, sum_terms, variables
+from .proof import AnyOf as AnyOfFact
 from .proof import (
     Bottom,
     Case,
@@ -409,7 +416,7 @@ def _replace_name(e: Expr, name: str, by: Expr) -> Expr:
 
 
 class UndefinedVariable(LookupError):
-    """A variable is neither declared nor defined: a caller error."""
+    """A variable is neither declared nor defined, or a goal mentions an internal name: a caller error."""
 
 
 @dataclass(frozen=True)
@@ -485,6 +492,26 @@ def _goal_names(g: Goal) -> set[str]:
     if isinstance(g, AnyOf):
         return set().union(*(_goal_names(x) for _, goals in g.options for x in goals))
     return variables(g.e)
+
+
+def _goal_fact(g: Goal) -> Fact:
+    """The fact a goal's proof concludes, its expressions as the caller writes them.
+
+    e = 0 for Zero, 0 <= e <= hi for Bounded, and for AnyOf the AnyOf of
+    its options' facts (the labels are the caller's, not part of it).
+    """
+    if isinstance(g, Zero):
+        return EqZero(Written.of(g.e))
+    if isinstance(g, Bounded):
+        return Range(Written.of(g.e), 0, g.hi)
+    if isinstance(g, AnyOf):
+        return AnyOfFact(tuple(tuple(_goal_fact(x) for x in goals) for _, goals in g.options))
+    raise TypeError(f"not a goal: {g!r}")
+
+
+def _internal(name: str) -> str:
+    """The error for a goal that mentions the internal name ``name``."""
+    return f"{name} is an internal name of the solver: a goal mentions only the caller's variables and definitions"
 
 
 def _rhs_names(rhs) -> set[str]:
@@ -736,15 +763,9 @@ class _PendingProof:
                 return s.log.derive("Zero", goal)
             return s.log.derive("Match", goal, (key_proof,), c=self.lead)
         # q, with the definitions put in and then the solved values, expands
-        # to lead * k. Rewrites undo that one variable at a time, the last
-        # replaced first: the j-th fact back has x_1, ..., x_j replaced.
-        eqs = [(f, s._def_entry(self.defs, f), self.defs.polys[f]) for f in defined]
-        eqs += sorted(self.solved, key=lambda e: e[0])
-        between = s._written_steps(self.q, [(x, t) for x, _, t in eqs[:-1]])
-        facts = [goal, *(EqZero(Written(e)) for e in between)]
+        # to lead * k: Match, then the Rewrites back.
         at = s._match_key(key_proof, self.k, self.lead)
-        steps = [((x, eq), facts[j]) for j, (x, eq, _) in reversed(list(enumerate(eqs)))]
-        return s._rewrite_chain(at, steps)
+        return s._written_back(at, self.q, defined, self.defs, self.solved, EqZero)
 
 
 class _LazyProof:
@@ -906,6 +927,7 @@ class PolySolver:
         # Fresh names (add_range_of's #range:, RT's #carried:): IB's open end
         # reads only premises that mention one (a policy, _propagate_premise).
         self._fresh: set[Var] = set()
+        self._fresh_names: set[str] = set()  # their names, for a goal's check (_no_internal_names)
         # Each internal name r -> the id of its premise r - e. One
         # expression gets one name: e as it reads now -> its name, read
         # again when the solved equations change (_name_of).
@@ -916,6 +938,15 @@ class PolySolver:
         # forks share it, so no name stands for two expressions in the
         # logs of one fork tree (_new_name).
         self._name_count: Iterator[int] = itertools.count(1)
+        # Each Name leaf's id -> its name r, for every name made in this
+        # solver and its forks (shared with them, as the ids are): Define
+        # discharges the leaf on an answer (_defined).
+        self._name_leaves: dict[int, Var] = {}
+        # An answer's proof -> the same with each internal name it rests
+        # on discharged (_defined); and each leaf's names, as the side
+        # condition of Define reads them (_leaf_names).
+        self._defined_roots: dict[int, int] = {}
+        self._names_in_leaf: dict[int, frozenset[str]] = {}
         self._nz_index_keys: set[P.Key] = set()  # the zero keys NZ' put into the index
         # Gated ranges (add_gated_range), and for rule GR's trigger: variable ->
         # the closed ones whose gate mentions it (as written, or as last read),
@@ -1110,6 +1141,7 @@ class PolySolver:
         written = [name, "-", e]
         fact = EqZero(self._minus(r, now)) if expanded else EqZero(Written.of(written))
         entry = self.log.leaf("Name", fact, tag=tag)
+        self._name_leaves[entry] = r
         self._name_premise[r] = self._add_premise(written, tag, entry=entry)
         if now is not None and self._names_read_at == self._solved_version:
             self._names_by_e.setdefault(P.freeze(now), r)
@@ -1129,6 +1161,7 @@ class PolySolver:
         v = self.table.var(name)
         self.declared = self.declared | {v}
         self._fresh.add(v)
+        self._fresh_names.add(name)
         return v
 
     def _name_of(self, e: P.Poly) -> tuple[Var, int] | None:
@@ -1854,7 +1887,7 @@ class PolySolver:
         """
         p = self.p
         k = P.zkey(one, p)
-        key_proof = self.proof_of(proof)
+        key_proof = self._proof(proof)
         if key_proof is None:
             key_proof = self._hole(EqZero(k), (*proof.premises, *proof.solved), "_rule_gr")
         inv = pow(one[((y, 1),)], p - 2, p)
@@ -1969,10 +2002,16 @@ class PolySolver:
             (name, "implied", self.proof_of(v)) if isinstance(v, Implied) else (name, "unknown", None)
             for name, v in answers
         ]
-        return encode_certificate(self.log, self.table, self.p, rows, self._fresh, self._inverse_of)
+        fresh = self._fresh | set(self._name_leaves.values())  # with the names forks made
+        return encode_certificate(self.log, self.table, self.p, rows, fresh, self._inverse_of)
 
     def make_defs(self, mapping: dict[str, Expr | Opaque | Quotient | Cond]) -> Defs:
         """Validate definitions (D1 fresh, D2 flat, D3 polynomial, quotient, cond or opaque).
+
+        D2: a right-hand side mentions only declared variables, and no
+        internal name (add_range_of's, rule RT's, GR's): a query's
+        definitions are leaves of its answer's derivation, from which Define
+        removes the names' definitions.
 
         A Cond's guard and branches are checked like any right-hand side (a
         branch may be an expression, a Quotient or a Cond, not Opaque). A
@@ -1984,8 +2023,11 @@ class PolySolver:
 
         def as_written(name: str, rhs: Expr) -> P.Poly | None:
             for n in variables(rhs):  # raises UnsupportedExpr outside the grammar
-                if self._var(n) not in self.declared:  # also rules out chains
+                v = self._var(n)
+                if v not in self.declared:  # also rules out chains
                     raise InvalidDefs(f"D2: {name} := ... mentions undeclared {n}")
+                if v in self._fresh:
+                    raise InvalidDefs(f"D2: {name} := ... mentions {n}, an internal name, not the caller's")
             # Stored as written: implies applies the solved equations on use,
             # so the Defs stay valid when more equations are solved later.
             try:
@@ -2067,7 +2109,12 @@ class PolySolver:
     # ------------------------------------------------------------ query
 
     def implies(self, q: Expr, defs: Defs = NO_DEFS) -> Verdict:
-        """Is ``q = 0`` implied? ``q`` itself is never modified."""
+        """Is ``q = 0`` implied? ``q`` itself is never modified.
+
+        q mentions declared variables and the variables ``defs`` defines;
+        an undeclared one it does not define, or an internal name, is a
+        caller error (UndefinedVariable).
+        """
         if defs is not NO_DEFS and defs.owner != id(self.table):
             raise ValueError("defs were made by a solver with another table")
         names = variables(q)
@@ -2077,6 +2124,8 @@ class PolySolver:
         used, opaque, conds = [], [], []
         for n in sorted(names):
             v = self._var(n)
+            if v in self._fresh:
+                raise UndefinedVariable(_internal(n))
             if v in self.declared:
                 continue
             if not defs.defines(v):
@@ -2122,21 +2171,62 @@ class PolySolver:
         """Is ``0 <= e <= hi`` implied, for e's representative? Decided by ``interval``.
 
         If ``e`` mentions a conditional definition, rule I splits first.
+        An internal name in e is a caller error, as in implies.
+        Its proof (pending, _bounded_entry): Interval of e read under the
+        definitions and the solved equations, Reduce with j = 0, the
+        Rewrites back to e as asked, and Weaken to [0, hi].
         """
-        conds = self._cond_names(variables(e), defs)
+        names = variables(e)
+        self._no_internal_names(names)
+        conds = self._cond_names(names, defs)
         if conds:
             return self._rule_i(Bounded(e, hi), defs, conds)
-        iv = self.interval(e, defs)
+        nf = self.normal_form(e, defs)
+        iv = None if nf is None else self._interval_of(dict(nf))
         if iv is None:
             return Unknown("interval: not affine over ranged variables", "no-interval")
-        _, top, ranged = iv
+        _, top, used = iv
         if top > hi:
             return Unknown(f"interval: up to {top}, bound {hi}", "interval-bound")
-        names = variables(e)
         # interval read e, so every name in it is declared or defined.
         mine = tuple(sorted(n for n in names if self._var(n) not in self.declared))
-        solved = self._solved_tags(self._q_vars(names, defs))
-        return Implied("interval", ranges=ranged, defs=mine, solved=solved)
+        qvars = self._q_vars(names, defs)
+        solved = self._solved_tags(qvars)
+        ranged = tuple(self.table.name(v) for v in used)
+        domains = {v: self._domains[v] for v in used}
+        proof = _LazyProof(self._bounded_entry, e, dict(nf), hi, domains, mine, defs, self._solved_list(qvars))
+        return Implied("interval", ranges=ranged, defs=mine, solved=solved, proof=proof)
+
+    def _bounded_entry(
+        self,
+        e: Expr,
+        a: P.Poly,
+        hi: int,
+        domains: Mapping[Var, _Domain],
+        used: Iterable[str],
+        defs: Defs,
+        solved: list[tuple[Var, int, P.Poly]],
+    ) -> int:
+        """The proof of 0 <= e <= hi (bounded): e's expansion ``a`` has an integer range within [0, p).
+
+        ``domains`` holds the ranges of a's variables that the interval
+        read; ``used`` names e's defined variables, and ``solved`` holds
+        (x, the log entry for x - t = 0, t) for each solved variable e
+        reaches, as they were when e was answered. Interval gives
+        L <= N(a) <= H, and Reduce with j = 0 the range [L, H] of a; the
+        Rewrites by e's definitions and solved equations write it back to
+        e as asked (_written_back), and Weaken widens it to [0, hi] (and
+        takes it to e as asked, if nothing rewrote e).
+        """
+        at, lo, top = self._interval_entry(a, domains)
+        at = self.log.derive("Reduce", Range(P.freeze(a), lo, top), (at,), j=0)
+        defined = [self._var(n) for n in used]
+        if defined or solved:
+            at = self._written_back(at, e, defined, defs, solved, lambda w: Range(w, lo, top))
+        goal = Range(Written.of(e), 0, hi)
+        if self.log[at].fact == goal:
+            return at
+        return self.log.derive("Weaken", goal, (at,))
 
     def entails(self, goals: Iterable[Goal], defs: Defs = NO_DEFS) -> Verdict:
         """Is every goal implied? One verdict for the conjunction.
@@ -2145,18 +2235,49 @@ class PolySolver:
         an AnyOf by its options (_any_of). Implied rests on everything the
         goals' verdicts rest on (a single goal's verdict is returned as it
         is; no goals is "trivial"); Unknown is the first goal that is not
-        implied, with its kind.
+        implied, with its kind. The proof of several goals (or none) is of
+        AnyOf with one option, the goals' facts: AnyOf from each goal's
+        proof.
         """
+        goals = tuple(goals)
+        parts = self._entail_each(goals, defs)
+        if isinstance(parts, Unknown):
+            return parts
+        if len(parts) == 1:
+            return parts[0]
+        return self._conjunction(parts, proof=_LazyProof(self._any_of_entry, (("", goals),), 0, parts))
+
+    def _entail_each(self, goals: tuple[Goal, ...], defs: Defs) -> list[Implied] | Unknown:
+        """Each goal's verdict, in order; Unknown for the first goal that is not implied, with its kind."""
         parts: list[Implied] = []
         for i, g in enumerate(goals):
             v = self._entail_one(g, defs)
             if isinstance(v, Unknown):
                 return Unknown(f"goal {i} {g}: {v.note}", v.kind)
             parts.append(v)
+        return parts
+
+    def _conjunction(self, parts: list[Implied], **fields) -> Implied:
+        """One verdict resting on everything the goals' verdicts ``parts`` rest on (one goal's is its own), with ``fields`` set."""
         if len(parts) == 1:
-            return parts[0]
+            return replace(parts[0], **fields)
         merged = self._merged("conjunction" if parts else "trivial", parts)
-        return replace(merged, defs=tuple(sorted({n for v in parts for n in v.defs})))
+        return replace(merged, defs=tuple(sorted({n for v in parts for n in v.defs})), **fields)
+
+    def _any_of_entry(self, options: tuple[tuple[str, tuple[Goal, ...]], ...], i: int, parts: list[Implied]) -> int:
+        """The proof of AnyOf over ``options`` (each a label and its goals) by AnyOf from option ``i``.
+
+        ``parts`` are the verdicts on option i's goals, in order. A Hole
+        stands for a goal whose verdict has no proof.
+        """
+        fact = AnyOfFact(tuple(tuple(_goal_fact(g) for g in goals) for _, goals in options))
+        premises = [self._proof_or_hole(v, f, "_any_of") for v, f in zip(parts, fact.options[i], strict=True)]
+        return self.log.derive("AnyOf", fact, premises, i=i)
+
+    def _no_internal_names(self, names: set[str]) -> None:
+        """Raise UndefinedVariable if ``names`` holds an internal name: a goal never mentions one."""
+        if not self._fresh_names.isdisjoint(names):
+            raise UndefinedVariable(_internal(min(self._fresh_names & names)))
 
     def _entail_one(self, g: Goal, defs: Defs) -> Verdict:
         """One goal: Zero by implies, Bounded by bounded, AnyOf by its options."""
@@ -2174,18 +2295,22 @@ class PolySolver:
         If any option mentions a conditional definition, rule I splits the
         whole goal first, so the options are tried in each case separately
         (one may hold in one case and another in the next). Implied carries
-        the label of the option that held in ``chosen``.
+        the label of the option that held in ``chosen``. Its proof (pending,
+        _any_of_entry): AnyOf from the proofs of that option's goals.
         """
-        conds = self._cond_names(_goal_names(g), defs)
+        names = _goal_names(g)
+        self._no_internal_names(names)
+        conds = self._cond_names(names, defs)
         if conds:
             return self._rule_i(g, defs, conds)
         notes, kind = [], None
-        for label, goals in g.options:
-            v = self.entails(goals, defs)
-            if isinstance(v, Implied):
-                return replace(v, chosen=(label,))
-            notes.append(f"{label}: {v.note}")
-            kind = kind or v.kind
+        for i, (label, goals) in enumerate(g.options):
+            parts = self._entail_each(goals, defs)
+            if not isinstance(parts, Unknown):
+                proof = _LazyProof(self._any_of_entry, g.options, i, parts)
+                return self._conjunction(parts, chosen=(label,), proof=proof)
+            notes.append(f"{label}: {parts.note}")
+            kind = kind or parts.kind
         return Unknown("no option holds: " + "; ".join(notes), kind or "no-match")
 
     def _cond_names(self, names: Iterable[str], defs: Defs) -> list[str]:
@@ -2362,7 +2487,7 @@ class PolySolver:
 
     def _proof_or_hole(self, verdict: Implied, fact: Fact, site: str) -> int:
         """The log entry for ``verdict``'s proof, whose fact is ``fact``; a Hole named after ``site`` if it has none."""
-        entry = self.proof_of(verdict)
+        entry = self._proof(verdict)
         if entry is not None:
             return entry
         return self.log.hole(fact, site, (*verdict.premises, *verdict.solved))
@@ -2599,13 +2724,121 @@ class PolySolver:
         lead = a[k[0][0]] if a else 0  # a is lead * k: a itself need not be kept
         return _PendingProof(self, proof, q, k, lead, used, defs, self._solved_list(qvars))
 
+    def _written_back(
+        self,
+        at: int,
+        q: Expr,
+        defined: list[Var],
+        defs: Defs,
+        solved: Iterable[tuple[Var, int, P.Poly]],
+        kind: Callable[[Term], Fact],
+    ) -> int:
+        """From ``at``, of the fact ``kind`` of q's expansion, the log entry for ``kind`` of q as asked.
+
+        q expands by the definitions of ``defined`` in ``defs`` (f - t = 0,
+        t as the definition writes it, which may mention solved variables),
+        then by ``solved``, which holds (x, the log entry for x - t = 0, t)
+        for each solved variable q reaches. One Rewrite by each undoes
+        that, the last put in first: the j-th fact back has x_1, ..., x_j
+        replaced, written out.
+        """
+        eqs = [(f, self._def_entry(defs, f), defs.polys[f]) for f in defined]
+        eqs += sorted(solved, key=lambda e: e[0])
+        between = self._written_steps(q, [(x, t) for x, _, t in eqs[:-1]])
+        facts = [kind(Written.of(q)), *(kind(Written(e)) for e in between)]
+        steps = [((x, eq), facts[j]) for j, (x, eq, _) in reversed(list(enumerate(eqs)))]
+        return self._rewrite_chain(at, steps)
+
     def _solved_list(self, vs: Iterable[Var]) -> list[tuple[Var, int, P.Poly]]:
         """(x, the log entry for x - t = 0, t) for each solved x among ``vs``: what a goal over them was read under."""
         return [(v, self._solved_entry[v], self._solved[v]) for v in vs if v in self._solved]
 
     def proof_of(self, verdict: Verdict) -> int | None:
-        """The log entry for a verdict's goal, made now if it is pending; None for no proof."""
+        """The log entry for a verdict's goal, made now if it is pending; None for no proof.
+
+        An answer's derivation rests on the caller's facts and the query's
+        definitions, not on internal names: Define discharges the Name leaf
+        of each name its proof reaches (_defined). The rules that read a
+        verdict's proof inside another take it as made (_proof).
+        """
+        root = self._proof(verdict)
+        return None if root is None else self._defined(root)
+
+    def _proof(self, verdict: Verdict) -> int | None:
+        """The log entry for a verdict's goal as its rules made it (made now if pending); None for no proof."""
         return self._forced(getattr(verdict, "proof", None))
+
+    def _defined(self, root: int) -> int:
+        """``root``, under one Define for each internal name whose Name leaf it rests on, the newest first.
+
+        Define, from Gamma, r - e = 0 |- phi, gives Gamma |- phi when r is
+        not in e, nor in any other leaf left, nor in phi. A name's
+        definition mentions only names made before it, so once the newer
+        ones are discharged, an older r is in its own leaf only. A name for
+        which the side condition fails (phi, or a leaf such as an
+        assumption, mentions it) stays a leaf, and so may the older names
+        its definition mentions. Its data: "r", and "discharges", the Name
+        leaf. Made once per root.
+        """
+        made = self._defined_roots.get(root)
+        if made is not None:
+            return made
+        log = self.log
+        fact = log[root].fact
+        left = set(log.leaves(root))
+        at = root
+        for leaf in sorted((j for j in left if log[j].rule == "Name"), reverse=True):
+            r = self._name_leaves.get(leaf)
+            if r is None or not self._may_define(r, leaf, fact, left):
+                continue
+            at = log.derive("Define", fact, (at,), r=Variable(r), discharges=[leaf])
+            left.discard(leaf)
+        self._defined_roots[root] = at
+        return at
+
+    def _may_define(self, r: Var, leaf: int, fact: Fact, left: Iterable[int]) -> bool:
+        """Define's side condition: the Name leaf ``leaf`` is r - e = 0 with r not in e, and r is in no other leaf of ``left`` nor in ``fact``."""
+        name = self.table.name(r)
+        e = self.log[leaf].fact
+        if not isinstance(e, EqZero):
+            return False
+        if isinstance(e.e, Written):
+            x = e.e.expr
+            if not (isinstance(x, list) and len(x) == 3 and x[:2] == [name, "-"] and name not in variables(x[2])):
+                return False
+        else:
+            poly = dict(e.e)
+            if poly.get(((r, 1),)) != 1 or any(v == r for m in poly if m != ((r, 1),) for v, _ in m):
+                return False
+        if name in self._names_of(fact):
+            return False
+        return not any(name in self._leaf_names(j) for j in left if j != leaf)
+
+    def _leaf_names(self, leaf: int) -> frozenset[str]:
+        """The variable names leaf ``leaf``'s fact mentions; kept, as leaves never change."""
+        names = self._names_in_leaf.get(leaf)
+        if names is None:
+            names = self._names_in_leaf[leaf] = self._names_of(self.log[leaf].fact)
+        return names
+
+    def _names_of(self, fact: object) -> frozenset[str]:
+        """The variable names a fact mentions, written or expanded (a polynomial, a Case's branch, an AnyOf's options)."""
+        if isinstance(fact, Written):
+            return frozenset(variables(fact.expr))
+        if isinstance(fact, tuple):  # a frozen polynomial
+            return frozenset(self.table.name(v) for m, _ in fact for v, _ in m)
+        if isinstance(fact, (EqZero, NonZero, Range, InSet, IntRange)):
+            return self._names_of(fact.e)
+        if isinstance(fact, Gated):
+            return self._names_of(fact.g) | self._names_of(fact.e)
+        if isinstance(fact, OneHot):
+            return frozenset(self.table.name(v) for v in fact.xs)
+        if isinstance(fact, AnyOfFact):
+            return frozenset().union(*(self._names_of(g) for o in fact.options for g in o))
+        if isinstance(fact, (Case, CaseDef)):
+            out = self._names_of(fact.c) | self._names_of(fact.a) | self._names_of(fact.b)
+            return out | {self.table.name(fact.f)} if isinstance(fact, CaseDef) else out
+        return frozenset()  # bottom
 
     @staticmethod
     def _forced(proof: object) -> int | None:
@@ -3127,9 +3360,7 @@ class PolySolver:
         """
         vacuous = self._nonzero_contradicted()
         if vacuous is not None:  # no model is in this fork: anything holds
-            proof = None
-            if isinstance(goal, Zero):
-                proof = _LazyProof(self._ex_falso, vacuous.proof, EqZero(Written.of(goal.e)))
+            proof = _LazyProof(self._ex_falso, vacuous.proof, _goal_fact(goal))
             return replace(vacuous, defs=tuple(conds), proof=proof)
         resolved, zeros, nonzero_tags, read, opened = defs, [], set(), set(), None
         derived: dict[Var, _LazyProof] = {}
@@ -3227,9 +3458,9 @@ class PolySolver:
         every model of this solver is a model of one of them. Each fork is
         asked the goal again, so it resolves f, and every other definition
         with the same guard, and splits on any other open guard itself, at
-        most COND_CAP forks deep. For a goal e = 0 the proof (pending,
-        _split_entry) is Split over the two forks' proofs, which discharges
-        their assumptions.
+        most COND_CAP forks deep. The proof (pending, _split_entry) is
+        Split over the two forks' proofs of the goal's fact, which
+        discharges their assumptions.
         """
         if self._i_depth >= COND_CAP:
             return Unknown(f"I: forks nested over the cap of {COND_CAP}", "opaque")
@@ -3251,10 +3482,8 @@ class PolySolver:
             assumed.append(tag)
             cases.append((fork, v))
         merged = replace(self._merged("cond-split", parts, assumed), defs=tuple(conds))
-        if not isinstance(goal, Zero):
-            return merged
         zero_first = cases[::-1]  # Split lists the case c = 0 first
-        return replace(merged, proof=_LazyProof(self._split_entry, EqZero(Written.of(goal.e)), zero_first))
+        return replace(merged, proof=_LazyProof(self._split_entry, _goal_fact(goal), zero_first))
 
     def _split_entry(self, goal: Fact, cases: list[tuple[PolySolver, Implied]]) -> int:
         """Rule I's proof of ``goal``: Split over the forks for g = 0 and g != 0, in that order.
@@ -3267,7 +3496,7 @@ class PolySolver:
         """
         roots, leaves = [], []
         for fork, v in cases:
-            root = fork.proof_of(v)
+            root = fork._proof(v)
             if root is None:
                 root = self.log.hole(goal, "_rule_i_split", (*v.premises, *v.solved))
             else:
@@ -3464,7 +3693,9 @@ class PolySolver:
         child.log = self.log.child()
         child.declared = self.declared
         child._fresh = set(self._fresh)
+        child._fresh_names = set(self._fresh_names)
         child._name_count = self._name_count
+        child._name_leaves = self._name_leaves
         child._inverse_of, child._atom_for = self._inverse_of, self._atom_for
         child._nonzero = list(self._nonzero)
         child._i_depth = self._i_depth + 1
@@ -5566,7 +5797,7 @@ class PolySolver:
                 return False
             if P.is_constant(left):
                 return True  # q is a nonzero constant in this case
-            v = self._decide_cached(left)
+            v = self._cheap_check(left)
             if isinstance(v, Implied):
                 used.append(v)
                 how[pins] = v
@@ -5635,7 +5866,7 @@ class PolySolver:
                 answer = how[pins]
                 if isinstance(answer, tuple):
                     fork, v = answer
-                    root = fork.proof_of(v)
+                    root = fork._proof(v)
                     self.log.adopt(fork.log, root)
                     for j in fork._assumed:
                         self.log.adopt(fork.log, j)
@@ -5705,7 +5936,7 @@ class PolySolver:
                 left = P.zkey(fork._apply_solved(q), self.p)
             except P.ExpansionLimit:
                 return None
-            v = fork._decide_cached(left)
+            v = fork._cheap_check(left)
             if not isinstance(v, Implied):
                 return None
             values = fork._solved_values(P.variables_of(q))

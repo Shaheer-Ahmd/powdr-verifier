@@ -2,7 +2,7 @@
 
 import json
 
-from src.polysolver import Cond, Implied, PolySolver, Unknown, VarTable
+from src.polysolver import AnyOf, Bounded, Cond, Implied, PolySolver, Unknown, VarTable, Zero
 from src.polysolver import poly as P
 from src.polysolver.certificate import encode
 from src.polysolver.proof import LEAVES, RULES, EqZero, IntRange, InSet, Log, NonZero, Range, Written
@@ -61,9 +61,32 @@ def well_formed(cert: dict) -> None:
             assert len(gone) == len(cases) <= len(e["premises"]) - len(vs), e
             assert all(len(a) == len(ls) == len(vs) for a, ls in zip(cases, gone, strict=True)), e
             assert all(seen[d]["rule"] == "Assume" for ls in gone for d in ls), e
+        if e["rule"] == "Define":  # one premise, of its fact; r, a fresh name, and its Name leaf
+            (leaf,) = e["data"]["discharges"]
+            assert len(e["premises"]) == 1 and seen[e["premises"][0]]["fact"] == e["fact"], e
+            assert seen[leaf]["rule"] == "Name" and e["data"]["r"] in cert["fresh"], e
+        if e["rule"] == "AnyOf":  # the facts of option i, in order
+            option = e["fact"]["options"][e["data"]["i"]]
+            assert [seen[q]["fact"] for q in e["premises"]] == option, e
         seen[e["id"]] = e
     for a in cert["answers"]:
         assert a["proof"] is None or a["proof"] in seen
+
+
+def open_leaves(cert: dict, root: int) -> set[int]:
+    """The leaves an answer's proof rests on, read from the certificate: less those a Split, Cases or Define discharges."""
+    by_id = {e["id"]: e for e in cert["entries"]}
+    below: dict[int, set[int]] = {}
+    for e in cert["entries"]:  # premises first
+        if e["rule"] in LEAVES:
+            below[e["id"]] = {e["id"]}
+            continue
+        sets = [set(below[q]) for q in e["premises"]]
+        gone = e["data"].get("discharges", []) if e["rule"] in ("Split", "Cases", "Define") else []
+        for k, d in enumerate(gone):
+            sets[len(sets) - len(gone) + k] -= {d} if isinstance(d, int) else set(d)
+        below[e["id"]] = set().union(*sets)
+    return {j for j in below[root] if j in by_id}
 
 
 def test_shared_entries_are_written_once():
@@ -282,3 +305,44 @@ def test_cases_lists_its_cases_and_every_leaf_it_discharges():
         for i, c, leaf in zip(cases["data"]["vars"], a, leaves, strict=True):
             fact = by_id[leaf]["fact"]
             assert fact["kind"] == "eq0" and sorted(fact["e"]) == sorted([[1, [[i, 1]]], *([[p - c, []]] if c else [])])
+
+
+def test_answers_rest_on_inputs_and_definitions_only():
+    # One run with every answer kind: a goal about x and y from the name of
+    # x + 2y (A4's Define example), a Bounded goal through a definition, an
+    # AnyOf whose second option holds, and a conjunction. Each answer's
+    # leaves, read from the certificate, are Input and Def leaves: the
+    # Define entries discharge the Name leaf, which is listed, with r fresh.
+    s = PolySolver(VarTable(), declared=["x", "y", "z"])
+    s.add_range("x", 0, 255, "rx")
+    s.add_range("y", 0, 255, "ry")
+    name = s.add_range_of(["x", "+", [2, "*", "y"]], 0, 3, "chk")
+    s.add_premise(["z", "-", ["x", "+", 1]], "c")
+    s.add_solved_all([("z", ["x", "+", 1], "h:z")])
+    defs = s.make_defs({"f": ["z", "+", "y"]})
+    answers = [
+        ("x + y", s.bounded(["x", "+", "y"], 4)),
+        ("f", s.bounded("f", 5, defs)),
+        ("any", s.entails([AnyOf((("no", (Zero("x"),)), ("yes", (Bounded("z", 4), Zero([["z", "-", "x"], "-", 1])))))])),
+        ("both", s.entails([Bounded("y", 1), Zero(["z", "-", ["x", "+", 1]])])),
+    ]
+    assert all(isinstance(v, Implied) for _, v in answers)
+    cert = s.certificate(answers)
+    well_formed(cert)
+    by_id = {e["id"]: e for e in cert["entries"]}
+    rules = {e["rule"] for e in cert["entries"]}
+    assert {"Define", "AnyOf", "Weaken", "Reduce", "Interval", "Name", "Def"} <= rules
+    for a in cert["answers"]:
+        kinds = {by_id[j]["rule"] for j in open_leaves(cert, a["proof"])}
+        assert kinds <= {"Input", "Def"}, (a["name"], kinds)
+    assert cert["fresh"] == [cert["variables"].index(name)]
+    # Each answer that reads x's or y's range rests on the name: its root is
+    # Define, over the rule that answered.
+    under = []
+    for a in cert["answers"]:
+        e = by_id[a["proof"]]
+        while e["rule"] == "Define":
+            e = by_id[e["premises"][0]]
+        under.append((e["rule"], e["data"]))
+    assert under == [("Weaken", {}), ("Weaken", {}), ("AnyOf", {"i": 1}), ("AnyOf", {"i": 0})]
+    assert by_id[cert["answers"][0]["proof"]]["rule"] == "Define"

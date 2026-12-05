@@ -4,7 +4,9 @@ A certificate holds the answers a caller names and every log entry
 (proof.py) their proofs rest on, each entry once, however many answers
 share it. Entries are listed by increasing id, so every premise comes
 before the entries that read it. An answer's goal is the fact of its
-proof entry. Format, version 2:
+proof entry: e = 0, a range 0 <= e <= hi, or an AnyOf of such goals (a
+conjunction of several goals is AnyOf with one option), with e as the
+caller wrote it. Format, version 2:
 
     {
       "format": "polysolver-certificate",
@@ -50,7 +52,9 @@ holds the witness that makes checking a step a computation, and for a leaf
 what names it: "tag" (Input, Name, Def, Assume), or "site" and "tags"
 (Hole). Variables in data are indices into "variables", and polynomials
 are written as in facts. Premises are in the order the rule lists them.
-A Def leaf is one of the query's definitions: f - t = 0 for f := t, or a
+A Name leaf is r - e = 0 for an internal name r of e; a Define above it
+discharges it, so that an answer rests only on Input and Def leaves. A
+Def leaf is one of the query's definitions: f - t = 0 for f := t, or a
 "case" fact for a Case. f := n/d is the Case (d = 0 ? 0 : n * inv / c),
 with c the coefficient of d's term that a zero key makes 1, and inv the
 variable that "inverses" gives as the inverse of d / c. An Assume leaf is
@@ -58,6 +62,13 @@ a case's assumption; a Split or Cases discharges it, and it holds nowhere
 else. A leaf a Split or Cases discharges is listed among the entries,
 whether or not a premise reaches it.
 The data of each rule the solver records so far:
+- Define: "r": i, the internal name, and "discharges": [id], its Name
+  leaf r - e = 0: the one premise, of the conclusion's fact, may rest on
+  that leaf, which the Define discharges; r is not in e, nor in the
+  conclusion, nor in any other leaf the premise rests on that nothing
+  below discharges;
+- AnyOf: "i", the index of the option whose facts the premises are, in
+  its order;
 - Split: "discharges": [id_0, id_1], the Assume leaves c = 0 and c != 0
   (one polynomial c), one per premise in that order: premise i, of the
   conclusion's fact, may rest on leaf id_i, which the Split discharges;
@@ -115,7 +126,8 @@ The data of each rule the solver records so far:
   SumSplit, NonzeroConst, NonzeroMul, Cancel, ExactZero, OneHotSum,
   OneHotLast, ExcludeRoot, ExcludeLow, ExcludeHigh, OpenGate, CaseZero,
   CaseNonzero, Conflict, ExFalso: none, as each is checked from the
-  premises' and the conclusion's polynomials (SumSplit: the conclusion's
+  premises' and the conclusion's polynomials (Weaken: the premise's and
+  the conclusion's are equal once expanded; SumSplit: the conclusion's
   is the sum of the premises'; NonzeroMul: the product; Cancel: the first
   premise's is the conclusion's times the second's; ExactZero: the two
   premises' are equal once expanded; OneHotSum: the first premise's is the

@@ -27,12 +27,13 @@ them (adopt): the entries one root of the child rests on, so that a Split
 can cite the fork's proof; the rest go with the fork. Which models an entry
 holds in follows from its leaves, not from the log it is in: one that rests
 on no Def or Assume leaf holds in every model of the caller's facts, and
-one that does holds only where those definitions or assumptions do. Split
-and Cases discharge Assume leaves: each of their last premises proves its
+one that does holds only where those definitions or assumptions do. Split,
+Cases and Define discharge leaves: each of their last premises proves its
 fact with an assumption added, and the entry names, in "discharges", what
-each of those premises assumed, which is no longer in its scope: the
-Assume leaf of each premise of a Split, and for each case of a Cases its
-list of Assume leaves, one v - a(v) = 0 per variable v the cases fix.
+each of those premises assumed, which is no longer among the leaves it
+rests on: the Assume leaf of each premise of a Split, for each case of a
+Cases its list of Assume leaves, one v - a(v) = 0 per variable v the cases
+fix, and the Name leaf r - e = 0 of a Define's one premise.
 """
 
 from __future__ import annotations
@@ -241,9 +242,10 @@ LEAVES = frozenset({"Input", "Name", "Def", "Assume", "Hole"})
 # Leaves that limit where an entry holds: a query's definitions, a case's assumption.
 SCOPED = frozenset({"Def", "Assume"})
 # Rules with premises Gamma, psi |- phi: the entry's data "discharges" names, for
-# each such premise (its last ones), the Assume leaves of psi: one leaf for a
-# Split's premise, a list of them for a Cases' case.
-DISCHARGING = frozenset({"Split", "Cases"})
+# each such premise (its last ones), the leaves of psi: one Assume leaf for a
+# Split's premise, a list of them for a Cases' case, and the Name leaf
+# r - e = 0 for a Define's one premise (its data "r" is r).
+DISCHARGING = frozenset({"Split", "Cases", "Define"})
 _NONE: frozenset[int] = frozenset()
 _NO_DATA: dict = {}  # the data of every entry that has none: shared, never changed
 
@@ -265,16 +267,16 @@ class Entry:
     # rewrites; its data "x" (a Variable) is x. The conclusion phi' is a
     # fact of phi's kind that agrees with phi once x is replaced by t in
     # both: phi' may be phi with x replaced by t, or phi with t written
-    # back as x. Split and Cases (DISCHARGING): data "discharges" holds, for
-    # each premise with an assumption (the last ones: all of a Split's, the
-    # cases of a Cases), its Assume leaf (Split) or its list of Assume
-    # leaves (Cases), which may be in that premise's scope and are not in
-    # the entry's.
+    # back as x. Split, Cases and Define (DISCHARGING): data "discharges"
+    # holds, for each premise with an assumption (the last ones: all of a
+    # Split's, the cases of a Cases, a Define's one), its Assume leaf
+    # (Split), its list of Assume leaves (Cases) or its Name leaf (Define),
+    # which that premise may rest on and the entry does not.
     premises: tuple[int, ...] = ()
     data: dict = field(default_factory=dict)
 
     def discharged(self) -> list[int]:
-        """The Assume leaves this entry discharges: none unless it is a Split or Cases."""
+        """The leaves this entry discharges: none unless it is a Split, Cases or Define."""
         return [j for d in self.data.get("discharges", ()) for j in _leaf_ids(d)]
 
 
@@ -310,18 +312,21 @@ class Log:
         for i in premises:
             self[i]  # a premise must be an entry this log can read
         if rule in DISCHARGING:
-            # Split: one leaf per premise. Cases: a list of leaves per case,
-            # the cases being its last premises.
+            # Split: one Assume leaf per premise. Cases: a list of them per
+            # case, the cases being its last premises. Define: the Name leaf
+            # of r, its one premise's.
             gone = data.get("discharges", ())
-            n = len(premises) if rule == "Split" else len(data.get("cases", ()))
-            each = int if rule == "Split" else (list, tuple)
+            n = len(data.get("cases", ())) if rule == "Cases" else len(premises)
+            each = (list, tuple) if rule == "Cases" else int
+            kind = "Name" if rule == "Define" else "Assume"
             if (
                 len(gone) != n
                 or n > len(premises)
+                or (rule == "Define" and (n != 1 or not isinstance(data.get("r"), Variable)))
                 or not all(isinstance(d, each) for d in gone)
-                or any(self[j].rule != "Assume" for d in gone for j in _leaf_ids(d))
+                or any(self[j].rule != kind for d in gone for j in _leaf_ids(d))
             ):
-                raise ValueError(f"{rule} discharges Assume leaves for each premise it assumes in, not {gone}")
+                raise ValueError(f"{rule} discharges {kind} leaves for each premise it assumes in, not {gone}")
         return self._add(Entry(rule, fact, premises, data or _NO_DATA))
 
     def leaf(self, kind: str, fact: Fact, **data) -> int:
@@ -397,13 +402,37 @@ class Log:
         return len(self._entries)
 
     def leaves(self, i: int) -> frozenset[int]:
-        """The leaves entry ``i`` rests on (itself, if it is a leaf), found by walking its derivation."""
-        return self.rests_on(i, LEAVES)
+        """The leaves entry ``i`` rests on (itself, if it is a leaf), found by walking its derivation.
+
+        A leaf that a Split, Cases or Define below ``i`` discharges is not
+        one of them, unless another path reaches it undischarged.
+        """
+        order = self.reach(i)
+        entries = [self[j] for j in order]
+        if not any(e.rule in DISCHARGING for e in entries):
+            return frozenset(j for j, e in zip(order, entries, strict=True) if e.rule in LEAVES)
+        # Each entry's leaves from its premises', premises first: ids grow
+        # along a derivation, and reach lists them in id order.
+        below: dict[int, frozenset[int]] = {}
+        for j, e in zip(order, entries, strict=True):
+            if e.rule in LEAVES:
+                below[j] = frozenset((j,))
+                continue
+            sets = [below[k] for k in e.premises]
+            if e.rule in DISCHARGING:
+                gone = e.data["discharges"]
+                k = len(sets) - len(gone)
+                sets[k:] = [s.difference(_leaf_ids(d)) for s, d in zip(sets[k:], gone, strict=True)]
+            union = _NONE
+            for s in sets:
+                union = s if union <= s else union if s <= union else union | s
+            below[j] = union
+        return below[i]
 
     def rests_on(self, i: int, kinds: Iterable[str]) -> frozenset[int]:
-        """The leaves of entry ``i`` whose kind is one of ``kinds``."""
+        """The leaves of entry ``i`` (as ``leaves`` finds them) whose kind is one of ``kinds``."""
         kinds = frozenset(kinds)
-        return frozenset(j for j in self.reach(i) if self[j].rule in kinds)
+        return frozenset(j for j in self.leaves(i) if self[j].rule in kinds)
 
     def scope(self, i: int) -> frozenset[int]:
         """The Def and Assume leaves of entry ``i`` that no Split or Cases below it discharges: empty if it holds in every model of the caller's facts."""
@@ -411,7 +440,8 @@ class Log:
 
     def holes(self, i: int) -> frozenset[int]:
         """The Hole leaves of entry ``i``: empty if its derivation is complete."""
-        return self.rests_on(i, ("Hole",))
+        # No rule discharges a Hole: every one reached counts.
+        return frozenset(j for j in self.reach(i) if self[j].rule == "Hole")
 
     def reach(self, root: int) -> list[int]:
         """The ids of the entries ``root`` rests on, and root, premises first."""

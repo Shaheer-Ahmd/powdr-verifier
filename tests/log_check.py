@@ -15,21 +15,29 @@ their order, and the data their checks read (check_shape); the integer
 ones are checked, and the polynomial ones where the polynomials are affine
 and expanded, to stay fast. No internal name may stand for two
 expressions among a solver and its forks (check_names). An answer of
-implies must have, as its proof's fact, the goal exactly as asked. Rule
-I's, U's and the contradictions' entries are checked in full (they are
-few): Split, CaseZero, CaseNonzero, UnitCancel, Conflict and ExFalso; so
-is Cases, whose list of cases is found again from its constraints and
-sets. An Assume leaf may be in the log of a solver that is no fork only
-as an assumption a Split or Cases discharges, and an answer or a record
-there rests on no Assume leaf that none below it discharged.
+implies, bounded or entails must have, as its proof's fact, the goal
+exactly as asked, and rest only on the caller's facts and the query's
+definitions (Input and Def leaves): Define discharged every internal name,
+and a Split or Cases every assumption; in a fork, its own assumptions and
+the names they mention may be left (check_answer). Rule I's, U's, the
+answers' and the contradictions' entries are checked in full (they are
+few): Split, CaseZero, CaseNonzero, UnitCancel, Conflict, ExFalso, Define
+and AnyOf; so is Cases, whose list of cases is found again from its
+constraints and sets. An Assume leaf may be in the log of a solver that
+is no fork only as an assumption a Split or Cases discharges, and an
+answer or a record there rests on no Assume leaf that none below it
+discharged.
 """
 
 from __future__ import annotations
 
 import itertools
 
+from src.polysolver import AnyOf as AnyOfGoal
+from src.polysolver import Bounded, Zero
 from src.polysolver import poly as P
 from src.polysolver.proof import (
+    AnyOf,
     Bottom,
     Case,
     CaseDef,
@@ -136,6 +144,8 @@ _SHAPES = {
     "UnitCancel": (None, EqZero),
     "Conflict": ((NonZero, EqZero), Bottom),
     "ExFalso": ((Bottom,), object),
+    "Define": (None, object),
+    "AnyOf": (None, AnyOf),
 }
 
 
@@ -220,7 +230,8 @@ def check_shape(s, i: int) -> None:
         assert e.fact.values == roots, f"Roots {i}: {e.fact}, roots {sorted(roots)}"
     elif e.rule == "Weaken":
         (f,) = facts
-        assert f.e == e.fact.e and e.fact.lo <= f.lo and f.hi <= e.fact.hi, f"Weaken {i}: {f} to {e.fact}"
+        assert e.fact.lo <= f.lo and f.hi <= e.fact.hi, f"Weaken {i}: {f} to {e.fact}"
+        assert f.e == e.fact.e or _expand(s, f.e) == _expand(s, e.fact.e), f"Weaken {i}: {f} to {e.fact}"
     elif e.rule == "OneHotSum":
         # x_1 + ... + x_n - 1 = 0 and 0 <= x_i <= 1 for each i, in order; n < p.
         xs = e.fact.xs
@@ -352,6 +363,23 @@ def check_shape(s, i: int) -> None:
         # e != 0 and e = 0 give bottom.
         nonzero, zero = facts
         assert _expand(s, nonzero.e) == _expand(s, zero.e), f"Conflict {i}: {nonzero} and {zero}"
+    elif e.rule == "Define":
+        # Gamma, r - e = 0 |- phi gives Gamma |- phi: r not in e, nor in phi, nor in
+        # another leaf the premise rests on.
+        (phi,) = facts
+        (leaf,) = e.data["discharges"]
+        r = e.data["r"].v
+        assert phi == e.fact and log[leaf].rule == "Name", f"Define {i}: {facts}, discharges {log[leaf]}"
+        named = _expand(s, log[leaf].fact.e)
+        assert named.pop(((r, 1),), None) == 1 and r not in P.variables_of(named), f"Define {i}: {log[leaf].fact}"
+        assert r not in _fact_vars(s, e.fact), f"Define {i}: {e.fact} mentions r"
+        others = log.leaves(e.premises[0]) - {leaf}
+        assert not any(r in _fact_vars(s, log[j].fact) for j in others), f"Define {i}: another leaf mentions r"
+        assert leaf not in log.leaves(i), f"Define {i}: rests on its Name leaf"
+    elif e.rule == "AnyOf":
+        # Every fact of the option i gives AnyOf(G_1, ..., G_k).
+        k = e.data["i"]
+        assert 0 <= k < len(e.fact.options) and list(e.fact.options[k]) == facts, f"AnyOf {i}: {facts}, {e.fact}"
 
 
 def check_names(solvers) -> None:
@@ -428,14 +456,69 @@ def _shape(fact) -> tuple[tuple, list]:
     raise AssertionError(f"Rewrite reads {fact}")
 
 
-def check_answer(s, q, verdict) -> None:
-    """An implies answer: its proof, if it has one, ends in q = 0 as asked."""
+def goal_fact(g):
+    """The fact an answer to the goal g (Zero, Bounded or AnyOf) proves, as the caller writes it."""
+    if isinstance(g, Zero):
+        return EqZero(Written.of(g.e))
+    if isinstance(g, Bounded):
+        return Range(Written.of(g.e), 0, g.hi)
+    assert isinstance(g, AnyOfGoal), g
+    return AnyOf(tuple(tuple(goal_fact(x) for x in goals) for _, goals in g.options))
+
+
+def goals_fact(goals):
+    """The fact an answer of entails to ``goals`` proves: the one goal's, else AnyOf with one option."""
+    goals = list(goals)
+    if len(goals) == 1:
+        return goal_fact(goals[0])
+    return AnyOf((tuple(goal_fact(g) for g in goals),))
+
+
+def check_answer(s, goal, verdict) -> None:
+    """An answer: its proof, if it has one, ends in ``goal``, the fact asked, and rests on Input and Def leaves only.
+
+    Every internal name's Name leaf is discharged (Define) and every
+    Assume leaf (Split, Cases). In a fork, its own assumptions may be left,
+    and the names they mention (Define cannot discharge those).
+    """
     proof = s.proof_of(verdict)
     if proof is None:
         return
-    assert s.log[proof].fact == EqZero(Written.of(q)), f"answer to {q!r} proves {s.log[proof].fact}"
-    kinds = {s.log[j].rule for j in s.log.leaves(proof)}
-    assert kinds <= {"Input", "Name", "Hole", "Def", "Assume"}, kinds
+    log = s.log
+    assert log[proof].fact == goal, f"answer to {goal} proves {log[proof].fact}"
+    left = log.leaves(proof)
+    kinds = {log[j].rule for j in left}
     if s._i_depth == 0:
-        left = [j for j in s.log.scope(proof) if s.log[j].rule == "Assume"]
-        assert not left, f"answer to {q!r} rests on assumptions {left} no Split discharges"
+        assert kinds <= {"Input", "Def"}, f"answer to {goal} rests on {sorted(kinds)}"
+        assumed = [j for j in log.scope(proof) if log[j].rule == "Assume"]
+        assert not assumed, f"answer to {goal} rests on assumptions {assumed}"
+        return
+    assert kinds <= {"Input", "Def", "Assume", "Name"}, f"answer to {goal} in a fork rests on {sorted(kinds)}"
+    for j in left:
+        if log[j].rule == "Name":
+            r = s._name_leaves[j]
+            elsewhere = [k for k in left if k != j and r in _fact_vars(s, log[k].fact)]
+            assert elsewhere or r in _fact_vars(s, goal), f"answer to {goal}: name {s.table.name(r)} not discharged"
+
+
+def _fact_vars(s, fact) -> set:
+    """The variables a fact mentions, its polynomials expanded (a Case's branches, an AnyOf's options too)."""
+    if isinstance(fact, (EqZero, NonZero, Range, InSet, IntRange)):
+        return set(P.variables_of(_expand(s, fact.e)) if isinstance(fact.e, Written) else P.variables_of(dict(fact.e)))
+    if isinstance(fact, Gated):
+        return _fact_vars(s, Range(fact.g, 0, 0)) | _fact_vars(s, Range(fact.e, 0, 0))
+    if isinstance(fact, OneHot):
+        return set(fact.xs)
+    if isinstance(fact, AnyOf):
+        return set().union(*(_fact_vars(s, g) for o in fact.options for g in o))
+    if isinstance(fact, (Case, CaseDef)):
+        out = {v for t in (fact.c, fact.a, fact.b) for v in _branch_vars(s, t)}
+        return out | {fact.f} if isinstance(fact, CaseDef) else out
+    return set()
+
+
+def _branch_vars(s, b) -> set:
+    """The variables of a Case's branch: a polynomial or a Case."""
+    if isinstance(b, Case):
+        return _fact_vars(s, b)
+    return set(P.variables_of(dict(b)))
