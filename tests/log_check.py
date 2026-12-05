@@ -1,6 +1,8 @@
 """Checks that a PolySolver's log matches its store, for the tests' conftest.
 
-Every record must point at a log entry whose fact is what the record holds.
+Every record must point at a log entry whose fact is what the record holds:
+a variable's range and its finite set are two records, and with a set the
+range is the set's least and greatest values.
 Its leaves must be the caller's facts (Input), internal names (Name) or
 rules not converted yet (Hole), and inside a fork also the fork's
 assumptions (Assume); never a query's definitions (Def). Every Rewrite must
@@ -15,7 +17,6 @@ from src.polysolver import poly as P
 from src.polysolver.proof import (
     EqZero,
     Gated,
-    InDomain,
     InSet,
     NonZero,
     OneHot,
@@ -49,7 +50,13 @@ def check_log(s) -> None:
         assert log[prem.entry].data.get("tag") == prem.tag or log[prem.entry].rule == "Hole"
         rests_well(prem.entry, f"premise {i}")
     for v, d in s._domains.items():
-        check(d.entry, InDomain(var(v), d.lo, d.hi, d.values), f"domain of {s.table.name(v)}")
+        name = s.table.name(v)
+        check(d.range_entry, Range(var(v), d.lo, d.hi), f"range of {name}")
+        if d.values is None:
+            assert d.set_entry is None, f"{name} has no set, but a set entry"
+        else:
+            check(d.set_entry, InSet(var(v), d.values), f"set of {name}")
+            assert (d.lo, d.hi) == (min(d.values), max(d.values)), f"range of {name} is not its set's"
     for x, value in s._solved.items():
         fact = EqZero(P.freeze(P.add(P.var_poly(x), value, s.p, -1)))
         check(s._solved_entry[x], fact, f"solved {s.table.name(x)}")
@@ -99,8 +106,6 @@ def _shape(fact) -> tuple[tuple, list]:
     """A fact a Rewrite may read: what is not a polynomial, and its polynomials."""
     if isinstance(fact, (EqZero, NonZero)):
         return (type(fact),), [fact.e]
-    if isinstance(fact, InDomain):
-        return (InDomain, fact.lo, fact.hi, fact.values), [fact.e]
     if isinstance(fact, Range):
         return (Range, fact.lo, fact.hi), [fact.e]
     if isinstance(fact, InSet):

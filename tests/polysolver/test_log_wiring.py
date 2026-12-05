@@ -2,7 +2,7 @@
 
 from src.polysolver import PolySolver, VarTable
 from src.polysolver import poly as P
-from src.polysolver.proof import EqZero, InDomain, NonZero, Written
+from src.polysolver.proof import EqZero, InSet, NonZero, Range, Written
 from tests.log_check import check_rewrite
 
 
@@ -18,36 +18,93 @@ def test_inputs_are_leaves_with_the_callers_tags():
     s.add_range("x", 0, 255, "rx")
     (prem,) = s._premises
     assert s.log[prem.entry].rule == "Input" and s.log[prem.entry].data == {"tag": "c0"}
+    # x had no range: the caller's range meets FullRange, 0 <= x <= p - 1.
     d = s._domains[s.table.var("x")]
-    assert rules(s, d.entry) == ("Input", []) and s.log[d.entry].fact == InDomain(
-        ((((s.table.var("x"), 1),), 1),), 0, 255
-    )
+    assert rules(s, d.range_entry) == ("Meet", ["FullRange", "Input"]) and d.set_entry is None
+    given = s.log[d.range_entry].premises[1]
+    assert s.log[given].fact == Range(((((s.table.var("x"), 1),), 1),), 0, 255)
 
 
-def test_a_narrowed_domain_meets_the_old_one():
+def test_a_narrowed_range_meets_the_old_one():
     s = PolySolver(VarTable(), declared=["x"])
     s.add_range("x", 0, 255, "a")
     s.add_range("x", 3, 300, "b")
     d = s._domains[s.table.var("x")]
     assert (d.lo, d.hi) == (3, 255)
-    assert rules(s, d.entry) == ("Meet", ["Input", "Input"])
+    assert rules(s, d.range_entry) == ("Meet", ["Meet", "Input"])
     s.add_range("x", 0, 1000, "c")  # changes nothing: no entry for it
-    assert s._domains[s.table.var("x")].entry == d.entry
+    assert s._domains[s.table.var("x")].range_entry == d.range_entry
+
+
+def test_a_range_narrows_a_set_by_filter_and_hull():
+    # x(x - 1)(x - 2) = 0 gives x the set {0, 1, 2} (Roots, Filter by
+    # FullRange) and the range [0, 2] (Hull). The caller's 1 <= x <= 5 then
+    # filters the set to {1, 2}, and Hull gives the range [1, 2].
+    s = PolySolver(VarTable(), declared=["x"])
+    s.add_premise([["x", "*", ["x", "-", 1]], "*", ["x", "-", 2]], "c")
+    x = s.table.var("x")
+    xt = ((((x, 1),), 1),)
+    d = s._domains[x]
+    assert d.values == {0, 1, 2} and (d.lo, d.hi) == (0, 2)
+    assert rules(s, d.set_entry) == ("Filter", ["Roots", "FullRange"])
+    s.add_range("x", 1, 5, "r")
+    d = s._domains[x]
+    assert d.values == {1, 2} and (d.lo, d.hi) == (1, 2)
+    assert rules(s, d.set_entry) == ("Filter", ["Filter", "Input"])
+    assert s.log[d.set_entry].fact == InSet(xt, frozenset({1, 2}))
+    assert rules(s, d.range_entry) == ("Hull", ["Filter"])
+    assert s.log[d.range_entry].fact == Range(xt, 1, 2)
+
+
+def test_a_range_of_one_value_is_enumerated_then_pinned():
+    # x has the range [5, 5] and no set: Enumerate gives x in {5}, and Pin x - 5 = 0.
+    s = PolySolver(VarTable(), declared=["x"])
+    s.add_range("x", 5, 5, "r")
+    x = s.table.var("x")
+    pin = s._solved_entry[x]
+    assert rules(s, pin) == ("Pin", ["Enumerate"])
+    (enumerated,) = s.log[pin].premises
+    assert s.log[enumerated].fact == InSet(((((x, 1),), 1),), frozenset({5}))
+    assert s.log[enumerated].premises == (s._domains[x].range_entry,)
+
+
+def test_a_one_hot_select_pin_writes_the_set_0():
+    # a, b, c in [0, 1] are ranges, and a + b + c - 1 = 0 makes them a group.
+    # The selector b + 2c - 2 = 0 picks c, so a and b get the set {0}, not
+    # the range [0, 0]: Filter by their ranges, then Hull. OneHotSelect does
+    # not record itself yet, so the set it gives is a Hole; the pin reads
+    # the set.
+    s = PolySolver(VarTable(), declared=["a", "b", "c"], integer_bounds=False)
+    for n in "abc":
+        s.add_range(n, 0, 1, f"r_{n}")
+    s.add_premise([[["a", "+", "b"], "+", "c"], "-", 1], "sum")
+    s.add_premise([["b", "+", [2, "*", "c"]], "-", 2], "sel")
+    s.propagate()
+    a = s.table.var("a")
+    d = s._domains[a]
+    assert d.values == {0} and (d.lo, d.hi) == (0, 0)
+    assert rules(s, d.set_entry) == ("Filter", ["Hole", "Meet"])
+    hole = s.log[s.log[d.set_entry].premises[0]]
+    assert hole.fact == InSet(((((a, 1),), 1),), frozenset({0})) and hole.data["site"] == "_rule_o_selector"
+    assert rules(s, d.range_entry) == ("Hull", ["Filter"])
+    assert rules(s, s._solved_entry[a]) == ("Pin", ["Filter"])
 
 
 def test_pin_then_back_substitution():
     # y := x + 1 is accepted: rule N proves its key x - y + 1 from premise A,
-    # and Match states it as y - x - 1 = 0. x - 5 = 0 gives x's domain {5}
-    # (Roots), Pin gives x = 5, and y's value 6 is Rewrite of y's equation
-    # by x's, whose premises list x's equation first.
+    # and Match states it as y - x - 1 = 0. x - 5 = 0 gives x the set {5}
+    # (Roots, then Filter by FullRange), Pin gives x = 5 from that set, and
+    # y's value 6 is Rewrite of y's equation by x's, whose premises list x's
+    # equation first.
     s = PolySolver(VarTable(), declared=["x", "y"])
     s.add_premise([["y", "-", "x"], "-", 1], "A")
     s.add_solved_all([("y", ["x", "+", 1], "h:y")])
     s.add_premise(["x", "-", 5], "B")
     x, y = s.table.var("x"), s.table.var("y")
     pin = s._solved_entry[x]
-    assert rules(s, pin) == ("Pin", ["Roots"])
-    roots = s.log[pin].premises[0]
+    assert rules(s, pin) == ("Pin", ["Filter"])
+    assert s.log[pin].premises == (s._domains[x].set_entry,)
+    roots = s.log[s.log[pin].premises[0]].premises[0]
     assert s.log[roots].data == {"c": 1, "factors": ((1, s.p - 5),)}
     assert rules(s, s._solved_entry[y]) == ("Rewrite", ["Pin", "Match"])
     assert s.log[s._solved_entry[y]].fact == EqZero(((((y, 1),), 1), ((), s.p - 6)))
@@ -58,7 +115,9 @@ def test_a_named_range_is_rewritten_from_the_callers():
     s = PolySolver(VarTable(), declared=["a", "b"])
     name = s.add_range_of(["a", "+", "b"], 0, 255, "r")
     d = s._domains[s.table.var(name)]
-    assert rules(s, d.entry) == ("Rewrite", ["Name", "Input"])
+    assert rules(s, d.range_entry) == ("Meet", ["FullRange", "Rewrite"])
+    moved = s.log[d.range_entry].premises[1]
+    assert rules(s, moved) == ("Rewrite", ["Name", "Input"])
     assert s.log[s._premises[-1].entry].rule == "Name"
 
 

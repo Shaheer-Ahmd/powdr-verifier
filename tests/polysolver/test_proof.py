@@ -7,7 +7,6 @@ from src.polysolver.proof import (
     RULES,
     Bottom,
     EqZero,
-    InDomain,
     Log,
     NonZero,
     Range,
@@ -35,9 +34,9 @@ def test_freeze_is_order_free_and_not_monic():
 
 def test_meet_chain_rests_on_both_inputs():
     log = Log()
-    a = log.leaf("Input", InDomain(poly((1, X)), 0, 255), tag="r1")
-    b = log.leaf("Input", InDomain(poly((1, X)), 3, 300), tag="r2")
-    m = log.derive("Meet", InDomain(poly((1, X)), 3, 255), (a, b))
+    a = log.leaf("Input", Range(poly((1, X)), 0, 255), tag="r1")
+    b = log.leaf("Input", Range(poly((1, X)), 3, 300), tag="r2")
+    m = log.derive("Meet", Range(poly((1, X)), 3, 255), (a, b))
     assert log.leaves(m) == {a, b}
     assert log.reach(m) == [a, b, m]
     assert not log.scope(m) and not log.holes(m)
@@ -80,17 +79,17 @@ def test_a_rewrite_reads_one_equation_and_one_fact():
 
 def test_fork_reads_its_parent_and_is_scoped_by_its_assumption():
     log = Log()
-    x = log.leaf("Input", InDomain(poly((1, X)), 0, 1), tag="r")
+    x = log.leaf("Input", Range(poly((1, X)), 0, 1), tag="r")
     fork = log.child()
     psi = fork.leaf("Assume", EqZero(poly((1, X), (-1, Y))), tag="assume x = y")
-    z = fork.derive("Rewrite", InDomain(poly((1, Y)), 0, 1), (psi, x), x=Variable(X))
+    z = fork.derive("Rewrite", Range(poly((1, Y)), 0, 1), (psi, x), x=Variable(X))
     assert fork.scope(z) == {psi} and fork.leaves(z) == {psi, x}
     assert z not in log and x in fork
     # Ids come from one counter: a later parent entry never reuses a fork's id.
     later = log.leaf("Input", EqZero(poly((1, Y))), tag="c")
     assert later > z
     # An entry made in the fork from the parent's facts alone holds everywhere.
-    w = fork.derive("Weaken", InDomain(poly((1, X)), 0, 5), (x,))
+    w = fork.derive("Weaken", Range(poly((1, X)), 0, 5), (x,))
     assert not fork.scope(w)
 
 
@@ -103,9 +102,9 @@ def test_holes_mark_an_incomplete_derivation():
 
 def test_a_long_chain_needs_no_recursion():
     log = Log()
-    i = log.leaf("Input", InDomain(poly((1, X)), 0, 100_000), tag="r")
+    i = log.leaf("Input", Range(poly((1, X)), 0, 100_000), tag="r")
     first = i
     for hi in range(99_999, 90_000, -1):
-        j = log.leaf("Input", InDomain(poly((1, X)), 0, hi), tag=f"r{hi}")
-        i = log.derive("Meet", InDomain(poly((1, X)), 0, hi), (i, j))
+        j = log.leaf("Input", Range(poly((1, X)), 0, hi), tag=f"r{hi}")
+        i = log.derive("Meet", Range(poly((1, X)), 0, hi), (i, j))
     assert first in log.leaves(i) and len(log.leaves(i)) == 10_000

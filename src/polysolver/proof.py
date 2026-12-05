@@ -111,20 +111,6 @@ class IntRange:
 
 
 @dataclass(frozen=True, slots=True)
-class InDomain:
-    """lo <= [[e]] <= hi, and [[e]] in ``values`` if given: what a domain holds.
-
-    [[e]] is e's value as an integer in [0, p). With ``values``, lo and hi
-    are their least and greatest.
-    """
-
-    e: Term
-    lo: int
-    hi: int
-    values: frozenset[int] | None = None
-
-
-@dataclass(frozen=True, slots=True)
 class OneHot:
     """onehot(x_1, ..., x_n): one x_i is 1, and the others are 0."""
 
@@ -163,10 +149,7 @@ class CaseDef:
     b: FrozenPoly
 
 
-Fact = (
-    EqZero | NonZero | Range | InSet | IntRange | InDomain
-    | OneHot | Gated | AnyOf | Bottom | CaseDef
-)
+Fact = EqZero | NonZero | Range | InSet | IntRange | OneHot | Gated | AnyOf | Bottom | CaseDef
 
 
 @dataclass(frozen=True, slots=True)

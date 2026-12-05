@@ -221,9 +221,12 @@ The contract that keeps each rule local:
   _add_premise, _narrow_domain, _substitute, and the non-zero index, the
   groups and the gated ranges. The caller's facts are Input leaves, a
   fresh name's premise a Name leaf, a fork's assumption an Assume leaf.
-  A narrowed domain is the Meet of the old one and the new fact, a pin is
-  Pin from its domain, and a back-substituted value is Rewrite by the new
-  equation. A rule that does not record its own step yet gets a Hole,
+  A variable's range and its finite set are two records, each with its
+  entry; with a set, the range is the set's Hull. A narrowed range is the
+  Meet of the old one and the new fact; a narrowed set is MeetSet, Filter
+  by the range, and Hull. A pin is Pin from the set {v} (Enumerate first
+  if there is only the range [v, v]), and a back-substituted value is
+  Rewrite by the new equation. A rule that does not record its own step yet gets a Hole,
   named after it and resting on its tags.
 - _substitute is called only for pins (_substitute_pins) and for
   checked equations (_check_solved); for the latter it
@@ -306,10 +309,11 @@ from .proof import (
     EqZero,
     Fact,
     Gated,
-    InDomain,
+    InSet,
     Log,
     NonZero,
     OneHot,
+    Range,
     Variable,
     Written,
 )
@@ -341,6 +345,9 @@ OPEN_END_EVERYWHERE = False
 
 # Var -> the variable as a frozen polynomial (_var_term); the same for every table.
 _VAR_TERMS: dict[Var, tuple] = {}
+# The finite sets {0} and {1}: a variable known to be 0, or 1.
+_SET_0 = frozenset((0,))
+_SET_1 = frozenset((1,))
 
 
 def _signed(c: int, p: int) -> int:
@@ -470,13 +477,14 @@ class _GuardNonzero(NamedTuple):
 
 
 class _Domain(NamedTuple):
-    """What is known of a variable: lo <= x <= hi, and x is one of ``values`` if given."""
+    """What is known of a variable x: its range lo <= x <= hi, and its finite set if it has one."""
 
     lo: int
     hi: int
-    values: frozenset[int] | None  # a finite set; lo and hi are then its min and max
+    values: frozenset[int] | None  # x's finite set; lo and hi are then its min and max
     tags: list[str]  # the premises and ranges it rests on
-    entry: int  # the log entry whose fact this domain is
+    range_entry: int  # the log entry for lo <= x <= hi
+    set_entry: int | None  # the log entry for x in values; None when x has no set
 
 
 class _SumTerm(NamedTuple):
@@ -871,7 +879,7 @@ class PolySolver:
         if not 0 <= lo <= hi < self.p:
             raise ValueError(f"bad range [{lo}, {hi}] for {x}")
         (v,) = self._declared_vars(x, "range")
-        given = self.log.leaf("Input", InDomain(self._var_term(v), lo, hi), tag=tag)
+        given = self.log.leaf("Input", Range(self._var_term(v), lo, hi), tag=tag)
         self._add_range(v, lo, hi, tag, given)
 
     def _add_range(self, v: Var, lo: int, hi: int, tag: str, entry: int) -> None:
@@ -897,10 +905,10 @@ class PolySolver:
             raise ValueError(f"bad range [{lo}, {hi}] for {tag}")
         self._declared_vars(e, "range")  # e's variables must be the caller's
         name = f"#range:{tag}"
-        given = self.log.leaf("Input", InDomain(Written.of(e), lo, hi), tag=tag)
+        given = self.log.leaf("Input", Range(Written.of(e), lo, hi), tag=tag)
         r, named = self._declare_name(name, e, tag)
         # r - e = 0 and e in [lo, hi] give r in [lo, hi].
-        moved = self._rewrite_chain(given, [((r, named), InDomain(self._var_term(r), lo, hi))])
+        moved = self._rewrite_chain(given, [((r, named), Range(self._var_term(r), lo, hi))])
         self._add_range(r, lo, hi, tag, moved)
         return name
 
@@ -956,15 +964,6 @@ class PolySolver:
         if term is None:
             term = _VAR_TERMS[v] = P.freeze(P.var_poly(v))
         return term
-
-    def _domain_fact(
-        self, v: Var, lo: int, hi: int, values: frozenset[int] | None
-    ) -> InDomain:
-        """v in [lo, hi], and in ``values`` if given, as a domain keeps it (_narrow_domain)."""
-        if values is not None:
-            values = frozenset(x for x in values if lo <= x <= hi)
-            lo, hi = min(values), max(values)
-        return InDomain(self._var_term(v), lo, hi, values)
 
     def _hole(self, fact: Fact, tags: Iterable[str], site: str | None = None) -> int:
         """A Hole leaf for ``fact``, resting on what ``tags`` name.
@@ -1207,8 +1206,9 @@ class PolySolver:
           value by value; a range only if the moved range does not wrap
           around p (y is x - b as an integer only then).
         - any other affine t: a fresh variable r, declared here, with the
-          premise r - t and x's domain, as add_range_of does: r is a name
-          for t, so every model extends by r := t. Rule IB reads it.
+          premise r - t, x's range and x's set if it has one: r is a name
+          for t, so every model extends by r := t. Each record moves onto
+          r by two Rewrites, x - t = 0 then r - t = 0. Rule IB reads it.
         Example: x a byte and x = y: y is a byte.
         """
         d = self._domains[x]
@@ -1221,10 +1221,17 @@ class PolySolver:
                 lo, hi, values = moved
 
                 def carried() -> int:
-                    # x - t = 0 and x in D give t in D; t = a*y + b gives y's set.
-                    on_t = InDomain(P.freeze(t), d.lo, d.hi, d.values)
-                    on_t = self._rewrite_chain(d.entry, [((x, self._solved_entry[x]), on_t)])
-                    fact = self._domain_fact(y, lo, hi, values)
+                    # x - t = 0 turns x's set D into t in D, and Invert with
+                    # t = a*y + b gives y's. A range is moved the same way,
+                    # Invert standing in for Interval, ExactZero and IntBound,
+                    # which do not record themselves yet.
+                    eq, on_t = (x, self._solved_entry[x]), P.freeze(t)
+                    if values is None:
+                        on_t = self._rewrite_chain(d.range_entry, [(eq, Range(on_t, d.lo, d.hi))])
+                        fact = Range(self._var_term(y), lo, hi)
+                    else:
+                        on_t = self._rewrite_chain(d.set_entry, [(eq, InSet(on_t, d.values))])
+                        fact = InSet(self._var_term(y), values)
                     return self.log.derive("Invert", fact, (on_t,), a=a, b=b)
 
                 self.ranges_carried += self._narrow_domain(y, lo, hi, why, values, entry=carried)
@@ -1240,16 +1247,18 @@ class PolySolver:
         named = self.log.leaf("Name", EqZero(self._minus(r, t)), tag=name)
         self._add_premise([name, "-", self._poly_expr(t)], name, entry=named)
 
-        def carried() -> int:
-            # x - t = 0 turns x in D into t in D, and r - t = 0 turns that into r in D.
-            steps = [
-                ((x, self._solved_entry[x]), InDomain(P.freeze(t), d.lo, d.hi, d.values)),
-                ((r, named), self._domain_fact(r, d.lo, d.hi, d.values)),
-            ]
-            return self._rewrite_chain(d.entry, steps)
+        # x - t = 0 turns a fact about x into one about t, and r - t = 0
+        # turns that into one about r: x's range, and x's set if it has one.
+        eqs, on_t, on_r = ((x, self._solved_entry[x]), (r, named)), P.freeze(t), self._var_term(r)
 
-        # A pin waits in _new_pins for the caller's _substitute_pins.
-        self._narrow_domain(r, d.lo, d.hi, why, d.values, entry=carried)
+        def onto_r(entry: int, fact: Callable[[tuple], Fact]) -> int:
+            return self._rewrite_chain(entry, zip(eqs, (fact(on_t), fact(on_r)), strict=True))
+
+        range_entry = onto_r(d.range_entry, lambda e: Range(e, d.lo, d.hi))
+        set_entry = None if d.values is None else onto_r(d.set_entry, lambda e: InSet(e, d.values))
+        # r is new, so these are its first records. A pin waits in _new_pins
+        # for the caller's _substitute_pins.
+        self._store_domain(r, _Domain(d.lo, d.hi, d.values, why, range_entry, set_entry), None)
         self.ranges_carried += 1
 
     def _rt_single(self, t: P.Poly) -> tuple[Var, int, int] | None:
@@ -1290,43 +1299,72 @@ class PolySolver:
         values: frozenset[int] | None = None,
         entry: int | Callable[[], int] | None = None,
     ) -> bool:
-        """Intersect v's domain with [lo, hi] and ``values``; True if that narrowed it.
+        """Narrow v's domain by lo <= v <= hi, or by v in ``values`` if given; True if it narrowed.
 
         The rules D, O and C change the store only through this, and
-        ``tags`` names what they read. ``entry`` is the log entry for v in
-        [lo, hi] (and ``values``), or a function that makes it, called only
-        if the domain changes; without one, a Hole is made for it, named
-        after the caller. The new domain's entry is the Meet of the old
-        domain's and that one.
-        An empty intersection means the premises contradict each other; the
+        ``tags`` names what they read. ``entry`` is the log entry for the
+        given fact (the range, or with ``values`` the finite set), or a
+        function that makes it, called only if the domain changes; without
+        one, a Hole is made for it, named after the caller. With ``values``,
+        lo and hi are a range holding them, and are not read. The new
+        records' entries:
+        - a range, v with no set: the Meet of v's range (FullRange if v has
+          none) and the given range;
+        - a range, v with a set: Filter keeps the values of v's set in the
+          given range, and Hull of that is v's range;
+        - a set: MeetSet of v's set, if v has one, and the given set; then
+          Filter keeps the values in v's range (FullRange if v has none),
+          and Hull of that is v's range.
+        An empty result means the premises contradict each other; the
         domain is then left as it was. When one value is left, v is queued for
         _substitute_pins (the listener).
         """
-        given = (lo, hi, values)
-        given_tags = tags
         old = self._domains.get(v)
-        if old is not None:
-            # Both hold, so v lies in their intersection.
-            lo, hi, tags = max(lo, old.lo), min(hi, old.hi), old.tags + tags
-            if old.values is not None:
-                values = old.values if values is None else old.values & values
-        if values is not None:
-            values = frozenset(x for x in values if lo <= x <= hi)
-            if values:
-                lo, hi = min(values), max(values)
-        if lo > hi or values == frozenset():
-            return False
-        if old is not None and (lo, hi, values) == old[:3]:
-            return False
+        has_set = old is not None and old.values is not None
+        olo, ohi = (old.lo, old.hi) if old is not None else (0, self.p - 1)
+        if values is None and not has_set:
+            new_lo, new_hi = max(lo, olo), min(hi, ohi)
+            if new_lo > new_hi or old is not None and (new_lo, new_hi) == (olo, ohi):
+                return False
+            kept = None
+        else:
+            if values is None:
+                kept = frozenset(x for x in old.values if lo <= x <= hi)
+            else:
+                met = old.values & values if has_set else values
+                kept = frozenset(x for x in met if olo <= x <= ohi)
+            if not kept or has_set and kept == old.values:
+                return False
+            new_lo, new_hi = min(kept), max(kept)
+        term = self._var_term(v)
         if entry is None:
-            entry = self._hole(self._domain_fact(v, *given), given_tags)
+            entry = self._hole(Range(term, lo, hi) if values is None else InSet(term, values), tags)
         elif callable(entry):
             entry = entry()
         if old is not None:
-            met = self._domain_fact(v, lo, hi, values)
-            entry = self.log.derive("Meet", met, (old.entry, entry))
-        self._domains[v] = _Domain(lo, hi, values, list(tags), entry)
+            known = old.range_entry
+        else:
+            known = self.log.derive("FullRange", Range(term, 0, self.p - 1))
+        if kept is None:
+            set_entry = None
+            range_entry = self.log.derive("Meet", Range(term, new_lo, new_hi), (known, entry))
+        else:
+            if values is None:
+                set_entry = self.log.derive("Filter", InSet(term, kept), (old.set_entry, entry))
+            else:
+                if has_set:
+                    entry = self.log.derive("MeetSet", InSet(term, met), (old.set_entry, entry))
+                set_entry = self.log.derive("Filter", InSet(term, kept), (entry, known))
+            range_entry = self.log.derive("Hull", Range(term, new_lo, new_hi), (set_entry,))
+        tags = list(tags) if old is None else old.tags + tags
+        self._store_domain(v, _Domain(new_lo, new_hi, kept, tags, range_entry, set_entry), old)
+        return True
+
+    def _store_domain(self, v: Var, new: _Domain, old: _Domain | None) -> None:
+        """Make ``new`` v's domain in place of ``old`` (None if v had none), and queue what reads it."""
+        self._domains[v] = new
         self._unknown.clear()
+        lo, hi = new.lo, new.hi
         if hi <= 1 and (old is None or old.hi > 1):
             self._requeue_premises_of([v])  # newly in [0, 1]: a premise over v may be a group now
         elif old is None and self._use_nowrap_pins:
@@ -1341,23 +1379,30 @@ class PolySolver:
             self._wake(self._coi_premise_ids(v), (v,))
         if lo == hi and v not in self._solved:
             self._new_pins.append(v)
-        return True
 
     def _substitute_pins(self) -> None:
-        """Collapse: replace every variable whose domain has one value v by v (I gives x = v)."""
+        """Collapse: replace every variable whose domain has one value v by v (I gives x = v).
+
+        Pin reads x's set {v}; when x has only the range [v, v], Enumerate
+        turns it into that set first.
+        """
         while self._new_pins:
             v = self._new_pins.pop()
             if v in self._solved:
                 continue
             d = self._domains[v]
             value = P.const(d.lo, self.p)
-            pin = self.log.derive("Pin", EqZero(self._minus(v, value)), (d.entry,))
+            single = d.set_entry
+            if single is None:
+                single = self.log.derive(
+                    "Enumerate", InSet(self._var_term(v), frozenset((d.lo,))), (d.range_entry,)
+                )
+            pin = self.log.derive("Pin", EqZero(self._minus(v, value)), (single,))
             self._substitute(v, value, tuple(dict.fromkeys(d.tags)), pin)
             if v in self._pinned_by_constant:
                 self.constants_solved += 1
             else:
                 self.pinned += 1
-
     def _open_gates(self) -> bool:
         """Rule GR on each closed gated range to test (_gates_to_test); True if any opened."""
         if not self._gates_to_test:
@@ -2884,9 +2929,9 @@ class PolySolver:
         changed = False
         for m in can_be_on:
             if m not in fits:
-                changed |= self._narrow_domain(m, 0, 0, tags)
+                changed |= self._narrow_domain(m, 0, 0, tags, _SET_0)
         if len(fits) == 1:
-            changed |= self._narrow_domain(fits[0], 1, 1, tags)
+            changed |= self._narrow_domain(fits[0], 1, 1, tags, _SET_1)
         self.integer_bound_narrowings += changed
         return changed
 
@@ -2973,7 +3018,7 @@ class PolySolver:
             return
         tags = self._premise_tags(i) + self._domain_tags(sorted(self._term_vars(linear, squares)))
         for v in linear:
-            self.nowrap_pins += self._narrow_domain(v, 0, 0, tags)
+            self.nowrap_pins += self._narrow_domain(v, 0, 0, tags, _SET_0)
         for _, w, t in squares:
             if len(w) == 1:
                 ((x, wx),) = w.items()
@@ -3147,10 +3192,10 @@ class PolySolver:
             tags = self._premise_tags(i) + self._domain_tags(w)
             if c0 == 0:  # no member is on
                 for x in w:
-                    self._narrow_domain(x, 0, 0, tags)
+                    self._narrow_domain(x, 0, 0, tags, _SET_0)
             elif len(w) == 1:  # the one member left is on
                 (x,) = w
-                self._narrow_domain(x, 1, 1, tags)
+                self._narrow_domain(x, 1, 1, tags, _SET_1)
             else:
                 # Every member, also one a solved equation has swapped in
                 # since the last look.
@@ -3219,7 +3264,7 @@ class PolySolver:
                 c, factors = self._root_factors(i)
             else:
                 c, factors = self._premises[i].lead, factored
-            fact = self._domain_fact(x, min(values), max(values), values)
+            fact = InSet(self._var_term(x), values)
             reading = self._premise_reading(i)
             return self.log.derive("Roots", fact, (reading,), c=c, factors=tuple(factors))
 
@@ -3645,9 +3690,9 @@ class PolySolver:
             tags += self._domain_tags(members)
             for x in members:
                 if x not in on:
-                    self._narrow_domain(x, 0, 0, tags)
+                    self._narrow_domain(x, 0, 0, tags, _SET_0)
             if len(on) == 1:
-                self._narrow_domain(on[0], 1, 1, tags)
+                self._narrow_domain(on[0], 1, 1, tags, _SET_1)
 
     def _is_group(self, w: dict[Var, int], c0: int) -> bool:
         """Unit weights, constant 0 or -1 (a sum of 0 or 1), every member in [0, 1]."""

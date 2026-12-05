@@ -28,8 +28,6 @@ proof entry. Format, version 2:
                                                          [[e]] in values
          | {"kind": "irange", "e": poly, "L": int, "H": int}
                                                          L <= N(e) <= H
-         | {"kind": "in", "e": term, "lo": int, "hi": int, ["values": [int, ...]]}
-                                                         lo <= [[e]] <= hi, and [[e]] in values
          | {"kind": "onehot", "xs": [i, ...]}            one x_i is 1, the others 0
          | {"kind": "gated", "g": term, "e": term, "lo": int, "hi": int}
                                                          g != 0 => lo <= [[e]] <= hi
@@ -43,8 +41,7 @@ proof entry. Format, version 2:
 [[e]] is e's value as an integer in [0, p). N(e) is the integer value of an
 affine e: its constant plus each coefficient times [[x_i]], every
 coefficient read as its signed value, the integer in (-p/2, p/2) congruent
-to it. The kind "in" holds a range and a finite set together, as the
-solver's domains still do; it goes once ranges and sets are kept apart.
+to it.
 
 ``rule`` is a rule of proof.RULES or a leaf kind of proof.LEAVES. ``data``
 holds the witness that makes checking a step a computation, and for a leaf
@@ -58,7 +55,7 @@ The data of each rule the solver records so far:
 - Roots: "c" and "factors": [[a, b], ...], the premise's polynomial being
   c times the product of the a*x + b;
 - Invert: "a" and "b", the premise being a*y + b in D;
-- Pin, Meet, Zero: none.
+- Zero, FullRange, Hull, Enumerate, Meet, MeetSet, Filter, Pin: none.
 An answer with "proof": null was not proved, or its rules do not record
 their steps yet; one whose proof rests on a Hole is incomplete.
 """
@@ -75,7 +72,6 @@ from .proof import (
     EqZero,
     Fact,
     Gated,
-    InDomain,
     InSet,
     IntRange,
     Log,
@@ -136,11 +132,6 @@ def encode(
             return {"kind": "set", "e": term(f.e), "values": sorted(f.values)}
         if isinstance(f, IntRange):
             return {"kind": "irange", "e": poly(f.e), "L": f.L, "H": f.H}
-        if isinstance(f, InDomain):
-            out = {"kind": "in", "e": term(f.e), "lo": f.lo, "hi": f.hi}
-            if f.values is not None:
-                out["values"] = sorted(f.values)
-            return out
         if isinstance(f, OneHot):
             return {"kind": "onehot", "xs": [var(x) for x in f.xs]}
         if isinstance(f, Gated):

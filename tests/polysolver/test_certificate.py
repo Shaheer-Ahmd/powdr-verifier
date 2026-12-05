@@ -5,7 +5,7 @@ import json
 from src.polysolver import Implied, PolySolver, Unknown, VarTable
 from src.polysolver import poly as P
 from src.polysolver.certificate import encode
-from src.polysolver.proof import LEAVES, RULES, EqZero, InDomain, IntRange, InSet, Log, Range, Written
+from src.polysolver.proof import LEAVES, RULES, EqZero, IntRange, InSet, Log, Range, Written
 
 p = 2013265921
 
@@ -17,7 +17,7 @@ def term_vars(t) -> list[int]:
 
 def fact_vars(f: dict) -> list[int]:
     k = f["kind"]
-    if k in ("eq0", "ne0", "in", "range", "set", "irange"):
+    if k in ("eq0", "ne0", "range", "set", "irange"):
         return term_vars(f["e"])
     if k == "gated":
         return term_vars(f["g"]) + term_vars(f["e"])
@@ -52,9 +52,9 @@ def test_shared_entries_are_written_once():
     log, table = Log(), VarTable()
     x, y = table.var("x"), table.var("y")
     xt = P.freeze(P.var_poly(x))
-    a = log.leaf("Input", InDomain(xt, 0, 255), tag="rx")
-    b = log.leaf("Input", InDomain(xt, 3, 300), tag="rx2")
-    m = log.derive("Meet", InDomain(xt, 3, 255), (a, b))
+    a = log.leaf("Input", Range(xt, 0, 255), tag="rx")
+    b = log.leaf("Input", Range(xt, 3, 300), tag="rx2")
+    m = log.derive("Meet", Range(xt, 3, 255), (a, b))
     c = log.leaf("Input", EqZero(Written.of([["y", "-", "x"], "-", 1])), tag="c")
     log.leaf("Input", EqZero(P.freeze(P.var_poly(y))), tag="unused")  # reached by no answer
     cert = encode(log, table, p, [("one", "implied", m), ("two", "implied", m), ("three", "implied", c)])
@@ -65,7 +65,7 @@ def test_shared_entries_are_written_once():
         "id": m,
         "rule": "Meet",
         "premises": [a, b],
-        "fact": {"kind": "in", "e": [[1, [[0, 1]]]], "lo": 3, "hi": 255},
+        "fact": {"kind": "range", "e": [[1, [[0, 1]]]], "lo": 3, "hi": 255},
         "data": {},
     }
     assert cert["entries"][3]["fact"] == {"kind": "eq0", "e": {"written": [["y", "-", "x"], "-", 1]}}
@@ -108,17 +108,20 @@ def test_a_run_lists_its_inputs_names_and_holes():
     z, x = s.table.var("z"), s.table.var("x")
     # No query records its proof yet: stand in with store records' entries.
     answers = [
-        ("z's range", Implied("trivial", proof=s._domains[z].entry)),
+        ("z's range", Implied("trivial", proof=s._domains[z].range_entry)),
         ("x's value", Implied("trivial", proof=s._solved_entry[x])),
-        ("named", Implied("trivial", proof=s._domains[s.table.var("#range:rab")].entry)),
+        ("named", Implied("trivial", proof=s._domains[s.table.var("#range:rab")].range_entry)),
         ("open", Unknown("no")),
     ]
     cert = s.certificate(answers)
     well_formed(cert)
     by_id = {e["id"]: e for e in cert["entries"]}
     assert by_id[s._solved_entry[x]]["rule"] == "Pin"
-    # Transfer: y's range and y's equation give 300 - z in [0, 255], and Invert gives z's.
-    carried = by_id[s._domains[z].entry]
+    # Transfer: y's range and y's equation give 300 - z in [0, 255], Invert
+    # gives z's, and z had no range: Meet with FullRange.
+    met = by_id[s._domains[z].range_entry]
+    assert met["rule"] == "Meet" and by_id[met["premises"][0]]["rule"] == "FullRange"
+    carried = by_id[met["premises"][1]]
     assert carried["rule"] == "Invert" and carried["data"] == {"a": p - 1, "b": 300}
     (on_t,) = carried["premises"]
     assert by_id[on_t]["rule"] == "Rewrite"
@@ -130,28 +133,41 @@ def test_a_run_lists_its_inputs_names_and_holes():
 
 # The run of the rule calculus (3x - 6 = 0, y + z - 100x - 100 = 0, 0 <= y <= 255,
 # and the caller's equation y = 100x + 100 - z), plus zw - 7 = 0. Checked by hand:
-# Roots reads c0 as one factor 3x - 6; x - 2 = 0 rewrites c1 to y + z - 300 = 0,
-# which is also y's accepted equation; that equation turns y's range into one
-# of 300 - z, which Invert puts on z (ids 4, 6 and 7). Each Rewrite reads one
-# equation, first: c0 as asked is 0 = 0 with x - 2 = 0 written back (id 10),
-# and c1 as asked is 0 = 0 with y's equation written back, then x's (11, 12).
+# Roots reads c0 as one factor 3x - 6 and gives x in {2}; Filter by FullRange
+# keeps it as x's set (ids 1 to 3), Hull of it is x's range [2, 2] (id 4, which
+# no answer reaches), and Pin reads the set (5). y's range is the caller's met
+# with FullRange (7 to 9). x - 2 = 0 rewrites c1 to y + z - 300 = 0 (10), which
+# is also y's accepted equation; that equation turns y's range into one of
+# 300 - z (11), which Invert puts on z, met with FullRange (12 to 14). Each
+# Rewrite reads one equation, first: c0 as asked is 0 = 0 with x - 2 = 0
+# written back (17), and c1 as asked is 0 = 0 with y's equation written back,
+# then x's (18, 19).
 P_ = 2013265921
+X = [[1, [[0, 1]]]]
+Y = [[1, [[1, 1]]]]
+Z = [[1, [[2, 1]]]]
 GOLDEN = [
     {"id": 0, "rule": "Input", "premises": [], "fact": {"kind": "eq0", "e": {"written": [[3, "*", "x"], "-", 6]}}, "data": {"tag": "c0"}},
-    {"id": 1, "rule": "Roots", "premises": [0], "fact": {"kind": "in", "e": [[1, [[0, 1]]]], "lo": 2, "hi": 2, "values": [2]}, "data": {"c": 1, "factors": [[3, P_ - 6]]}},
-    {"id": 2, "rule": "Pin", "premises": [1], "fact": {"kind": "eq0", "e": [[1, [[0, 1]]], [P_ - 2, []]]}, "data": {}},
-    {"id": 3, "rule": "Input", "premises": [], "fact": {"kind": "eq0", "e": {"written": [["y", "+", "z"], "-", [[100, "*", "x"], "+", 100]]}}, "data": {"tag": "c1"}},
-    {"id": 4, "rule": "Input", "premises": [], "fact": {"kind": "in", "e": [[1, [[1, 1]]]], "lo": 0, "hi": 255}, "data": {"tag": "ry"}},
-    {"id": 5, "rule": "Rewrite", "premises": [2, 3], "fact": {"kind": "eq0", "e": [[1, [[1, 1]]], [1, [[2, 1]]], [P_ - 300, []]]}, "data": {"x": 0}},
-    {"id": 6, "rule": "Rewrite", "premises": [5, 4], "fact": {"kind": "in", "e": [[P_ - 1, [[2, 1]]], [300, []]], "lo": 0, "hi": 255}, "data": {"x": 1}},
-    {"id": 7, "rule": "Invert", "premises": [6], "fact": {"kind": "in", "e": [[1, [[2, 1]]]], "lo": 45, "hi": 300}, "data": {"a": P_ - 1, "b": 300}},
-    {"id": 8, "rule": "Input", "premises": [], "fact": {"kind": "eq0", "e": {"written": [["z", "*", "w"], "-", 7]}}, "data": {"tag": "c2"}},
-    {"id": 9, "rule": "Zero", "premises": [], "fact": {"kind": "eq0", "e": []}, "data": {}},
-    {"id": 10, "rule": "Rewrite", "premises": [2, 9], "fact": {"kind": "eq0", "e": {"written": [[3, "*", "x"], "-", 6]}}, "data": {"x": 0}},
-    {"id": 11, "rule": "Rewrite", "premises": [5, 9], "fact": {"kind": "eq0", "e": {"written": [["y", "+", "z"], "-", [[100, "*", 2], "+", 100]]}}, "data": {"x": 1}},
-    {"id": 12, "rule": "Rewrite", "premises": [2, 11], "fact": {"kind": "eq0", "e": {"written": [["y", "+", "z"], "-", [[100, "*", "x"], "+", 100]]}}, "data": {"x": 0}},
-    {"id": 13, "rule": "Match", "premises": [8], "fact": {"kind": "eq0", "e": [[1, [[2, 1], [3, 1]]], [P_ - 7, []]]}, "data": {"c": 1}},
-    {"id": 14, "rule": "Match", "premises": [13], "fact": {"kind": "eq0", "e": {"written": [[2, "*", ["z", "*", "w"]], "-", 14]}}, "data": {"c": 2}},
+    {"id": 1, "rule": "Roots", "premises": [0], "fact": {"kind": "set", "e": X, "values": [2]}, "data": {"c": 1, "factors": [[3, P_ - 6]]}},
+    {"id": 2, "rule": "FullRange", "premises": [], "fact": {"kind": "range", "e": X, "lo": 0, "hi": P_ - 1}, "data": {}},
+    {"id": 3, "rule": "Filter", "premises": [1, 2], "fact": {"kind": "set", "e": X, "values": [2]}, "data": {}},
+    {"id": 5, "rule": "Pin", "premises": [3], "fact": {"kind": "eq0", "e": [[1, [[0, 1]]], [P_ - 2, []]]}, "data": {}},
+    {"id": 6, "rule": "Input", "premises": [], "fact": {"kind": "eq0", "e": {"written": [["y", "+", "z"], "-", [[100, "*", "x"], "+", 100]]}}, "data": {"tag": "c1"}},
+    {"id": 7, "rule": "Input", "premises": [], "fact": {"kind": "range", "e": Y, "lo": 0, "hi": 255}, "data": {"tag": "ry"}},
+    {"id": 8, "rule": "FullRange", "premises": [], "fact": {"kind": "range", "e": Y, "lo": 0, "hi": P_ - 1}, "data": {}},
+    {"id": 9, "rule": "Meet", "premises": [8, 7], "fact": {"kind": "range", "e": Y, "lo": 0, "hi": 255}, "data": {}},
+    {"id": 10, "rule": "Rewrite", "premises": [5, 6], "fact": {"kind": "eq0", "e": [[1, [[1, 1]]], [1, [[2, 1]]], [P_ - 300, []]]}, "data": {"x": 0}},
+    {"id": 11, "rule": "Rewrite", "premises": [10, 9], "fact": {"kind": "range", "e": [[P_ - 1, [[2, 1]]], [300, []]], "lo": 0, "hi": 255}, "data": {"x": 1}},
+    {"id": 12, "rule": "Invert", "premises": [11], "fact": {"kind": "range", "e": Z, "lo": 45, "hi": 300}, "data": {"a": P_ - 1, "b": 300}},
+    {"id": 13, "rule": "FullRange", "premises": [], "fact": {"kind": "range", "e": Z, "lo": 0, "hi": P_ - 1}, "data": {}},
+    {"id": 14, "rule": "Meet", "premises": [13, 12], "fact": {"kind": "range", "e": Z, "lo": 45, "hi": 300}, "data": {}},
+    {"id": 15, "rule": "Input", "premises": [], "fact": {"kind": "eq0", "e": {"written": [["z", "*", "w"], "-", 7]}}, "data": {"tag": "c2"}},
+    {"id": 16, "rule": "Zero", "premises": [], "fact": {"kind": "eq0", "e": []}, "data": {}},
+    {"id": 17, "rule": "Rewrite", "premises": [5, 16], "fact": {"kind": "eq0", "e": {"written": [[3, "*", "x"], "-", 6]}}, "data": {"x": 0}},
+    {"id": 18, "rule": "Rewrite", "premises": [10, 16], "fact": {"kind": "eq0", "e": {"written": [["y", "+", "z"], "-", [[100, "*", 2], "+", 100]]}}, "data": {"x": 1}},
+    {"id": 19, "rule": "Rewrite", "premises": [5, 18], "fact": {"kind": "eq0", "e": {"written": [["y", "+", "z"], "-", [[100, "*", "x"], "+", 100]]}}, "data": {"x": 0}},
+    {"id": 20, "rule": "Match", "premises": [15], "fact": {"kind": "eq0", "e": [[1, [[2, 1], [3, 1]]], [P_ - 7, []]]}, "data": {"c": 1}},
+    {"id": 21, "rule": "Match", "premises": [20], "fact": {"kind": "eq0", "e": {"written": [[2, "*", ["z", "*", "w"]], "-", 14]}}, "data": {"c": 2}},
 ]
 
 
@@ -169,12 +185,15 @@ def test_the_run_of_the_rule_calculus():
         "w = 1": ["w", "-", 1],  # not implied
     }
     answers = [(name, s.implies(q)) for name, q in queries.items()]
-    z = s.table.var("z")
-    answers.append(("z in [45, 300]", Implied("interval", proof=s._domains[z].entry)))
+    x, z = s.table.var("x"), s.table.var("z")
+    answers.append(("z in [45, 300]", Implied("interval", proof=s._domains[z].range_entry)))
     cert = s.certificate(answers)
     well_formed(cert)
     assert cert["variables"] == ["x", "y", "z", "w"] and cert["fresh"] == []
     assert cert["entries"] == GOLDEN
     assert [(a["name"], a["proof"]) for a in cert["answers"]] == [
-        ("c0", 10), ("c1", 12), ("2*c2", 14), ("w = 1", None), ("z in [45, 300]", 7)
+        ("c0", 17), ("c1", 19), ("2*c2", 21), ("w = 1", None), ("z in [45, 300]", 14)
     ]
+    # x's range [2, 2] is Hull of its set, an entry no answer reaches.
+    hull = s.log[s._domains[x].range_entry]
+    assert hull.rule == "Hull" and hull.premises == (3,) and hull.fact == Range(((((x, 1),), 1),), 2, 2)
