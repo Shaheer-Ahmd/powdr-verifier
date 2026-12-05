@@ -245,7 +245,11 @@ The contract that keeps each rule local:
   ExFalso. Rule QC's (pending) is Cases over its group's cases. A fork's
   entries stay in its own log; Split and Cases make those their proof
   reaches entries of the parent's (Log.adopt), and discharge the fork's
-  Assume leaves. An answer of bounded is Interval, Reduce, the Rewrites
+  Assume leaves. Rule QC's verdict is cached, so it keeps no fork: once
+  q holds, each fork's proof is made and only the entries it reaches are
+  kept (Log.kept); rule I's verdict, never cached, holds its two forks
+  until its proof is made or the verdict is dropped. An answer of
+  bounded is Interval, Reduce, the Rewrites
   back to e and Weaken to [0, hi]; one of an AnyOf (and of entails on
   several goals, AnyOf with one option) is AnyOf from the proofs of the
   option's goals. proof_of then discharges, by Define, each internal
@@ -628,6 +632,14 @@ class _ByInterval(NamedTuple):
     domains: dict[Var, _Domain]  # the domains of f's variables the interval read
 
 
+class _ForkProof(NamedTuple):
+    """A fork's proof of a case, kept once the fork is gone."""
+
+    log: Log  # the fork's entries the proof rests on, with its Assume leaves (Log.kept)
+    root: int  # the proof's entry
+    assumed: tuple[int, ...]  # the fork's Assume leaves, in the order of its assumptions
+
+
 class _NonzeroSplit(NamedTuple):
     """A premise's factors for rules NZ and NZ' (_nonzero_split)."""
 
@@ -851,6 +863,11 @@ class PolySolver:
         # every add.
         self._implied: dict[P.Key, Implied] = {}
         self._unknown: dict[P.Key, Unknown] = {}
+        # The cheap check's own verdict on a key whose cached Implied came
+        # from the full check (_cheap_check): an Implied stays, an Unknown is
+        # cleared with the Unknowns above.
+        self._cheap_implied: dict[P.Key, Implied] = {}
+        self._cheap_unknown: dict[P.Key, Unknown] = {}
         # Solved equations x = t (add_solved). t is kept fully reduced: it never
         # mentions a solved variable, so one lookup replaces x for good.
         self._solved: dict[Var, P.Poly] = {}
@@ -960,7 +977,9 @@ class PolySolver:
         # Closed gated ranges whose g - 1 = 0 the cheap check proved, but in
         # which no variable occurs only as c * y: GR does not open them.
         self.gated_ranges_declined = 0
-        self._gates_declined: set[int] = set()  # their indices in _gated
+        # Their indices in _gated -> g as it read then: GR tests one again
+        # only once g reads otherwise.
+        self._gates_declined: dict[int, P.Poly] = {}
         self.forks = 0  # child solvers made for rules I and QC
         # Inverse atoms (poly.py): I -> the monic polynomial D it is the
         # inverse of, and D's zero key -> I. A definition only: it says
@@ -1023,6 +1042,7 @@ class PolySolver:
             self._by_var[v].append(idx)
         self._enqueue([idx])
         self._unknown.clear()  # an earlier Unknown might now be provable
+        self._cheap_unknown.clear()
         if len(prem.vars) == 1 and vs[0] not in self._solved:
             self._rule_d(idx, vs[0])
             self._substitute_pins()
@@ -1469,6 +1489,7 @@ class PolySolver:
             self._occurs_in[v].add(xv)
         self._solved_version += 1  # premise keys and splits are now stale
         self._unknown.clear()  # an earlier Unknown might now be provable
+        self._cheap_unknown.clear()
         self._enqueue(again)
         self._wake(again, (xv,))
         if self._use_range_transfer and xv in self._domains and P.variables_of(rhs):
@@ -1688,6 +1709,7 @@ class PolySolver:
         """Make ``new`` v's domain in place of ``old`` (None if v had none), and queue what reads it."""
         self._domains[v] = new
         self._unknown.clear()
+        self._cheap_unknown.clear()
         lo, hi = new.lo, new.hi
         if hi <= 1 and (old is None or old.hi > 1):
             self._requeue_premises_of([v])  # newly in [0, 1]: a premise over v may be a group now
@@ -1751,7 +1773,8 @@ class PolySolver:
           variable y occurs in g - 1 only as c * y, so that g - 1 is
           c * (y - t) with y not in t. Match gives y - t = 0, and Rewrite
           with it turns 1 != 0 (NonzeroConst) into g != 0. With no such y
-          the gate stays closed: no rule turns g - 1 = 0 into g != 0.
+          the gate stays closed: no rule turns g - 1 = 0 into g != 0, and
+          it is not tested again until g reads otherwise.
         Then OpenGate gives lo <= e <= hi.
         Changes the store, by what e reads as:
         - a variable: its domain narrows to [lo, hi] (Narrow);
@@ -1776,6 +1799,8 @@ class PolySolver:
             # As read now: a premise read later over these may prove it.
             for v in P.variables_of(g):
                 self._gates_by_var[v].add(gi)
+            if self._gates_declined.get(gi) == g:
+                return False  # declined for this g: g - 1 still has no such y
             one = P.add(g, P.const(1, self.p), self.p, -1)
             proof = self._cheap_check(P.zkey(one, self.p))
             if not isinstance(proof, Implied):
@@ -1783,8 +1808,8 @@ class PolySolver:
             y = self._linear_var(one)
             if y is None:
                 if gi not in self._gates_declined:
-                    self._gates_declined.add(gi)
                     self.gated_ranges_declined += 1
+                self._gates_declined[gi] = g
                 return False
         elif g:
             proof = Implied("trivial")  # a nonzero constant
@@ -2478,11 +2503,19 @@ class PolySolver:
         """The cheap check of k (rules N, S and NZ) alone: _decide_cached, unless that holds the full check's Implied.
 
         The verdict cache serves both checks, so an Implied there may come
-        from rule L or QC; then rules N, S and NZ are tried afresh.
+        from rule L or QC; then rules N, S and NZ are tried, once until the
+        store changes (an Implied for good), and their verdict is cached
+        apart.
         """
         verdict = self._decide_cached(k)
         if isinstance(verdict, Implied) and verdict.rule in _FULL_CHECK_RULES:
-            verdict = self._decide(k)
+            verdict = self._cheap_implied.get(k) or self._cheap_unknown.get(k)
+            if verdict is None:
+                verdict = self._decide(k)
+                if isinstance(verdict, Implied):
+                    self._cheap_implied[k] = verdict
+                else:
+                    self._cheap_unknown[k] = verdict
         return verdict
 
     def _proof_or_hole(self, verdict: Implied, fact: Fact, site: str) -> int:
@@ -3126,6 +3159,8 @@ class PolySolver:
         G * sum. No side condition: q = sum of the G * t_j, and each is 0 in
         every model. Read off q's top-level factors as written; G is the
         product of the other factors, under the Defs and the solved equations.
+        Each part is asked of the cheap check alone (_cheap_check), so a
+        full check's verdict in the cache does not prove one.
         """
         factors = product_factors(q)
         if len(factors) < 2:
@@ -3145,7 +3180,7 @@ class PolySolver:
                 for sign, t in terms:
                     part = P.mul(g, P.expand(t, lookup, self.p, self.max_terms), self.p, self.max_terms)
                     pk = P.zkey(part, self.p)
-                    v = self._decide_cached(pk)
+                    v = self._cheap_check(pk)
                     if not isinstance(v, Implied):
                         break
                     parts.append((v, sign, part, pk))
@@ -5751,7 +5786,9 @@ class PolySolver:
         Changes the store: nothing. It answers q. A group with no case (a
         contradiction) or over the caps: counted, nothing used.
         Its proof (pending, _qc_entry): Cases over the group's cases, each
-        proved as the search proved it.
+        proved as the search proved it. A fork's proof of its case is made
+        when q holds, and the verdict keeps only the entries it rests on
+        (_fork_proof): no fork outlives the query.
         Example: load flags f0..f3, each in {0, 1, 2}, with premises that
         allow four cases (one flag nonzero in each): 2 f0 f2 + f1 f2 + 2 f1 f3
         + 3 f2 f3 is 0 in each, so it holds.
@@ -5770,8 +5807,9 @@ class PolySolver:
         # The seeds' values -> the fork and its verdict on q there.
         forks: dict[tuple, tuple[PolySolver, Implied] | None] = {}
         # The seeds' values -> how q holds there: None (q is 0 with them put
-        # in), the cheap check's verdict on what is left, or the fork's.
-        how: dict[tuple, Implied | tuple[PolySolver, Implied] | None] = {}
+        # in), the cheap check's verdict on what is left, or the fork and its
+        # verdict (then the fork's proof, once q holds).
+        how: dict[tuple, Implied | tuple[PolySolver, Implied] | _ForkProof | None] = {}
         can_fork = self._use_qc_forks and self._i_depth < COND_CAP
         near = (P.key_vars(k) | set(dom)) & self.declared  # the fork's slice starts here
 
@@ -5824,6 +5862,9 @@ class PolySolver:
         if isinstance(found, Found):
             return None
         self.query_split_proved += 1
+        for pins, answer in how.items():
+            if isinstance(answer, tuple):
+                how[pins] = self._fork_proof(*answer)
         tags = [t for i in coupling for t in self._premise_tags(i)]
         held = {w: self._domains[w] for w in domains}
         cons = [(self._premise_now(i), self._premise_key(i), self._premises[i].lead) for i in coupling]
@@ -5836,7 +5877,7 @@ class PolySolver:
         seeds: list[Var],
         held: dict[Var, _Domain],
         cons: list[tuple[tuple[int, Expr, tuple], P.Key, int]],
-        how: dict[tuple, Implied | tuple[PolySolver, Implied] | None],
+        how: dict[tuple, Implied | _ForkProof | None],
     ) -> int:
         """Rule QC's proof of k = 0: Cases over every case of the group, each proved as the search proved it.
 
@@ -5849,8 +5890,9 @@ class PolySolver:
         with the seeds' Assume leaves x - v = 0: k with v put in for each x
         is 0 (Zero), or the cheap check proved its key (Match of that proof),
         and Rewrites by the leaves write each x back; or a fork with the
-        seeds fixed proved k = 0 (its entries adopted), resting on its own
-        Assume leaves, which the Cases discharges for that case.
+        seeds fixed proved k = 0 (the entries its proof rests on, which the
+        verdict kept, adopted), resting on its own Assume leaves, which the
+        Cases discharges for that case.
         """
         p = self.p
         goal = EqZero(k)
@@ -5864,13 +5906,11 @@ class PolySolver:
             pins = tuple((x, a[x]) for x in seeds)
             if pins not in made:
                 answer = how[pins]
-                if isinstance(answer, tuple):
-                    fork, v = answer
-                    root = fork._proof(v)
-                    self.log.adopt(fork.log, root)
-                    for j in fork._assumed:
-                        self.log.adopt(fork.log, j)
-                    made[pins] = root, dict(zip(seeds, fork._assumed, strict=True))
+                if isinstance(answer, _ForkProof):
+                    self.log.adopt(answer.log, answer.root)
+                    for j in answer.assumed:
+                        self.log.adopt(answer.log, j)
+                    made[pins] = answer.root, dict(zip(seeds, answer.assumed, strict=True))
                 else:
                     values = tuple((x, leaf(x, c), P.const(c, p)) for x, c in pins)
                     made[pins] = self._key_read_back(answer, dict(k), values, "_rule_qc"), {}
@@ -5905,6 +5945,16 @@ class PolySolver:
             left = P.zkey(a, p)
             at = self._match_key(self._proof_or_hole(verdict, EqZero(left), site), left, a[left[0][0]])
         return self._read_back(at, q, values, EqZero)
+
+    @staticmethod
+    def _fork_proof(fork: PolySolver, verdict: Implied) -> _ForkProof:
+        """What rule QC's proof needs of a fork that proved a case: the fork's proof, made now, and the entries it rests on.
+
+        ``verdict`` is the fork's on the case, its proof pending in the
+        fork's log. Nothing else of the fork is kept, so the fork can go.
+        """
+        root = fork._proof(verdict)
+        return _ForkProof(fork.log.kept((root, *fork._assumed)), root, fork._assumed)
 
     def _qc_fork(
         self, q: P.Poly, pins: tuple[tuple[Var, int], ...], near: set[Var]

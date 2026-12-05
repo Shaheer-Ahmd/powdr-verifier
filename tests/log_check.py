@@ -8,12 +8,14 @@ rules not converted yet (Hole), and the assumptions (Assume) of a fork it
 is in, or of a case a Cases below it discharges; never a query's
 definitions (Def). Every Rewrite must
 be one: one equation x - t = 0, then the fact it rewrites, and a conclusion
-that agrees with that fact once x is replaced by t. The other rules of the
-cheap check, the non-zero index, the integer ranges, the one-hot groups and
-the exclusions and the opened gates must have their premises' kinds, in
-their order, and the data their checks read (check_shape); the integer
-ones are checked, and the polynomial ones where the polynomials are affine
-and expanded, to stay fast. No internal name may stand for two
+that agrees with that fact once x is replaced by t. Every other rule's
+entry must have its premises' kinds, in their order, and its
+conclusion's, and be what its rule gives from them (check_shape): its
+integers, sets and data, and its polynomials once expanded (one e for the
+range and set rules, Match's c * e', SumSplit's sum, the products of
+NonzeroMul and Cancel, Roots' c * prod (a*x + b) in the conclusion's
+variable, NoWrap's G * (sum c_i * a_i + sum d_k * L_k^2) and G * T, and
+so on). No internal name may stand for two
 expressions among a solver and its forks (check_names). An answer of
 implies, bounded or entails must have, as its proof's fact, the goal
 exactly as asked, and rest only on the caller's facts and the query's
@@ -115,8 +117,17 @@ def check_log(s) -> None:
 # Rule -> (the premises' fact kinds, the conclusion's); None: their number varies, and the
 # rule's own check below reads them.
 _SHAPES = {
+    "Zero": ((), EqZero),
     "Match": ((EqZero,), EqZero),
     "SumSplit": (None, EqZero),
+    "FullRange": ((), Range),
+    "Hull": ((InSet,), Range),
+    "Enumerate": ((Range,), InSet),
+    "Meet": ((Range, Range), Range),
+    "MeetSet": ((InSet, InSet), InSet),
+    "Filter": ((InSet, Range), InSet),
+    "Pin": ((InSet,), EqZero),
+    "Invert": ((InSet,), InSet),
     "Cancel": ((EqZero, NonZero), EqZero),
     "NonzeroConst": ((), NonZero),
     "NonzeroMul": ((NonZero, NonZero), NonZero),
@@ -143,6 +154,8 @@ _SHAPES = {
     "CaseNonzero": ((CaseDef, NonZero), object),
     "UnitCancel": (None, EqZero),
     "Conflict": ((NonZero, EqZero), Bottom),
+    "EmptySet": ((InSet,), Bottom),
+    "EmptyRange": ((Range,), Bottom),
     "ExFalso": ((Bottom,), object),
     "Define": (None, object),
     "AnyOf": (None, AnyOf),
@@ -150,7 +163,7 @@ _SHAPES = {
 
 
 def check_shape(s, i: int) -> None:
-    """Entry i has its rule's premise kinds, in order, and conclusion kind; its integer data checks out."""
+    """Entry i has its rule's premise kinds, in order, and conclusion kind, and its rule gives its conclusion from its premises and data."""
     log, p = s.log, s.p
 
     def var(v):
@@ -162,10 +175,74 @@ def check_shape(s, i: int) -> None:
     assert isinstance(e.fact, concl), f"{e.rule} {i}: concludes {e.fact}"
     if kinds is not None:
         assert tuple(type(f) for f in facts) == kinds, f"{e.rule} {i}: premises {facts}"
-    if e.rule == "Match":
-        assert isinstance(e.data.get("c"), int), f"Match {i}: data {e.data}"
+    if e.rule == "Zero":
+        assert not _expand(s, e.fact.e), f"Zero {i}: {e.fact} is not 0 = 0"
+    elif e.rule == "Match":
+        # e' = 0 gives e = 0 for e = c * e'.
+        c = e.data.get("c")
+        assert isinstance(c, int), f"Match {i}: data {e.data}"
+        want = P.scale(_expand(s, facts[0].e), c, p)
+        assert _expand(s, e.fact.e) == want, f"Match {i}: {e.fact} is not {c} times {facts[0]}"
     elif e.rule == "SumSplit":
+        # G * t_1 = 0, ..., G * t_n = 0 give their sum = 0.
         assert facts and all(isinstance(f, EqZero) for f in facts), f"SumSplit {i}: premises {facts}"
+        total: P.Poly = {}
+        for f in facts:
+            total = P.add(total, _expand(s, f.e), p)
+        assert _expand(s, e.fact.e) == total, f"SumSplit {i}: {e.fact} is not the sum of {facts}"
+    elif e.rule == "FullRange":
+        assert (e.fact.lo, e.fact.hi) == (0, p - 1), f"FullRange {i}: {e.fact}"
+    elif e.rule == "Hull":
+        # e in D, D not empty, gives min D <= e <= max D.
+        (f,) = facts
+        assert f.values and _same(s, f.e, e.fact.e), f"Hull {i}: {f} to {e.fact}"
+        assert (e.fact.lo, e.fact.hi) == (min(f.values), max(f.values)), f"Hull {i}: {f} to {e.fact}"
+    elif e.rule == "Enumerate":
+        # lo <= e <= hi gives e in {lo, ..., hi}.
+        (f,) = facts
+        values = e.fact.values
+        assert _same(s, f.e, e.fact.e), f"Enumerate {i}: {f} to {e.fact}"
+        assert len(values) == f.hi - f.lo + 1 and all(f.lo <= v <= f.hi for v in values), f"Enumerate {i}: {f}"
+    elif e.rule in ("Meet", "MeetSet", "Filter"):
+        # Two facts about one e: the range both give (Meet), the values in both sets (MeetSet),
+        # the set's values in the range (Filter).
+        a, b = facts
+        assert _same(s, a.e, e.fact.e) and _same(s, b.e, e.fact.e), f"{e.rule} {i}: {facts} to {e.fact}"
+        if e.rule == "Meet":
+            want = (max(a.lo, b.lo), min(a.hi, b.hi))
+            assert (e.fact.lo, e.fact.hi) == want, f"Meet {i}: {facts} to {e.fact}"
+        elif e.rule == "MeetSet":
+            assert e.fact.values == a.values & b.values, f"MeetSet {i}: {facts} to {e.fact}"
+        else:
+            kept = frozenset(v for v in a.values if b.lo <= v <= b.hi)
+            assert e.fact.values == kept, f"Filter {i}: {facts} to {e.fact}"
+    elif e.rule == "Pin":
+        # e in {v} gives e - v = 0.
+        (f,) = facts
+        assert len(f.values) == 1, f"Pin {i}: {f}"
+        (v,) = f.values
+        want = P.add(_expand(s, f.e), P.const(v, p), p, -1)
+        assert _expand(s, e.fact.e) == want, f"Pin {i}: {f} to {e.fact}"
+    elif e.rule == "Invert":
+        # a * y + b in D, a != 0, gives y in a^-1 * (D - b).
+        (f,) = facts
+        a, b = e.data["a"], e.data["b"]
+        y = _variable(s, e.fact.e)
+        assert a % p and y is not None, f"Invert {i}: data {e.data}, {e.fact}"
+        want = P.add(P.scale(P.var_poly(y), a, p), P.const(b, p), p)
+        assert _expand(s, f.e) == want, f"Invert {i}: {f} is not {a} * y + {b}"
+        inv = pow(a, p - 2, p)
+        assert e.fact.values == frozenset(inv * (v - b) % p for v in f.values), f"Invert {i}: {f} to {e.fact}"
+    elif e.rule == "NonzeroMul":
+        # a != 0 and b != 0 give a * b != 0.
+        a, b = facts
+        want = P.mul(_expand(s, a.e), _expand(s, b.e), p, _CHECK_LIMIT)
+        assert _expand(s, e.fact.e) == want, f"NonzeroMul {i}: {e.fact} is not the product of {facts}"
+    elif e.rule == "Cancel":
+        # F * G = 0 and G != 0 give F = 0.
+        zero, nonzero = facts
+        want = P.mul(_expand(s, e.fact.e), _expand(s, nonzero.e), p, _CHECK_LIMIT)
+        assert _expand(s, zero.e) == want, f"Cancel {i}: {zero} is not {e.fact} times {nonzero}"
     elif e.rule == "NonzeroConst":
         c = dict(e.fact.e)
         assert c.keys() == {()} and c[()] % p, f"NonzeroConst {i}: {e.fact}"
@@ -200,6 +277,20 @@ def check_shape(s, i: int) -> None:
         bound = sum(x * f.hi for x, f in zip(c, facts[1 : 1 + n], strict=True))
         bound += sum(x * max(f.L**2, f.H**2) for x, f in zip(d, facts[1 + n :], strict=True))
         assert bound == e.data["bound"] < p, f"NoWrap {i}: bound {bound}, data {e.data}"
+        # The first premise's polynomial is G * (sum c_i * a_i + sum d_k * L_k^2), each L_k
+        # affine, and the conclusion's G * T, T the a_i or L_k numbered t.
+        g = dict(g.e)
+        terms = [_expand(s, f.e) for f in facts[1 : 1 + n]] + [dict(f.e) for f in facts[1 + n :]]
+        affine = all(len(mono) <= 1 and all(k == 1 for _, k in mono) for L in terms[n:] for mono in L)
+        assert affine, f"NoWrap {i}: an L_k of {facts[1 + n :]} is not affine"
+        total: P.Poly = {}
+        for x, a in zip(c, terms[:n], strict=True):
+            total = P.add(total, P.scale(a, x, p), p)
+        for x, L in zip(d, terms[n:], strict=True):
+            total = P.add(total, P.scale(P.mul(L, L, p, _CHECK_LIMIT), x, p), p)
+        whole = P.mul(g, total, p, _CHECK_LIMIT)
+        assert _expand(s, facts[0].e) == whole, f"NoWrap {i}: {facts[0]} is not G times the sum"
+        assert _expand(s, e.fact.e) == P.mul(g, terms[t], p, _CHECK_LIMIT), f"NoWrap {i}: {e.fact} is not G * T"
     elif e.rule == "ExactZero":
         # e = 0 and L <= N(e) <= H inside (-p, p) give N(e) = 0.
         eq, f = facts
@@ -223,9 +314,15 @@ def check_shape(s, i: int) -> None:
         lo, hi = max(0, -(rest.H // w)), min(p - 1, -rest.L // w)
         assert e.fact == Range(((((x.v, 1),), 1),), lo, hi), f"IntBound {i}: {e.fact}, not [{lo}, {hi}]"
     elif e.rule == "Roots":
-        # c * prod (a*x + b) = 0 gives x in {-b/a}; the product itself is not expanded.
-        factors = e.data["factors"]
-        assert e.data["c"] % p and all(a % p for a, _ in factors), f"Roots {i}: data {e.data}"
+        # F = 0 with F = c * prod (a*x + b), c and each a nonzero, gives x in {-b/a}.
+        c, factors = e.data["c"], e.data["factors"]
+        assert c % p and all(a % p for a, _ in factors), f"Roots {i}: data {e.data}"
+        x = _variable(s, e.fact.e)
+        assert x is not None, f"Roots {i}: {e.fact} is not about a variable"
+        product = P.const(c, p)
+        for a, b in factors:
+            product = P.mul(product, P.add(P.scale(P.var_poly(x), a, p), P.const(b, p), p), p, _CHECK_LIMIT)
+        assert _expand(s, facts[0].e) == product, f"Roots {i}: {facts[0]} is not c * prod (a*x + b), {e.data}"
         roots = frozenset(-b * pow(a, p - 2, p) % p for a, b in factors)
         assert e.fact.values == roots, f"Roots {i}: {e.fact}, roots {sorted(roots)}"
     elif e.rule == "Weaken":
@@ -359,6 +456,10 @@ def check_shape(s, i: int) -> None:
             units = P.add(units, P.mul(dict(h.e), unit, p, _CHECK_LIMIT), p)
         left = P.add(times, _expand(s, facts[n].e), p, -1)
         assert left == units, f"UnitCancel {i}: (prod d) * q - q' is not the cofactors' sum"
+    elif e.rule == "EmptySet":
+        assert not facts[0].values, f"EmptySet {i}: {facts[0]} is not e in the empty set"
+    elif e.rule == "EmptyRange":
+        assert facts[0].hi < facts[0].lo, f"EmptyRange {i}: {facts[0]} is not empty"
     elif e.rule == "Conflict":
         # e != 0 and e = 0 give bottom.
         nonzero, zero = facts
@@ -433,6 +534,21 @@ def _at(a: P.Poly, values: dict, p: int) -> int:
             c = c * pow(values[v], k, p) % p
         total += c
     return total % p
+
+
+def _same(s, a, b) -> bool:
+    """Two of a fact's polynomials are equal, as given or once expanded."""
+    return a == b or _expand(s, a) == _expand(s, b)
+
+
+def _variable(s, term):
+    """The variable that ``term`` is, once expanded; None if it is not one."""
+    a = _expand(s, term)
+    if len(a) == 1:
+        ((m, c),) = a.items()
+        if c == 1 and len(m) == 1 and m[0][1] == 1:
+            return m[0][0]
+    return None
 
 
 def _expand(s, term) -> P.Poly:

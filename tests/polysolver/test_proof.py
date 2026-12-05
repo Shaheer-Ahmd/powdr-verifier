@@ -141,6 +141,23 @@ def test_a_split_cites_its_forks_adopted_entries_and_discharges_their_assumption
         zero.child().adopt(zero, y0)  # only a log's own fork
 
 
+def test_kept_holds_only_what_a_forks_roots_reach_and_the_parent_adopts_from_it():
+    # A fork's proof y = 0 rests on its assumption and a parent's entry; a
+    # leaf it never reads goes. The kept log has the fork's parent, so the
+    # parent adopts from it as from the fork, which can then go.
+    log = Log()
+    c = log.leaf("Input", EqZero(poly((1, Y), (-1, X))), tag="y = x")
+    fork = log.child()
+    psi = fork.leaf("Assume", EqZero(poly((1, X))), tag="assume x = 0")
+    unused = fork.leaf("Input", Range(poly((1, Y)), 0, 1), tag="unread")
+    y = fork.derive("Rewrite", EqZero(poly((1, Y))), (psi, c), x=Variable(X))
+    kept = fork.kept((y, psi))
+    assert kept.parent is log and len(kept) == 2 and unused not in kept and c in kept
+    assert kept.scope(y) == {psi} and y not in log
+    log.adopt(kept, y)
+    assert y in log and psi in log and unused not in log and log.scope(y) == {psi}
+
+
 def test_a_split_discharges_each_premises_own_assumption_only():
     # A premise that rests on another assumption than its own keeps it.
     log = Log()

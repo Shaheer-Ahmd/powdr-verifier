@@ -368,14 +368,30 @@ class Log:
         """
         if child.parent is not self:
             raise ValueError("adopt: not a child of this log")
-        todo = [root]
+        child._copy_reached(self, (root,))
+
+    def kept(self, roots: Iterable[int]) -> Log:
+        """A log with this one's parent that holds only the entries of this log that ``roots`` rest on.
+
+        As adopt copies them: with their ids and scopes, and the Assume
+        leaves a Split or Cases among them discharges. A fork's proofs need
+        no more of its log, so its parent can keep this, adopt from it
+        later, and let the fork go.
+        """
+        out = Log(self.parent)
+        self._copy_reached(out, roots)
+        return out
+
+    def _copy_reached(self, into: Log, roots: Iterable[int]) -> None:
+        """Copy into ``into`` this log's own entries that ``roots`` rest on, but for those ``into`` holds."""
+        todo = list(roots)
         while todo:
             i = todo.pop()
-            entry = child._entries.get(i)
-            if entry is None or i in self._entries:
-                continue  # an entry of this log or a parent's, or adopted already
-            self._entries[i] = entry
-            self._scope[i] = child._scope[i]
+            entry = self._entries.get(i)
+            if entry is None or i in into._entries:
+                continue  # an entry of a parent's, or copied already
+            into._entries[i] = entry
+            into._scope[i] = self._scope[i]
             todo.extend(entry.premises)
             todo.extend(entry.discharged())
 

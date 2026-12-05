@@ -74,6 +74,25 @@ def test_a_gate_whose_g_minus_1_has_no_linear_variable_stays_closed():
     assert not any(e.rule == "OpenGate" for e in s.log._entries.values())
 
 
+def test_a_declined_gate_is_tested_again_only_once_its_gate_reads_otherwise(monkeypatch):
+    """A premise over m queues the declined gate m * m != 0 again; g reads as
+    it did, so the cheap check is not asked. Once m = 1, g reads 1, a
+    nonzero constant, and the gate opens."""
+    s = solver("m", "x", "y")
+    s.add_gated_range(mul("m", "m"), "x", 0, 15, "g")
+    s.add_premise(sub(mul("m", "m"), 1), "square")
+    s.propagate()
+    asked = []
+    cheap = PolySolver._cheap_check
+    monkeypatch.setattr(PolySolver, "_cheap_check", lambda self, k: asked.append(k) or cheap(self, k))
+    s.add_premise(sub(mul("m", "y"), "y"), "my")
+    s.propagate()
+    assert not asked and (s.gated_ranges_opened, s.gated_ranges_declined) == (0, 1)
+    s.add_premise(sub("m", 1), "one")
+    s.propagate()
+    assert s.gated_ranges_opened == 1 and s.interval("x")[:2] == (0, 15)
+
+
 def test_a_zero_gate_never_opens():
     s = gated()
     s.add_premise("m", "off")
