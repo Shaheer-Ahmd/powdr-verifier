@@ -101,7 +101,7 @@ def test_shared_entries_are_written_once():
     cert = encode(log, table, p, [("one", "implied", m), ("two", "implied", m), ("three", "implied", c)])
     well_formed(cert)
     assert [e["id"] for e in cert["entries"]] == [a, b, m, c]
-    assert cert["variables"] == ["x"]  # c is as written: its names are its own
+    assert cert["variables"] == ["x", "y"]  # y occurs only in c, as written, and is listed too
     assert cert["entries"][2] == {
         "id": m,
         "rule": "Meet",
@@ -135,6 +135,18 @@ def test_an_inverse_names_its_polynomial():
     cert = encode(log, table, p, [("q", "implied", e)], inverse_of={inv: P.var_poly(d)})
     well_formed(cert)
     assert cert["variables"] == ["inv#0", "d"] and cert["inverses"] == {"0": [[1, [[1, 1]]]]}
+
+
+def test_a_name_in_a_written_expression_is_listed():
+    # An inverse and an internal name that occur only in an expression as
+    # written are still listed, so that "inverses" and "fresh" say what they are.
+    log, table = Log(), VarTable()
+    d, inv, r = table.var("d"), table.fresh("inv"), table.fresh("r")
+    e = log.leaf("Input", EqZero(Written.of([["inv#0", "*", "d"], "-", "r#0"])), tag="c")
+    cert = encode(log, table, p, [("q", "implied", e)], fresh={r}, inverse_of={inv: P.var_poly(d)})
+    well_formed(cert)
+    assert cert["variables"] == ["d", "inv#0", "r#0"]
+    assert cert["fresh"] == [2] and cert["inverses"] == {"1": [[1, [[0, 1]]]]}
 
 
 def test_a_run_lists_its_inputs_names_and_holes():

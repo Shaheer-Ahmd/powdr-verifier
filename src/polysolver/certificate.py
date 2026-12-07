@@ -42,6 +42,10 @@ caller wrote it. Format, version 2:
     term = poly | {"written": expr}                      expanded, or an expression over names
     poly = [[coeff, [[i, exp], ...]], ...]               coeff * prod x_i^exp, summed
 
+A name in an expression is listed in "variables" too, when the solver knows
+it, so that "fresh" and "inverses" say what an internal name or an inverse
+written there stands for.
+
 [[e]] is e's value as an integer in [0, p). N(e) is the integer value of an
 affine e: its constant plus each coefficient times [[x_i]], every
 coefficient read as its signed value, the integer in (-p/2, p/2) congruent
@@ -147,6 +151,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Mapping
 
+from .expr import variables
 from .poly import freeze
 from .proof import (
     AnyOf,
@@ -206,7 +211,13 @@ def encode(
         return [[c, [[var(v), e] for v, e in m]] for m, c in t]
 
     def term(t) -> list | dict:
-        return {"written": t.expr} if isinstance(t, Written) else poly(t)
+        if not isinstance(t, Written):
+            return poly(t)
+        for name in sorted(variables(t.expr)):
+            v = table.find(name)
+            if v is not None:
+                var(v)
+        return {"written": t.expr}
 
     def fact(f: Fact) -> dict:
         if isinstance(f, EqZero):

@@ -26,6 +26,10 @@ class VarTable:
             v = self._intern(name)
         return v
 
+    def find(self, name: str) -> Var | None:
+        """The Var of ``name``, a fresh variable's too, or None; never interns it."""
+        return self._ids.get(name)
+
     def name(self, v: Var) -> str:
         """The name of ``v``, for reports."""
         return self._names[v]
