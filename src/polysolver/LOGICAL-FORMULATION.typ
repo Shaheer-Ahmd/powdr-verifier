@@ -481,13 +481,19 @@ ExactZero until it is multiplied through; B3 (Scaling) says how the solver does 
   $N(e) = 0$)
 
 #rule("Reduce",
-  premises: ($L <= N(e) <= H$, $j p <= L$, $H < (j + 1) p$),
-  note: [Sound: $N(e)$ lies in $[j p, (j + 1) p)$, so $⟦e⟧ = N(e) - j p$. _Examples:_
-    - $0 <= N(x + 2y) <= 9$ gives $x + 2y in [0, 9]$, with $j = 0$.
-    - $-300 <= N(r - 300) <= -45$ gives #box($r - 300 in [p - 300, p - 45]$), with $j = -1$.
-    - $-3 <= N(x - 3) <= 252$ crosses the multiple 0 of $p$, so no $j$ fits, and no range of
-      $x - 3$ follows: $x = 0$ makes $x - 3 = p - 3$, and $x = 3$ makes it 0.],
-  $L - j p <= e <= H - j p$)
+  premises: ($L <= N(e) <= H$, $0 <= L$, $H < p$),
+  note: [Sound: $N(e)$ lies in $[0, p)$ and is congruent to $e$, so $⟦e⟧ = N(e)$. _Example:_
+    $0 <= N(x + 2y) <= 9$ gives #box($x + 2y in [0, 9]$).
+
+    _Limit._ Reduce needs the window $[L, H]$ inside $[0, p)$. Two kinds of window give no
+    range of $e$:
+    - one that crosses a multiple of $p$, since $e$'s values then wrap around $p$:
+      #box($-3 <= N(x - 3) <= 252$), for #box($x in [0, 255]$), has $x = 0$ making $x - 3 = p - 3$, and
+      $x = 3$ making it 0;
+    - one that lies wholly in another stretch #box($[j p, (j + 1) p)$), whose range would be
+      sound: #box($-300 <= N(r - 300) <= -45$) means #box($r - 300 in [p - 300, p - 45]$), but
+      Reduce does not derive it.],
+  $L <= e <= H$)
 
 #rule("NonzeroInterval",
   premises: ($L <= N(G) <= H$, $j p < L$, $H < (j + 1) p$),
@@ -515,7 +521,31 @@ ExactZero until it is multiplied through; B3 (Scaling) says how the solver does 
       #box($y in [ceil(3\/2), floor(8\/2)] = [2, 4]$).
     - Moving a range: $x in [0, 255]$ and $x + y - 300 = 0$, with $y$ unranged. The integer
       range $[-300, p - 46]$ gives $N = 0$, and for $y$, $r = x - 300$ has
-      $-300 <= N(r) <= -45$, so $y in [45, 300]$.],
+      $-300 <= N(r) <= -45$, so $y in [45, 300]$.
+
+    _Limit._ IntBound takes any integers $L$ and $H$; its limit is its premise $N(e) = 0$,
+    which only ExactZero gives, from a window of $N(e)$ inside $(-p, p)$. When Interval gives
+    both windows from the same ranges, with $x in [l_x, h_x]$, $e$'s window is
+    #box($[L + w l_x, H + w h_x]$). So IntBound needs #box($-p < L + w l_x$) and
+    #box($H + w h_x < p$): $r$'s window must leave room for $w ⟦x⟧$ inside $(-p, p)$. It fails
+    to in two ways:
+    - $r$ reaches too low: #box($L + w l_x <= -p$). As $w l_x >= 0$, $r$'s window alone reaches
+      $-p$, as when $e$ has a coefficient whose signed value is near $-p \/ 2$. In
+      #box($x + 2^(-1) z = 0$) with $z in [0, 3]$, $2^(-1)$ has signed value
+      #box($-(p - 1) \/ 2$), so $N(r)$ reaches #box($-3 (p - 1) \/ 2$). Scaling (B3) multiplies
+      $e$ by 2 first, to $2x + z$.
+    - $r$ and $w ⟦x⟧$ reach too high together: #box($H + w h_x >= p$). The wider $x$'s range
+      and the larger $w$, the less room $r$ has at the top.
+      - For an $x$ with no range of its own, #box($[l_x, h_x] = [0, p - 1]$), and in effect
+        only $w = 1$ with $-p < L$ and $H <= 0$ fits. The third example fits, as
+        #box($r = x - 300$) stays below 0. #box($x + y + 5 = 0$) with #box($x in [0, 255]$)
+        does not: for $y$, $r = x + 5$ has #box($5 <= N(r) <= 260$), so
+        #box($y in [p - 260, p - 5]$) is not derived.
+      - For an $x$ whose range lies near $p$: in ExactZero's example #box($x + y + 2 = 0$)
+        with #box($x, y in [p - 5, p - 1]$), $r = y + 2$ has #box($N(r) <= p + 1$), so
+        #box($H + w h_x = 2p$).
+
+    IntBoundGroup has the same limit, with IntervalGroup's window.],
   $max(0, ceil(-H \/ w)) <= x <= min(p - 1, floor(-L \/ w))$)
 
 #rule("IntBoundGroup",
@@ -738,7 +768,7 @@ each. For a range of $x$:
   linear constraint #box($c x + e' = 0$) that mentions an internal name and whose only unranged
   variable is $x$. Match gives #box($x - t = 0$), Interval and Reduce give a range of $t$, and
   Rewrite moves it onto $x$. IntervalGroup joins Interval when $t$ holds members of a group.
-  Nothing follows when $t$'s integer range contains a multiple of $p$, as Reduce then has no $j$.
+  Nothing follows when $t$'s integer range is not inside $[0, p)$, as Reduce needs (A7).
 - OpenGate (#cn("_rule_gr")): from a gate $(g, x, lo, hi)$, once $g != 0$ is derived. When $g$
   is a nonzero constant, as it can become once its variables are replaced, $g != 0$ is
   NonzeroConst, and the list is OpenGate alone. Otherwise the cheap check (B3) derives

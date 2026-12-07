@@ -91,8 +91,8 @@ Rules that add to the store, each a local implication:
   weight cannot fit is 0.
   Its open end: a linear premise whose variables are all ranged but one,
   y, reads y = k * (the rest) with k = -1/c_y. The rest, read the same
-  way, lies in some integer [lo, hi]; if that crosses no multiple of p
-  (lo // p = hi // p = j), y lies in [lo - j*p, hi - j*p]. Example: the
+  way, lies in some integer [lo, hi]; if that lies in [0, p), y lies in
+  [lo, hi] (Reduce). Example: the
   fresh name r of v - 1 in [0, 255] (add_range_of) gives v in [1, 256].
   A policy: only premises that mention a fresh name (add_range_of's, RT's)
   are read this way, unless OPEN_END_EVERYWHERE.
@@ -2198,7 +2198,7 @@ class PolySolver:
         If ``e`` mentions a conditional definition, rule I splits first.
         An internal name in e is a caller error, as in implies.
         Its proof (pending, _bounded_entry): Interval of e read under the
-        definitions and the solved equations, Reduce with j = 0, the
+        definitions and the solved equations, Reduce, the
         Rewrites back to e as asked, and Weaken to [0, hi].
         """
         names = variables(e)
@@ -2238,13 +2238,13 @@ class PolySolver:
         read; ``used`` names e's defined variables, and ``solved`` holds
         (x, the log entry for x - t = 0, t) for each solved variable e
         reaches, as they were when e was answered. Interval gives
-        L <= N(a) <= H, and Reduce with j = 0 the range [L, H] of a; the
+        L <= N(a) <= H, and Reduce the range [L, H] of a; the
         Rewrites by e's definitions and solved equations write it back to
         e as asked (_written_back), and Weaken widens it to [0, hi] (and
         takes it to e as asked, if nothing rewrote e).
         """
         at, lo, top = self._interval_entry(a, domains)
-        at = self.log.derive("Reduce", Range(P.freeze(a), lo, top), (at,), j=0)
+        at = self.log.derive("Reduce", Range(P.freeze(a), lo, top), (at,))
         defined = [self._var(n) for n in used]
         if defined or solved:
             at = self._written_back(at, e, defined, defs, solved, lambda w: Range(w, lo, top))
@@ -4006,10 +4006,10 @@ class PolySolver:
         as a small signed integer w_x, and each x over its range (a one-hot
         group's members as one term, as rule IB reads them), so the integer
         Y = k*c0 + sum w_x * x lies in some [lo, hi], and Y is congruent to
-        y. If [lo, hi] crosses no multiple of p, lo // p = hi // p = j, then
-        y's representative is Y - j*p, in [lo - j*p, hi - j*p] (Lean:
-        rule_IB_open). Otherwise nothing: y may be either side of the
-        multiple. The range goes through _narrow_domain, tagged with the
+        y. If 0 <= lo and hi < p, y's representative is Y itself, in
+        [lo, hi] (Lean: rule_IB_open). Otherwise nothing: Reduce takes only
+        a window inside [0, p), so a window below 0 or above p - 1 is left
+        out, and one that crosses a multiple of p could be either side of it. The range goes through _narrow_domain, tagged with the
         premise, the groups used and the domains read. Once y is ranged,
         rule IB reads the premise as a whole. The range rests on Match,
         Interval, Reduce and Rewrite (_open_end_entry); with groups, the
@@ -4048,18 +4048,17 @@ class PolySolver:
             # One member is 1, so the group's part is one of its weights (IntervalGroup).
             weights = [_signed(others.get(m, 0) * k % p, p) for m in members]
             lo, hi = lo + min(weights), hi + max(weights)
-        j = lo // p
-        if hi // p != j or hi - lo >= p - 1:
-            return  # crosses a multiple of p, or says nothing
+        if lo < 0 or hi >= p or hi - lo >= p - 1:
+            return  # not inside [0, p), as Reduce needs, or says nothing
         tags = self._premise_tags(i) + [t for g, _, _ in groups for t in self._premise_tags(g)]
         tags += self._domain_tags(sorted(set(others) | grouped, key=self.table.name))
         onehots = [onehot for _, _, onehot in groups]
 
         def open_end() -> int:
             key = dict(self._premise_key(i))
-            return self._open_end_entry(self._key_proof(i), key, y, j, onehots=onehots)
+            return self._open_end_entry(self._key_proof(i), key, y, onehots=onehots)
 
-        if self._narrow_domain(y, lo - j * p, hi - j * p, tags, entry=open_end):
+        if self._narrow_domain(y, lo, hi, tags, entry=open_end):
             self.integer_bound_open_ends += 1
             self._integer_bound_rounds[i] += 1
 
@@ -4068,7 +4067,6 @@ class PolySolver:
         at: int,
         e: P.Poly,
         y: Var,
-        j: int,
         domains: Mapping[Var, _Domain] | None = None,
         onehots: Iterable[int] = (),
     ) -> int:
@@ -4078,8 +4076,8 @@ class PolySolver:
         integer range L <= N(t) <= H of t is Interval over the ranges in
         ``domains`` (the store's, if None), and IntervalGroup for the
         members of each group whose onehot fact's entry is in ``onehots``
-        (_sum_interval_entry). Reduce, with j * p <= L and H < (j + 1) * p,
-        gives L - j*p <= t <= H - j*p. Rewrite with y - t = 0 moves that
+        (_sum_interval_entry). Reduce, with 0 <= L and H < p, gives
+        L <= t <= H. Rewrite with y - t = 0 moves that
         range onto y.
         """
         p = self.p
@@ -4089,8 +4087,7 @@ class PolySolver:
             at = self.log.derive("Match", EqZero(P.freeze(e)), (at,), c=c)
         t = {m: p - v for m, v in e.items() if m != ((y, 1),)}  # e is y - t
         interval, lo, hi = self._sum_interval_entry(t, onehots, domains)
-        lo, hi = lo - j * p, hi - j * p
-        reduced = self.log.derive("Reduce", Range(P.freeze(t), lo, hi), (interval,), j=j)
+        reduced = self.log.derive("Reduce", Range(P.freeze(t), lo, hi), (interval,))
         return self._rewrite_chain(reduced, [((y, at), Range(self._var_term(y), lo, hi))])
 
     def _narrow_term(
@@ -5638,8 +5635,8 @@ class PolySolver:
         read: set[Var] = set()  # the ranged variables those readings used
         # Each case's values, in the group's order -> the premises that range
         # y there: (premise id, it with the case's values put in, y's range
-        # lo, hi and the j that Reduce takes).
-        ranged: dict[tuple[int, ...], list[tuple[int, P.Poly, int, int, int]]] = {}
+        # lo, hi).
+        ranged: dict[tuple[int, ...], list[tuple[int, P.Poly, int, int]]] = {}
 
         def no_range(case: dict) -> bool:
             consts = {x: P.const(v, self.p) for x, v in case.items()}
@@ -5698,7 +5695,7 @@ class PolySolver:
         ``held`` holds the group's variables, by name, with their domains;
         ``coupling`` the premises that tie them; ``ranged`` each case's
         values (in that order) -> the premises that range y there, with the
-        case's values put in, y's range and Reduce's j. In a case, each such
+        case's values put in, and y's range. In a case, each such
         premise's key = 0, with the case's values put in by Rewrites with
         its Assume leaves, gives y's range by the open end (_open_end_entry:
         Match, Interval, Reduce, Rewrite); Meet joins the premises' ranges,
@@ -5710,20 +5707,20 @@ class PolySolver:
         vs = list(held)
         ends: dict[tuple, int] = {}  # (premise, its group variables' values) -> y's range there
 
-        def open_end(i: int, put: P.Poly, j: int, a: Mapping[Var, int], leaf: Callable[[Var, int], int]) -> int:
+        def open_end(i: int, put: P.Poly, a: Mapping[Var, int], leaf: Callable[[Var, int], int]) -> int:
             key = self._premise_key(i)
             own = sorted(P.key_vars(key) & held.keys())
             at = ends.get((i, *(a[x] for x in own)))
             if at is None:
                 values = tuple((x, leaf(x, a[x]), P.const(a[x], p)) for x in own)
                 reading = self._read_under(self._key_proof(i), self._poly_expr(dict(key)), values, last=EqZero(P.freeze(put)))
-                at = ends[(i, *(a[x] for x in own))] = self._open_end_entry(reading, put, y, j)
+                at = ends[(i, *(a[x] for x in own))] = self._open_end_entry(reading, put, y)
             return at
 
         def case_proof(a: Mapping[Var, int], leaf: Callable[[Var, int], int]) -> tuple[int, dict]:
             at, lo, hi = None, 0, p - 1
-            for i, put, r_lo, r_hi, j in ranged[tuple(a[v] for v in vs)]:
-                end = open_end(i, put, j, a, leaf)
+            for i, put, r_lo, r_hi in ranged[tuple(a[v] for v in vs)]:
+                end = open_end(i, put, a, leaf)
                 if at is None:
                     at, lo, hi = end, r_lo, r_hi
                 else:
@@ -5737,13 +5734,13 @@ class PolySolver:
         rows = [dict(zip(vs, row, strict=True)) for row in ranged]
         return self._cases_entry(goal, cons, held, rows, case_proof)
 
-    def _open_end_range(self, coeffs: dict[Var, int], c0: int, y: Var) -> tuple[int, int, int] | None:
-        """IB's open end on c0 + sum c_x * x + c_y * y = 0, every x ranged: y's range and its j, or None.
+    def _open_end_range(self, coeffs: dict[Var, int], c0: int, y: Var) -> tuple[int, int] | None:
+        """IB's open end on c0 + sum c_x * x + c_y * y = 0, every x ranged: y's range, or None.
 
         As _rule_ib_open, without one-hot groups: y = k * (c0 + sum c_x * x)
         with k = -1/c_y, read with signed integers over the ranges, is some
-        integer in [lo, hi]; if that crosses no multiple of p, y lies in
-        [lo - j*p, hi - j*p] with j = lo // p. Its steps are those of
+        integer in [lo, hi]; if that lies in [0, p), y lies in [lo, hi]
+        (Reduce). Its steps are those of
         _open_end_entry.
         """
         p = self.p
@@ -5754,10 +5751,9 @@ class PolySolver:
                 w, d = _signed(c * k % p, p), self._domains[x]
                 lo += min(w * d.lo, w * d.hi)
                 hi += max(w * d.lo, w * d.hi)
-        j = lo // p
-        if hi // p != j or hi - lo >= p - 1:
+        if lo < 0 or hi >= p or hi - lo >= p - 1:
             return None
-        return lo - j * p, hi - j * p, j
+        return lo, hi
 
     def _rule_c_group(self, x: Var) -> tuple[dict, list[int]] | None:
         """Rule C's scan: x's group (_case_group). None if it has no coupling

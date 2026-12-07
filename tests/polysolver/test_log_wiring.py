@@ -538,24 +538,20 @@ def test_the_open_end_is_match_interval_reduce_rewrite():
     assert moved.data["x"].v == v and moved.fact == Range(var(s, "v"), 1, 256)
     eq, reduced = moved.premises
     assert s.log[eq].fact == EqZero(poly(s, {"v": 1, name: -1}, -1))
-    assert rules(s, reduced) == ("Reduce", ["Interval"]) and s.log[reduced].data == {"j": 0}
+    assert rules(s, reduced) == ("Reduce", ["Interval"]) and s.log[reduced].data == {}
     assert s.log[reduced].fact == Range(poly(s, {name: 1}, 1), 1, 256)
     assert {s.log[j].rule for j in s.log.leaves(d.range_entry)} == {"Input", "Name"}
 
 
-def test_the_open_end_below_zero_reduces_by_minus_one():
-    # v + 300 in [0, 255]: v = r - 300 has the integer range [-300, -45], which
-    # lies in [-p, 0): Reduce with j = -1 gives v in [p - 300, p - 45].
+def test_the_open_end_below_zero_gives_nothing():
+    # v + 300 in [0, 255]: v = r - 300 has the integer range [-300, -45], below
+    # 0. Reduce takes only a window inside [0, p), so v gets no range (A7's
+    # limit), though [p - 300, p - 45] would be sound.
     s = PolySolver(VarTable(), declared=["v"])
     s.add_range_of(["v", "+", 300], 0, 255, "lookup")
     s.propagate()
-    d = s._domains[s.table.var("v")]
-    assert (d.lo, d.hi) == (s.p - 300, s.p - 45)
-    moved = s.log[d.range_entry].premises[1]
-    reduced = s.log[s.log[moved].premises[1]]
-    assert reduced.rule == "Reduce" and reduced.data == {"j": -1}
-    assert s.log[reduced.premises[0]].fact.L == -300 and s.log[reduced.premises[0]].fact.H == -45
-    assert not s.log.holes(d.range_entry)
+    assert s.table.var("v") not in s._domains
+    assert s.integer_bound_open_ends == 0
 
 
 def test_one_hot_sum_weakens_a_member_range_narrower_than_0_1():
@@ -1358,7 +1354,7 @@ def test_a_bounded_answer_is_interval_reduce_rewrites_and_weaken():
     by_y = s.log[by_f].premises[1]
     assert s.log[by_y].data["x"] == Variable(s.table.var("y"))
     reduced = s.log[by_y].premises[1]
-    assert rules(s, reduced) == ("Reduce", ["Interval"]) and s.log[reduced].data == {"j": 0}
+    assert rules(s, reduced) == ("Reduce", ["Interval"]) and s.log[reduced].data == {}
     assert s.log[reduced].fact == Range(poly(s, {"x": 2}), 0, 30)
     assert {s.log[j].rule for j in s.log.leaves(root)} == {"Input", "Def"}
     # Nothing rewrote x: Weaken alone takes the reading to x as asked.

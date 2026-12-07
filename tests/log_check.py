@@ -297,11 +297,10 @@ def check_shape(s, i: int) -> None:
         assert e.fact == IntRange(f.e, 0, 0) and -p < f.L and f.H < p, f"ExactZero {i}: {f}"
         assert _expand(s, eq.e) == dict(f.e), f"ExactZero {i}: {eq} and {f} differ"
     elif e.rule == "Reduce":
-        # L <= N(e) <= H between j*p and (j + 1)*p gives L - j*p <= e <= H - j*p.
+        # L <= N(e) <= H inside [0, p) gives L <= e <= H.
         (f,) = facts
-        j = e.data["j"]
-        assert j * p <= f.L and f.H < (j + 1) * p, f"Reduce {i}: j = {j} for {f}"
-        assert e.fact == Range(f.e, f.L - j * p, f.H - j * p), f"Reduce {i}: {f} gives {e.fact}"
+        assert 0 <= f.L and f.H < p, f"Reduce {i}: {f} is not inside [0, p)"
+        assert e.fact == Range(f.e, f.L, f.H), f"Reduce {i}: {f} gives {e.fact}"
     elif e.rule == "IntBound":
         # N(e) = 0 with e = w*x + r, and L <= N(r) <= H: x in [ceil(-H/w), floor(-L/w)], within [0, p).
         zero, rest = facts

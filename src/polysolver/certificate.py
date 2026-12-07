@@ -105,8 +105,7 @@ The data of each rule the solver records so far:
   conclusion's G times T;
 - Interval: none; its premises are one range per variable of e, in the
   order the variables occur in e's polynomial;
-- Reduce: "j", with j*p <= L and H < (j + 1)*p for the premise
-  L <= N(e) <= H;
+- Reduce: none; its premise L <= N(e) <= H has 0 <= L and H < p;
 - IntBound: "x": i and "w", the positive signed value of x's coefficient
   in the first premise N(e) = 0's polynomial e; the second premise's
   polynomial r is e without its term w*x;

@@ -528,16 +528,22 @@ the rules of A7 do not derive it.
 #### Reduce
 
 ```
-  L ≤ N(e) ≤ H      j·p ≤ L      H < (j + 1)·p
-  ────────────────────────────────────────────
-  L − j·p ≤ e ≤ H − j·p
+  L ≤ N(e) ≤ H      0 ≤ L      H < p
+  ──────────────────────────────────
+  L ≤ e ≤ H
 ```
 
-Sound: N(e) lies in [j·p, (j + 1)·p), so ⟦e⟧ = N(e) − j·p. *Examples:*
-- 0 ≤ N(x + 2y) ≤ 9 gives x + 2y ∈ [0, 9], with j = 0.
-- −300 ≤ N(r − 300) ≤ −45 gives r − 300 ∈ [p − 300, p − 45], with j = −1.
-- −3 ≤ N(x − 3) ≤ 252 crosses the multiple 0 of p, so no j fits, and no range
-  of x − 3 follows: x = 0 makes x − 3 = p − 3, and x = 3 makes it 0.
+Sound: N(e) lies in [0, p) and is congruent to e, so ⟦e⟧ = N(e). *Example:*
+0 ≤ N(x + 2y) ≤ 9 gives x + 2y ∈ [0, 9].
+
+*Limit.* Reduce needs the window [L, H] inside [0, p). Two kinds of window
+give no range of e:
+- one that crosses a multiple of p, since e's values then wrap around p:
+  −3 ≤ N(x − 3) ≤ 252, for x ∈ [0, 255], has x = 0 making x − 3 = p − 3, and
+  x = 3 making it 0;
+- one that lies wholly in another stretch [j·p, (j + 1)·p), whose range would
+  be sound: −300 ≤ N(r − 300) ≤ −45 means r − 300 ∈ [p − 300, p − 45], but
+  Reduce does not derive it.
 
 #### NonzeroInterval
 
@@ -577,6 +583,28 @@ and EmptyRange gives ⊥. For a negative coefficient, apply the rule to −e = 0
 - Moving a range: x ∈ [0, 255] and x + y − 300 = 0, with y unranged. The
   integer range [−300, p − 46] gives N = 0, and for y, r = x − 300 has
   −300 ≤ N(r) ≤ −45, so y ∈ [45, 300].
+
+*Limit.* IntBound takes any integers L and H; its limit is its premise
+N(e) = 0, which only ExactZero gives, from a window of N(e) inside (−p, p).
+When Interval gives both windows from the same ranges, with x ∈ [lₓ, hₓ],
+e's window is [L + w·lₓ, H + w·hₓ]. So IntBound needs −p < L + w·lₓ and
+H + w·hₓ < p: r's window must leave room for w·⟦x⟧ inside (−p, p). It fails
+to in two ways:
+- r reaches too low: L + w·lₓ ≤ −p. As w·lₓ ≥ 0, r's window alone reaches
+  −p, as when e has a coefficient whose signed value is near −p/2. In
+  x + 2⁻¹·z = 0 with z ∈ [0, 3], 2⁻¹ has signed value −(p − 1)/2, so N(r)
+  reaches −3·(p − 1)/2. Scaling (B3) multiplies e by 2 first, to 2·x + z.
+- r and w·⟦x⟧ reach too high together: H + w·hₓ ≥ p. The wider x's range and
+  the larger w, the less room r has at the top.
+  - For an x with no range of its own, [lₓ, hₓ] = [0, p − 1], and in effect
+    only w = 1 with −p < L and H ≤ 0 fits. The third example fits, as
+    r = x − 300 stays below 0. x + y + 5 = 0 with x ∈ [0, 255] does not: for
+    y, r = x + 5 has 5 ≤ N(r) ≤ 260, so y ∈ [p − 260, p − 5] is not derived.
+  - For an x whose range lies near p: in ExactZero's example x + y + 2 = 0
+    with x, y ∈ [p − 5, p − 1], r = y + 2 has N(r) ≤ p + 1, so
+    H + w·hₓ = 2p.
+
+IntBoundGroup has the same limit, with IntervalGroup's window.
 
 #### IntBoundGroup
 
@@ -854,7 +882,7 @@ applies each. For a range of x:
   only unranged variable is x. Match gives x − t = 0, Interval and Reduce
   give a range of t, and Rewrite moves it onto x. IntervalGroup joins
   Interval when t holds members of a group. Nothing follows when t's integer
-  range contains a multiple of p, as Reduce then has no j.
+  range is not inside [0, p), as Reduce needs (A7).
 - OpenGate (`_rule_gr`): from a gate (g, x, lo, hi), once g ≠ 0 is derived.
   When g is a nonzero constant, as it can become once its variables are
   replaced, g ≠ 0 is NonzeroConst, and the list is OpenGate alone. Otherwise
