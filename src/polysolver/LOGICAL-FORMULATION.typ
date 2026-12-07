@@ -186,7 +186,6 @@ definition of $f$ is a fact about $f$:
   $f := t$, [$f - t = 0$],
   $f := (c = 0 qm a : b)$, [$f = a$ if $c = 0$, and $f = b$ otherwise: a _Case_],
   $f := n\/d$, [the Case $f := (d = 0 qm 0 : n dot d^(-1))$ holds],
-  $f := med ?$, [always: $f$ is _opaque_],
 ))
 
 The branches $a$ and $b$ may be Cases themselves. $d^(-1)$ stands for the inverse of $d$; only

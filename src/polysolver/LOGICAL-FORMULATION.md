@@ -59,7 +59,6 @@ mention. A definition of f is a fact about f:
 | `f ≔ t` | f − t = 0 |
 | `f ≔ (c = 0 ? a : b)` | f = a if c = 0, and f = b otherwise: a *Case* |
 | `f ≔ n/d` | the Case f ≔ (d = 0 ? 0 : n·d⁻¹) holds |
-| `f ≔ ?` | always: f is *opaque* |
 
 The branches a and b may be Cases themselves. d⁻¹ stands for the inverse of
 d; only UnitCancel uses it, and only where d ≠ 0.
