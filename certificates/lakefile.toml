@@ -1,0 +1,18 @@
+name = "Certificates"
+version = "0.1.0"
+defaultTargets = ["Certificates", "check-cert"]
+
+[leanOptions]
+relaxedAutoImplicit = false
+
+[[require]]
+name = "mathlib"
+scope = "leanprover-community"
+rev = "v4.29.1"
+
+[[lean_lib]]
+name = "Certificates"
+
+[[lean_exe]]
+name = "check-cert"
+root = "Main"
