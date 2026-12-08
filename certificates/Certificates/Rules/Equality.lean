@@ -121,4 +121,7 @@ def rewriteRule : LocalRule where
   check := checkRewrite
   sound c e prem _ h v _ hp := checkRewrite_sound c e prem h v hp
 
+/-- The rules of this file. -/
+def equalityRules : List Rule := [zeroRule.toRule, matchRule.toRule, rewriteRule.toRule]
+
 end Certificates

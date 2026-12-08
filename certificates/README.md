@@ -114,7 +114,17 @@ To see the theorem's axioms, put `import Certificates` and
 - `Certificates/Facts.lean`: comparing two facts place by place, and why the comparison
   keeps a fact true.
 - `Certificates/Rule.lean`: what a rule's check must provide, its check and its soundness.
-- `Certificates/Rules/Equality.lean`: Zero, Match and Rewrite.
+- `Certificates/Data.lean`: reading an entry's data: integers, variables, polynomials,
+  terms and lists of these, with errors that name the field.
+- `Certificates/Lemmas.lean`: what the rules' proofs share: ⟦e⟧, terms read as constants
+  or variables, a fact's variables and why it depends only on their values, lawful
+  valuations, polynomials at constant values, N(e) of an affine e, onehot sums.
+- `Certificates/Rules/`: the rules, one file per part of the calculus:
+  - `Equality.lean`: Zero, Match and Rewrite (A2);
+  - `Ranges.lean`: A3's rules and SumSplit;
+  - `NonzeroAndContradiction.lean`: A5's and A6's rules;
+  - `Integer.lean`: A7's rules;
+  - `Cases.lean`: A4's and A8's rules.
 - `Certificates/Check.lean`: the checker: the entries in order, then the answers.
 - `Certificates/Soundness.lean`: the main theorem.
 - `Certificates/Parse.lean`: the JSON file, read into a certificate.
@@ -126,4 +136,6 @@ A rule is a `Rule` (Rule.lean): its name, a check of one entry, and a proof that
 the check accepts is sound. The check gets the entry, its premises' facts in order, and
 the leaves each premise rests on. Most rules only need their premises' facts: such a rule
 is a `LocalRule`, whose proof shows that the conclusion holds wherever the premises hold.
-A new rule is added to the list `rules` in Check.lean; nothing else changes.
+A new rule is added to the list of its file in `Certificates/Rules/` (`rangeRules` in
+Ranges.lean, for example); Check.lean's `rules` joins those lists, and nothing else
+changes.

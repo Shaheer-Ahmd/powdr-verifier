@@ -12,6 +12,10 @@ An implied answer passes when its proof entry was accepted and rests only on Inp
 leaves.
 -/
 import Certificates.Rules.Equality
+import Certificates.Rules.Ranges
+import Certificates.Rules.NonzeroAndContradiction
+import Certificates.Rules.Integer
+import Certificates.Rules.Cases
 
 namespace Certificates
 
@@ -27,8 +31,10 @@ def allRules : List String :=
    "IntBoundGroup", "NoWrap", "OneHotSum",
    "Split", "Cases", "OneHotSelect", "OneHotLast"]
 
-/-- The rules this checker checks. A rule of `allRules` that is not here is rejected. -/
-def rules : List Rule := [zeroRule.toRule, matchRule.toRule, rewriteRule.toRule]
+/-- The rules this checker checks, one list per file of Rules/. A rule of `allRules` that is
+not here is rejected. -/
+def rules : List Rule :=
+  equalityRules ++ rangeRules ++ nonzeroRules ++ integerRules ++ caseRules
 
 /-- An entry's rule's check, found by name. -/
 def checkRule (c : Cert) (below : Nat → List Nat) (e : Entry) (prem : List Fact) :

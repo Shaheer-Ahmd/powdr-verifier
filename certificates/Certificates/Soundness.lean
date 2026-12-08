@@ -44,16 +44,6 @@ theorem pairwise_of_idsIncrease :
     · exact h.1
     · exact lt_trans h.1 ((List.pairwise_cons.mp hrest).1 x hx)
 
-theorem lookup_mem {α β : Type} [BEq α] [LawfulBEq α] {a : α} {b : β} :
-    ∀ {l : List (α × β)}, l.lookup a = some b → (a, b) ∈ l
-  | (k, b') :: l, h => by
-    rw [List.lookup_cons] at h
-    by_cases hk : a = k
-    · subst hk; simp at h; simp [h]
-    · have : (a == k) = false := by simpa using hk
-      simp only [this] at h
-      exact List.mem_cons_of_mem _ (lookup_mem h)
-
 /-! ## The well-formedness checks -/
 
 theorem wf_of_wellFormed {c : Cert} (h : c.wellFormed = .ok ()) : c.Wf := by
@@ -77,24 +67,6 @@ theorem wf_of_wellFormed {c : Cert} (h : c.wellFormed = .ok ()) : c.Wf := by
   simpa using this
 
 /-! ## Models give lawful valuations -/
-
-theorem Mono.eval_congr {p : Nat} {v w : Nat → ZMod p} :
-    ∀ {m : Mono}, (∀ x ∈ m.map (·.1), v x = w x) → Mono.eval v m = Mono.eval w m
-  | [], _ => rfl
-  | (x, k) :: m, h => by
-    simp only [List.map_cons, List.mem_cons] at h
-    rw [Mono.eval_cons, Mono.eval_cons, h x (.inl rfl), Mono.eval_congr fun y hy => h y (.inr hy)]
-
-theorem Poly.eval_congr {p : Nat} {v w : Nat → ZMod p} {e : Poly}
-    (h : ∀ x ∈ Poly.vars e, v x = w x) : Poly.eval v e = Poly.eval w e := by
-  simp only [Poly.vars, List.mem_dedup, List.mem_flatMap] at h
-  induction e with
-  | nil => rfl
-  | cons cm e ih =>
-    obtain ⟨c, m⟩ := cm
-    rw [Poly.eval_cons, Poly.eval_cons,
-      Mono.eval_congr fun x hx => h x ⟨(c, m), List.mem_cons_self .., hx⟩,
-      ih fun x ⟨t, ht, hx⟩ => h x ⟨t, List.mem_cons_of_mem _ ht, hx⟩]
 
 theorem lawful_value {c : Cert} (hwf : c.Wf) (M : Nat → ZMod c.p) : c.Lawful (c.value M) := by
   intro i d hd

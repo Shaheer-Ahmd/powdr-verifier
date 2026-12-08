@@ -2,7 +2,13 @@ import Certificates.Semantics
 import Certificates.Poly
 import Certificates.Facts
 import Certificates.Rule
+import Certificates.Data
+import Certificates.Lemmas
 import Certificates.Rules.Equality
+import Certificates.Rules.Ranges
+import Certificates.Rules.NonzeroAndContradiction
+import Certificates.Rules.Integer
+import Certificates.Rules.Cases
 import Certificates.Check
 import Certificates.Soundness
 import Certificates.Parse
