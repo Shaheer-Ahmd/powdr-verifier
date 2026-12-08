@@ -424,10 +424,13 @@ In $FF_p$, $a b = 0$ only if $a = 0$ or $b = 0$.
   $x in {-b_1\/a_1, dots, -b_n\/a_n}$)
 
 #rule("UnitCancel",
-  premises: ([$d != 0$ for each $d^(-1)$ in $q$], $q' = 0$),
-  side: [$q' equiv (product d) dot q$ modulo the polynomials $d dot d^(-1) - 1$],
-  note: [Sound: where each $d != 0$, $d dot d^(-1) - 1 = 0$, so $q'$ and $(product d) dot q$ have
-    the same value, and $q = 0$ if and only if $(product d) dot q = 0$. _Example:_
+  premises: ($d_1 != 0 #h(0.4em) dots #h(0.4em) d_k != 0$, $q' = 0$),
+  side: [$q' equiv (d_1 dots.c d_k) dot q$ modulo the polynomials $d_i dot d_i^(-1) - 1$],
+  note: [Sound: where each $d_i != 0$, $d_i dot d_i^(-1) - 1 = 0$, so $q'$ and
+    $(d_1 dots.c d_k) dot q$ have the same value, and $q = 0$ if and only if
+    #box($(d_1 dots.c d_k) dot q = 0$). The $d_i$ are usually the $d$ whose inverses occur in
+    $q$, but the list may hold others: one whose inverse $q$ does not contain only multiplies
+    $q$ by a factor that is not 0. _Example:_
     with $s != 0$ and $f := 1\/s$, the goal $s (1 - s f) = 0$ becomes
     $s - s^2 dot s^(-1) = 0$. Times $s$ it is $s^2 - s^2 equiv 0$.],
   $q = 0$)

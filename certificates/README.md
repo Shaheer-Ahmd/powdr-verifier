@@ -101,9 +101,9 @@ written either way. How each is checked, in brief:
   - **Roots**, with data "c" and "factors": c and every aᵢ are nonzero, F ≡ c·∏(aᵢ·x + bᵢ),
     and the conclusion's set is exactly the roots, each checked by aᵢ·r + bᵢ ≡ 0.
   - **UnitCancel**, with data "inverses" and "cofactors": each listed inverse is the
-    inverse of its d ≠ 0 premise, every inverse in q is listed, and
-    (∏ d)·q − q′ ≡ Σ h·(d·d⁻¹ − 1). A listed inverse that q does not contain only adds a
-    nonzero factor, and is allowed.
+    inverse of its d ≠ 0 premise, and (∏ d)·q − q′ ≡ Σ h·(d·d⁻¹ − 1). It also requires
+    every inverse in q to be listed, which the document does not need; the document allows
+    a listed d whose inverse q does not contain, and so does the check.
 - **Integer values (A7), `Integer.lean`.** Every polynomial whose N is read must be affine,
   and the proofs read N(e) from e's values, never from how e is written.
   - **Interval**: every term of e is a constant or a single variable, the premises are

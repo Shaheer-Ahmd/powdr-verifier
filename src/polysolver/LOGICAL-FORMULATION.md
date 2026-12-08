@@ -447,14 +447,16 @@ x ∈ {0, 1, 2}.
 #### UnitCancel
 
 ```
-  d ≠ 0 for each d⁻¹ in q      q′ = 0
-  [ q′ ≡ (∏ d)·q modulo the polynomials d·d⁻¹ − 1 ]
-  ─────────────────────────────────────────────────
+  d₁ ≠ 0   …   dₖ ≠ 0      q′ = 0
+  [ q′ ≡ (d₁⋯dₖ)·q modulo the polynomials dᵢ·dᵢ⁻¹ − 1 ]
+  ──────────────────────────────────────────────────────
   q = 0
 ```
 
-Sound: where each d ≠ 0, d·d⁻¹ − 1 = 0, so q′ and (∏ d)·q have the same
-value, and q = 0 if and only if (∏ d)·q = 0. *Example:* with
+Sound: where each dᵢ ≠ 0, dᵢ·dᵢ⁻¹ − 1 = 0, so q′ and (d₁⋯dₖ)·q have the same
+value, and q = 0 if and only if (d₁⋯dₖ)·q = 0. The dᵢ are usually the d
+whose inverses occur in q, but the list may hold others: one whose inverse q
+does not contain only multiplies q by a factor that is not 0. *Example:* with
 s ≠ 0 and f ≔ 1/s, the goal s·(1 − s·f) = 0 becomes s − s²·s⁻¹ = 0. Times s
 it is s² − s² ≡ 0.
 
