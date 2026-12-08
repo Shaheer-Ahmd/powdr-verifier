@@ -58,22 +58,80 @@ Everything else, the polynomial arithmetic and every rule's check among it, is p
 correct, so a mistake there can make the checker reject a good step, never accept a bad
 one.
 
-## What it checks so far
+## What it checks
 
-Three rules are checked: Zero, Match and Rewrite (A2). An entry of any other rule is
-rejected with "rule not supported yet", and so is every answer that rests on it. A Hole
-is rejected, and every answer that rests on it.
+Every rule of Part A is checked, 43 in all. A Hole is rejected, and so is every answer
+that rests on one, or on a leaf other than Input and Def: an answer given inside a fork
+still rests on its case's Assume leaf.
 
-How each is checked:
+Each check implements the document's premises, conditions and side condition. Where a
+check is stricter than the document, the emitter always meets the stricter form; no check
+is looser. Polynomials are compared after expanding, so a fact's polynomial may be
+written either way. How each is checked, in brief:
 
-- **Zero** concludes e = 0. Its polynomial, expanded, is 0.
-- **Match** reads e′ = 0 and concludes e = 0, with data "c". e − c·e′, expanded, is 0.
-- **Rewrite** reads an equation E = 0, then a fact φ, and concludes φ′, with data "x". Let
-  t be x − E, so that E = 0 gives x the value of t. φ and φ′ are the same kind of fact,
-  with the same constants and sets, and each polynomial of φ, with x replaced by t,
-  equals the polynomial of φ′ in its place, with x replaced by t. The variables of a
-  onehot fact, and the variable a Case defines, count as polynomials. φ may not hold an
-  integer range, not even inside an AnyOf.
+- **Equality (A2), `Equality.lean`.**
+  - **Zero** concludes e = 0. Its polynomial, expanded, is 0.
+  - **Match** reads e′ = 0 and concludes e = 0, with data "c". e − c·e′, expanded, is 0.
+  - **Rewrite** reads an equation E = 0, then a fact φ, and concludes φ′, with data "x".
+    Let t be x − E, so that E = 0 gives x the value of t. φ and φ′ are the same kind of
+    fact, with the same constants and sets, and each polynomial of φ, with x replaced by
+    t, equals the polynomial of φ′ in its place, with x replaced by t. The variables of a
+    onehot fact, and the variable a Case defines, count as polynomials. φ may not hold an
+    integer range, not even inside an AnyOf.
+  - **SumSplit** (in `Ranges.lean`) concludes e = 0 from G·t₁ = 0, …, G·tₙ = 0: e is
+    the sum of the premises' polynomials.
+- **Ranges and sets (A3), `Ranges.lean`.**
+  - **FullRange** has no premise and concludes exactly 0 ≤ e ≤ p − 1.
+  - **Weaken**, **Hull**, **Meet**, **MeetSet** and **Filter** compute the conclusion's
+    bounds or set from the premises' and compare. Hull checks that lo and hi are in D and
+    that D lies between them. Enumerate needs its set to list lo, lo + 1, …, hi in order.
+  - **Pin** reads e ∈ {v} and concludes e − v = 0.
+  - **Invert** reads data "a" and "b", checks that a has an inverse mod p, and computes
+    the set a⁻¹·(D − b); its conclusion's term must be a variable y with a·y + b ≡ e.
+  - **ExcludeRoot**, **ExcludeLow** and **ExcludeHigh** read e − v ≠ 0 first, then the
+    set or range, and remove v from it.
+  - **OpenGate** reads g ≠ 0 ⇒ lo ≤ e ≤ hi, then g ≠ 0, and concludes the range.
+- **Disjunction, contradiction and no zero divisors (A5, A6),
+  `NonzeroAndContradiction.lean`.**
+  - **AnyOf**, with data "i": the premises are option i's facts, in order.
+  - **ExFalso** reads ⊥; **EmptySet** reads e ∈ ∅; **EmptyRange** reads a range with
+    hi < lo; **Conflict** reads e ≠ 0, then e = 0.
+  - **NonzeroConst**: e expands to a constant that is not 0 mod p.
+  - **NonzeroMul**: e ≡ a·b. **Cancel** reads F·G = 0, then G ≠ 0, and concludes F = 0.
+  - **Roots**, with data "c" and "factors": c and every aᵢ are nonzero, F ≡ c·∏(aᵢ·x + bᵢ),
+    and the conclusion's set is exactly the roots, each checked by aᵢ·r + bᵢ ≡ 0.
+  - **UnitCancel**, with data "inverses" and "cofactors": each listed inverse is the
+    inverse of its d ≠ 0 premise, every inverse in q is listed, and
+    (∏ d)·q − q′ ≡ Σ h·(d·d⁻¹ − 1). A listed inverse that q does not contain only adds a
+    nonzero factor, and is allowed.
+- **Integer values (A7), `Integer.lean`.** Every polynomial whose N is read must be affine,
+  and the proofs read N(e) from e's values, never from how e is written.
+  - **Interval**: every term of e is a constant or a single variable, the premises are
+    those variables' ranges in order, and L and H are computed from them.
+  - **IntervalGroup** and **IntBoundGroup** read a onehot group with distinct members and
+    signed weights, and check e ≡ r + Σ wᵢ·xᵢ.
+  - **ExactZero** needs −p < L and H < p; **Reduce** needs 0 ≤ L and H < p;
+    **NonzeroInterval** needs j·p < L and H < (j + 1)·p, with data "j".
+  - **IntBound**, with data "x" and "w": w > 0, x ∉ vars(r), e ≡ w·x + r, and the bounds
+    are computed exactly.
+  - **NoWrap**, with data "c", "d", "G", "T" and "bound": the coefficients lie in (0, p),
+    each Lₖ is affine, the bound is computed and lies below p, and the conclusion is
+    G·T = 0.
+  - **OneHotSum**: n < p, the sum is Σ xᵢ − 1, and each member's range is exactly [0, 1].
+- **Definitions and case cover (A4, A8), `Cases.lean`.**
+  - **CaseZero** and **CaseNonzero** read the Case and c = 0 (or c ≠ 0), and conclude
+    f − a = 0, or the inner Case itself.
+  - **OneHotSelect** and **OneHotLast** read the group and compute which members are 0, or
+    which one is 1.
+  - **Split** discharges an Assume leaf c = 0 from its first premise and c ≠ 0 from its
+    second; both premises conclude the entry's fact.
+  - **Cases** reads the constraints, which must mention only V, then each v ∈ D_v. It
+    enumerates every assignment over the sets that satisfies the constraints, and each must
+    be a listed case. A case discharges Assume leaves v − a(v) = 0 for some of V.
+  - **Define**, with data "r", discharges the Name leaf r − e = 0. r is not in e, not in
+    the conclusion, and not in any other leaf the entry rests on. r is also no inverse and
+    in no inverse's polynomial, so that a model can give r the value of e.
+  - Every discharged leaf must exist, and be a leaf of the right kind with the right fact.
 
 Before reading any entry, the checker checks that p is a prime above 2, that entry ids
 increase, and that no inverse's polynomial mentions an inverse variable. Each premise
